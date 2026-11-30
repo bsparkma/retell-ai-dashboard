@@ -121,16 +121,23 @@ async function deleteCode(q, codeId) {
 }
 
 /**
- * Count a wrong try on a live code; the fifth kills it. Conditional on the
- * code being unused and alive, so a race cannot resurrect or double-count it.
- * Returns the row as it now is, or null when it was no longer live.
+ * CLAIM one try on a live code, BEFORE the code is compared: one statement, so
+ * of any number of parallel guesses at most five get a row back. Returns the
+ * attempt number this request claimed (1–5), or null when the code is used,
+ * killed, out of tries or expired — and then the caller must not compare.
+ * The grant (UPDATE of attempts) and the attempts 0–5 CHECK already cover it.
  */
-async function recordWrongTry(q, { codeId, attempts, killedAt }) {
+async function claimTry(q, { codeId, at }) {
   const res = await q.query(
-    `UPDATE tc_referral_page_codes SET attempts = $2, killed_at = $3 WHERE code_id = $1 AND used_at IS NULL AND killed_at IS NULL RETURNING ${CODE_COLS.join(', ')}`,
-    [codeId, attempts, killedAt]
+    'UPDATE tc_referral_page_codes SET attempts = attempts + 1 WHERE code_id = $1 AND used_at IS NULL AND killed_at IS NULL AND attempts < 5 AND expires_at > $2 RETURNING attempts',
+    [codeId, at]
   );
-  return res.rows[0] || null;
+  return res.rows.length === 1 ? Number(res.rows[0].attempts) : null;
+}
+
+/** Kill a code whose fifth try was wrong. A no-op when it was used or killed meanwhile. */
+async function killCode(q, { codeId, at }) {
+  await q.query('UPDATE tc_referral_page_codes SET killed_at = $2 WHERE code_id = $1 AND killed_at IS NULL AND used_at IS NULL', [codeId, at]);
 }
 
 /** Use a live code, once. null = it was used or killed meanwhile. */
@@ -240,7 +247,8 @@ module.exports = {
   listCodes,
   insertCode,
   deleteCode,
-  recordWrongTry,
+  claimTry,
+  killCode,
   useCode,
   liveCode,
   issuedSince,

@@ -359,7 +359,7 @@ ${c.plainText.replace(/([?&]t=)[A-Za-z0-9_-]{43}/g, '$1<token>')}`);
   assert.deepEqual(snap.withheld, ['date_of_birth', 'patient_contact', 'insurance']);
   assert.ok(snap.text.includes(letterText.WITHHELD_DOB) && snap.text.includes(letterText.WITHHELD_CONTACT) && snap.text.includes(letterText.WITHHELD_INSURANCE));
   assert.ok(snap.text.includes('Attached: bitewing #3.png, periapical.pdf'));
-  assert.match(send.note, /no letter and no files in the email \(2 files on the page\)\. Open Dental was not read at send/);
+  assert.match(send.note, /no letter and no files in the email \(2 files on the page\)\. Open Dental was not read for the letter at send; the page reads it when the specialist opens it\./);
   assert.equal(r.body.referral.status, 'sent');
 });
 
@@ -497,7 +497,7 @@ test('C: 1 code a minute and 5 an hour per token', async (t) => {
   assert.equal((await ask()).status, 200, 'an hour later');
 });
 
-test('C: five wrong tries kill a code; three killed codes in 24 hours lock the token for an hour', async (t) => {
+test('C: five wrong tries kill a code; three killed codes in 24 hours lock the token for 24 hours', async (t) => {
   const app = await boot(t);
   const token = tokenOf((await sent(app)).link);
   const wrong = async () => {
@@ -525,8 +525,72 @@ test('C: five wrong tries kill a code; three killed codes in 24 hours lock the t
     }
   }
   assert.equal((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'locked');
-  clockAt = new Date(NOW.getTime() + 4 * MIN + HOUR + MIN);
-  assert.notEqual((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'unlocked after an hour');
+  // Fix round 1 (PM ruling): the lock lasts 24 hours from the third kill (at +4 min).
+  clockAt = new Date(NOW.getTime() + 4 * MIN + 23 * HOUR);
+  assert.equal((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'still locked at +23h');
+  clockAt = new Date(NOW.getTime() + 4 * MIN + 24 * HOUR + MIN);
+  assert.notEqual((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'live again at +24h 1m');
+});
+
+const WRONG_TRY_RE = /That code is not right\.|no longer valid after too many tries/;
+const GONE_RE = /That code has expired or can no longer be used/;
+const wrongGuess = (right) => (right === '000000' ? '111111' : '000000');
+const codesOf = (db) => db.table('tc_referral_page_codes');
+
+test('C (fix 1): 20 concurrent wrong verifies on one fresh code — exactly 5 are tries, the rest refused; killed at 5; no session', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+  const guess = wrongGuess(lastCode(app.acsCalls, SPECIALIST));
+  const answers = await Promise.all(
+    Array.from({ length: 20 }, () => hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: guess } }))
+  );
+  const tries = answers.filter((a) => WRONG_TRY_RE.test(a.html));
+  const refused = answers.filter((a) => GONE_RE.test(a.html));
+  assert.equal(tries.length, 5, 'exactly five guesses were compared');
+  assert.equal(refused.length, 15, 'the rest were refused without a comparison');
+  assert.ok(answers.every((a) => a.status === 401 && a.setCookie.length === 0));
+  const [code] = codesOf(app.db);
+  assert.equal(Number(code.attempts), 5);
+  assert.notEqual(code.killed_at, null, 'killed');
+  assert.equal(code.used_at, null);
+  assert.equal(app.db.table('tc_referral_page_sessions').length, 0, 'no session');
+});
+
+test('C (fix 1): 5 wrong + 1 right fired together — at most one session, never after a kill; attempts never above 5', async (t) => {
+  const app = await boot(t);
+  for (let round = 0; round < 4; round += 1) {
+    const token = tokenOf((await sent(app)).link);
+    clockAt = new Date(NOW.getTime() + round * 2 * MIN);
+    assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+    const right = lastCode(app.acsCalls, SPECIALIST);
+    const forms = [...Array.from({ length: 5 }, () => wrongGuess(right)), right];
+    // The right one in a different place each round.
+    forms.splice(round % forms.length, 0, forms.pop());
+    const before = app.db.table('tc_referral_page_sessions').length;
+    const answers = await Promise.all(forms.map((code) => hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code } })));
+    const code = codesOf(app.db).find((c) => c.token_hash === hashOf(token));
+    const made = app.db.table('tc_referral_page_sessions').length - before;
+    assert.ok(Number(code.attempts) <= 5, `attempts ${code.attempts}`);
+    assert.ok(made <= 1, 'at most one session');
+    assert.equal(answers.filter((a) => a.status === 303).length, made);
+    assert.ok(!(code.used_at && code.killed_at), 'never both used and killed');
+    if (code.killed_at) assert.equal(made, 0, 'no session from a killed code');
+    if (made === 1) assert.notEqual(code.used_at, null);
+  }
+});
+
+test('L (fix 2): a wrong verify counts toward the all-clients ceiling; a successful one does not', async (t) => {
+  const app = await boot(t, { pageLimits: { allClientsMax: 2 } });
+  const token = tokenOf((await sent(app)).link);
+  const code = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  assert.equal(code.status, 200, 'a live code request is not a miss');
+  const right = lastCode(app.acsCalls, SPECIALIST);
+  const verify = (c) => hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: c } });
+  assert.equal((await verify(wrongGuess(right))).status, 401, 'miss 1 of 2');
+  assert.equal((await verify(right)).status, 303, 'a success: counted, then handed back');
+  assert.equal((await verify(wrongGuess(right))).status, 401, 'miss 2 of 2 (it would be 429 had the success counted)');
+  assert.equal((await verify(wrongGuess(right))).status, 429, 'the ceiling is reached by misses');
 });
 
 test('C: an address that unsubscribed gets no code; a code the transport refused does not count', async (t) => {

@@ -30,6 +30,10 @@
  *   COMMITTED synthetic page_viewed row, down() REFUSES and changes nothing;
  *   with it removed, down() drops the tables and restores R6.10's verb CHECK;
  *   up() restores them. Seeded rows are removed at the end, pass or fail.
+ * TENANT, PART E (fix round 1) — the wrong-try limit under REAL concurrency:
+ *   one committed synthetic code, 20 claimTry calls on 20 separate
+ *   connections at once → exactly 5 succeed (1..5), attempts ends at 5. The
+ *   rows are removed at the end, pass or fail.
  * CONTROL, PART C — one transaction, rolled back: office_setting accepts the
  *   new key (a boolean) and still refuses an unknown one; public_link_index
  *   accepts a referral_page row WITH an expiry, refuses one without, and stays
@@ -201,10 +205,13 @@ async function partA(client) {
       const listed = await pageStore.listCodes(client, tokenHash);
       assert.equal(listed.length, 1);
       assert.equal(pageStore.liveCode(listed, new Date()).code_id, c1.codeId);
-      for (let n = 1; n <= 4; n += 1) assert.ok(await pageStore.recordWrongTry(client, { codeId: c1.codeId, attempts: n, killedAt: null }));
-      const killed = await pageStore.recordWrongTry(client, { codeId: c1.codeId, attempts: 5, killedAt: iso(Date.now()) });
-      assert.equal(Number(killed.attempts), 5);
-      assert.equal(await pageStore.recordWrongTry(client, { codeId: c1.codeId, attempts: 5, killedAt: iso(Date.now()) }), null, 'a dead code takes no more tries');
+      for (let n = 1; n <= 5; n += 1) assert.equal(await pageStore.claimTry(client, { codeId: c1.codeId, at }), n);
+      assert.equal(await pageStore.claimTry(client, { codeId: c1.codeId, at }), null, 'no sixth try');
+      await pageStore.killCode(client, { codeId: c1.codeId, at });
+      assert.notEqual((await pageStore.listCodes(client, tokenHash))[0].killed_at, null);
+      const expired = codeRow(tokenHash, { at: iso(Date.now() - 11 * MIN), expiresAt: iso(Date.now() - MIN) });
+      await pageStore.insertCode(client, expired);
+      assert.equal(await pageStore.claimTry(client, { codeId: expired.codeId, at }), null, 'an expired code takes no try');
       assert.equal(await pageStore.useCode(client, { codeId: c1.codeId, at }), null, 'a killed code cannot be used');
       const c2 = codeRow(tokenHash);
       await pageStore.insertCode(client, c2);
@@ -284,7 +291,7 @@ async function partA(client) {
         await pageStore.lockToken(client, { hash: h, until: iso(Date.now() + HOUR) });
         const c = codeRow(h);
         await pageStore.insertCode(client, c);
-        await pageStore.recordWrongTry(client, { codeId: c.codeId, attempts: 1, killedAt: null });
+        assert.equal(await pageStore.claimTry(client, { codeId: c.codeId, at }), 1);
         await pageStore.useCode(client, { codeId: c.codeId, at });
         const s = sessionRow();
         await pageStore.insertSession(client, s);
@@ -418,6 +425,42 @@ async function partB(client, databaseUrl) {
   }
 }
 
+async function partE(client, databaseUrl) {
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString: databaseUrl, max: 20 });
+  let seeded = null;
+  const tokenHash = hex(`concurrency-${randomUUID()}`);
+  try {
+    seeded = await seedReferral(client, 'roland');
+    const at = iso(Date.now());
+    await store.insertPageToken(client, { hash: tokenHash, office: 'roland', referralId: seeded.referralId, recipient: ADDRESS, at, expiresAt: iso(Date.now() + DAY) });
+    const c = codeRow(tokenHash);
+    await pageStore.insertCode(client, c);
+    // 20 connections, all held open, then 20 claims released together.
+    const conns = await Promise.all(Array.from({ length: 20 }, () => pool.connect()));
+    let results;
+    try {
+      results = await Promise.all(conns.map((conn) => pageStore.claimTry(conn, { codeId: c.codeId, at: iso(Date.now()) })));
+    } finally {
+      for (const conn of conns) conn.release();
+    }
+    const won = results.filter((r) => r != null).sort((a, b) => a - b);
+    assert.deepEqual(won, [1, 2, 3, 4, 5], `claims: ${JSON.stringify(results)}`);
+    const row = (await pageStore.listCodes(client, tokenHash))[0];
+    assert.equal(Number(row.attempts), 5);
+    console.log('  ok  20 parallel claimTry calls on one code on 20 connections: exactly 5 succeeded (1..5); attempts = 5');
+    return 1;
+  } finally {
+    await client.query('DELETE FROM tc_referral_page_codes WHERE token_hash = $1', [tokenHash]);
+    if (seeded) {
+      await client.query('DELETE FROM tc_referral_page_tokens WHERE token_hash = $1', [tokenHash]);
+      await client.query('DELETE FROM tc_referrals WHERE office_id = $1 AND referral_id = $2', ['roland', seeded.referralId]);
+      await client.query('DELETE FROM tc_referral_directory WHERE office_id = $1 AND entry_id = $2', ['roland', seeded.entryId]);
+    }
+    await pool.end();
+  }
+}
+
 async function partC(client) {
   const results = [];
   await client.query('BEGIN');
@@ -502,12 +545,14 @@ async function main() {
     const a = await partA(tenant);
     console.log(`Tenant, part B (${TENANT_SELF} down → up):`);
     const b = await partB(tenant, tenantUrl);
+    console.log('Tenant, part E (the wrong-try limit under real concurrency):');
+    const e = await partE(tenant, tenantUrl);
     console.log('Control, part C (one transaction, rolled back):');
     const c = await partC(control);
     console.log(`Control, part D (${CONTROL_SELF} down → up):`);
     const d = await partD(control, controlUrl);
     console.log(
-      `referral secure page verification passed: ${a.length + c.length} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
+      `referral secure page verification passed: ${a.length + c.length + e} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
     );
   } finally {
     await tenant.end();

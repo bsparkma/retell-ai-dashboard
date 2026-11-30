@@ -36,7 +36,9 @@
  *     referralPageCode.js). 6 digits, crypto-random, stored as scrypt(code,
  *     per-row salt), 10 minutes, the fifth wrong try kills it. 1 code a minute
  *     and 5 an hour per token; three codes killed in 24 hours lock the token
- *     (the neutral page) for an hour.
+ *     (the neutral page) for 24 hours. A try is CLAIMED (one conditional
+ *     UPDATE, attempts < 5) before the code is compared, so parallel guesses
+ *     cannot exceed five per code.
  *   - THE SESSION is an opaque cookie `<id>.<32-byte secret>`; only
  *     SHA-256(salt ‖ secret) is stored. HttpOnly, Secure, SameSite=Lax, scoped
  *     to this path, a name no app cookie uses. It opens any LIVE page token of
@@ -125,7 +127,8 @@ const CODES_PER_HOUR = 5;
 const WRONG_TRIES_MAX = 5;
 const KILLS_TO_LOCK = 3;
 const KILL_WINDOW_MS = DAY;
-const LOCK_MS = HOUR;
+/** Three codes killed within KILL_WINDOW_MS lock the token for this long (PM ruling: 24 hours). */
+const LOCK_MS = 24 * HOUR;
 
 const WINDOW_MS = 15 * MIN;
 /** Per client: a visit is a few GETs, a code, a verify, file views and a button or two. */
@@ -663,12 +666,17 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
     }
     if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
     if (r.state !== 'live') return neutral(req, res, r, 'UPDATE', 'tc_referral.page_verify');
-    res.locals.referralPageLive = true;
+    // (Fix round 1) NOT marked live here: a wrong, expired or unclaimed try
+    // counts toward the all-clients ceiling. Only a verified code is handed back.
     const { live } = r;
     const office = live.row.office_id;
     const recipient = String(live.row.recipient_address);
     const officeName = officeOf(sessionTenantSlug(req), office).name;
     const again = (status, extra) => send(res, status, codePage({ token, officeName, recipient, sent: true, ...extra }));
+    const gone = async () => {
+      await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
+      return again(401, { error: 'That code has expired or can no longer be used. Send a new one.' });
+    };
     const entered = field(req, 'code').replace(/\s+/g, '');
     const trusted = field(req, 'trust') === '1';
 
@@ -679,29 +687,30 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
       }
       const codes = await tenantDb.withTenantDb(req, (pool) => pageStore.listCodes(pool, live.hash));
       const current = pageStore.liveCode(codes, at);
-      if (!current) {
-        await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
-        return again(401, { error: 'That code has expired or can no longer be used. Send a new one.' });
-      }
+      if (!current) return await gone();
+      // CLAIM a try BEFORE comparing (one conditional UPDATE): of any number of
+      // parallel guesses, at most WRONG_TRIES_MAX get a row back. A request that
+      // claimed nothing never compares.
+      const attempts = await tenantDb.withTenantDb(req, (pool) => pageStore.claimTry(pool, { codeId: current.code_id, at: at.toISOString() }));
+      if (attempts == null) return await gone();
       const right = sameHex(await hashCode(entered, String(current.salt)), String(current.code_hash));
 
       if (!right) {
-        const attempts = Number(current.attempts) + 1;
         const killed = attempts >= WRONG_TRIES_MAX;
         let locked = false;
-        await tenantDb.withTenantDb(req, async (pool) => {
-          const now = await pageStore.recordWrongTry(pool, { codeId: current.code_id, attempts, killedAt: killed ? at.toISOString() : null });
-          if (now && killed) {
+        if (killed) {
+          await tenantDb.withTenantDb(req, async (pool) => {
+            await pageStore.killCode(pool, { codeId: current.code_id, at: at.toISOString() });
             const after = await pageStore.listCodes(pool, live.hash);
             if (pageStore.killedSince(after, at.getTime() - KILL_WINDOW_MS) >= KILLS_TO_LOCK) {
               await pageStore.lockToken(pool, { hash: live.hash, until: new Date(at.getTime() + LOCK_MS).toISOString() });
               locked = true;
             }
-          }
-        });
+          });
+        }
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
         if (locked) {
-          console.warn(`${LOG} token locked for an hour office=${office}`);
+          console.warn(`${LOG} token locked for 24 hours office=${office}`);
           return send(res, 200, NEUTRAL_PAGE);
         }
         if (killed) return again(401, { error: 'That code is no longer valid after too many tries. Send a new one.' });
@@ -737,10 +746,9 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
         });
         return true;
       });
-      if (!made) {
-        await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
-        return again(401, { error: 'That code has expired or can no longer be used. Send a new one.' });
-      }
+      if (!made) return await gone();
+      // Only a verified code is handed back to the all-clients ceiling.
+      res.locals.referralPageLive = true;
       setCookie(res, `${sessionId}.${secret}`, ttl);
       return backToPage(res, token);
     } catch (err) {
