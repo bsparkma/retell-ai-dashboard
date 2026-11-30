@@ -319,6 +319,21 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/tc-nurture-approve-verify-queries.js
 
+      # Tenant migration 1795700000000 (referral forms + nudge): the specialist
+      # forms table's CHECKs (PDF/PNG/JPEG, ≤ 10 MB, format office), its per-entry
+      # version UNIQUE, the FK to the directory pair, and the app role's SELECT +
+      # INSERT with UPDATE and DELETE REFUSED (versioned, never deleted); the
+      # NULL-safe sent_method CHECK (a NULL verb carrying a method is refused);
+      # the quiet rule over the real events table — through the real stores, in
+      # one rolled-back transaction. Then the REAL down() (refused while a form
+      # is on file; on an empty table, it drops it) and up(), when it is the
+      # newest migration. Leaves the schema as it found it.
+      - name: referral forms + nudge verification (real CHECKs, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/referral-forms-nudge-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:

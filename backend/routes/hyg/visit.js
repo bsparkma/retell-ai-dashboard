@@ -98,6 +98,8 @@ const referralStore = require('../tc/referralStore');
 const referralTemplateStore = require('../tc/referralTemplateStore');
 const providerStore = require('../tc/providerStore');
 const referralAttachments = require('../tc/referralAttachments');
+const referralFormStore = require('../tc/referralDirectoryFormStore');
+const referralDirectoryForms = require('../tc/referralDirectoryForms');
 const transitions = require('../tc/referralTransitions');
 const checkoutQuestionStore = require('../tc/checkoutQuestionStore');
 const checkoutQuestions = require('../../services/hyg/checkoutQuestions');
@@ -3203,10 +3205,31 @@ router.get(
     if (aptNum === null) return undefined;
     const gate = await referralCreate.referralsGate(req, office);
     if (gate) return res.status(gate[0]).json(gate[1]);
-    const rows = await tenantDb.withTenantDb(req, (pool) =>
-      referralStore.listDirectory(pool, office, { includeInactive: false })
-    );
-    return res.json({ success: true, entries: rows.map(referralStore.toEntry) });
+    const entries = await tenantDb.withTenantDb(req, async (pool) => {
+      const rows = await referralStore.listDirectory(pool, office, { includeInactive: false });
+      // RF-1: each specialist's own referral form, where one is on file.
+      return referralFormStore.withForms(rows.map(referralStore.toEntry), await referralFormStore.currentForms(pool, office));
+    });
+    return res.json({ success: true, entries });
+  })
+);
+
+/**
+ * GET /api/hyg/visit/:aptNum/referral-directory/:entryId/form — RF-1: a
+ * specialist's blank referral form, so the chairside form can show what that
+ * office asks for. Non-PHI office configuration, the same gate as the list
+ * above; the bytes are TC's shared handler's (fetch, audit, serve, no-store),
+ * office-scoped to this visit's office.
+ */
+router.get(
+  '/:aptNum/referral-directory/:entryId/form',
+  h(async (req, res) => {
+    const office = req.hygOffice;
+    const aptNum = aptNumOr400(req, res, office);
+    if (aptNum === null) return undefined;
+    const gate = await referralCreate.referralsGate(req, office);
+    if (gate) return res.status(gate[0]).json(gate[1]);
+    return referralDirectoryForms.viewHandler({ officeOf: () => office, entryIdOf: (r) => r.params.entryId })(req, res);
   })
 );
 
