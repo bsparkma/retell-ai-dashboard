@@ -188,6 +188,9 @@ async function moveInTx(req, client, { office, referralId, verb, note = '', verb
     // page (the public routes are unchanged; their token simply no longer
     // exists). The patient's unsubscribe link is not a link token and stays.
     await store.deleteLinkTokens(client, office, referralId);
+    // (SP-1a) And the secure page link: the same neutral page from now on
+    // (its codes go with it, ON DELETE CASCADE).
+    await store.deletePageTokens(client, office, referralId);
   }
   const autoApproved = verb === 'submit' && to === 'approved';
   await store.insertEvent(client, {

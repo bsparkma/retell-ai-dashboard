@@ -53,8 +53,17 @@ const crypto = require('node:crypto');
 const registry = require('./registry');
 const acsConfig = require('../config/acsEmail');
 
-/** @typedef {'referral_link' | 'unsubscribe'} LinkKind */
-const KINDS = Object.freeze(['referral_link', 'unsubscribe']);
+/**
+ * 'referral_page' (SP-1a): the "View referral securely" link of a switch-ON
+ * referral email (routes/referralPageWebhooks.js). It expires like a
+ * referral_link, and is resolved with NO legacy fallback (every one of them
+ * was registered at mint).
+ * @typedef {'referral_link' | 'unsubscribe' | 'referral_page'} LinkKind
+ */
+const KINDS = Object.freeze(['referral_link', 'unsubscribe', 'referral_page']);
+
+/** The kinds that must carry an expiry (the table's expiry CHECK). */
+const EXPIRING_KINDS = Object.freeze(['referral_link', 'referral_page']);
 
 /** The module a public link's tenant must be entitled to. */
 const REQUIRED_MODULE = 'tc';
@@ -142,7 +151,7 @@ async function register(req, entries) {
     if (!e || typeof e.hash !== 'string' || !/^[0-9a-f]{64}$/.test(e.hash) || !KINDS.includes(e.kind)) {
       throw new PublicLinkIndexError('A malformed link was refused before registration.');
     }
-    if (e.kind === 'referral_link' ? typeof e.expiresAt !== 'string' : e.expiresAt !== null) {
+    if (EXPIRING_KINDS.includes(e.kind) ? typeof e.expiresAt !== 'string' : e.expiresAt !== null) {
       throw new PublicLinkIndexError('A link was refused before registration: wrong expiry for its kind.');
     }
   }
@@ -170,10 +179,13 @@ function attach(req, t, actor) {
  * Resolve the tenant a presented token belongs to and attach it. See the
  * header for the three answers.
  * @param {import('express').Request} req
- * @param {{ token: string, kind: LinkKind, actor: string, logTag: string }} args
+ * `legacyFallback: false` (SP-1a's secure page) answers 'neutral' for a hash
+ * the index does not know, instead of falling back to TC_EMAIL_TENANT_SLUG:
+ * every link of that kind was registered when it was minted.
+ * @param {{ token: string, kind: LinkKind, actor: string, logTag: string, legacyFallback?: boolean }} args
  * @returns {Promise<'attached' | 'neutral' | 'unavailable'>}
  */
-async function attachLinkTenant(req, { token, kind, actor, logTag }) {
+async function attachLinkTenant(req, { token, kind, actor, logTag, legacyFallback = true }) {
   if (req.tenant) return 'attached';
   let hit;
   try {
@@ -196,6 +208,8 @@ async function attachLinkTenant(req, { token, kind, actor, logTag }) {
     attach(req, hit, actor);
     return 'attached';
   }
+
+  if (!legacyFallback) return 'neutral';
 
   // LEGACY FALLBACK — see the header. Remove on (prod deploy date + 60 days),
   // after backfilling unsubscribe hashes. Dated 2026-11-16.
@@ -238,6 +252,7 @@ function createMemoryBackend({ tenants = () => null, modules = () => [], now = (
       state.inserts += 1;
       if (state.failInsert) throw new Error('fake control plane: insert refused');
       for (const e of entries) if (rows.has(e.hash)) throw new Error('duplicate key value violates unique constraint "public_link_index_pkey"');
+      for (const e of entries) if (!KINDS.includes(e.kind)) throw new Error('new row violates check constraint "public_link_index_kind_check"');
       for (const e of entries) rows.set(e.hash, { tenant_id: tenantId, kind: e.kind, expires_at: e.expiresAt, created_at: now().toISOString() });
     },
     async lookup(hash) {
@@ -270,6 +285,7 @@ function resetBackendForTests() {
 
 module.exports = {
   KINDS,
+  EXPIRING_KINDS,
   FALLBACK_LOG,
   PublicLinkIndexError,
   hashToken,

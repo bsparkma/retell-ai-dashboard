@@ -145,16 +145,20 @@ function renderRow(row, tenantSlug, office, unsubscribeUrl) {
  * The text is composed by the caller (routes/tc/referralLetterText.js); no
  * merge token is filled here.
  * (R5b) `actions` are the letter's two link buttons, drawn under the text.
+ * (SP-1a) `after` is text drawn below the buttons (the secure-page email's
+ * closing sentences); omitted, nothing changes.
  * @param {{ tenantSlug: string|null, office: string, subject: string, text: string, unsubscribeUrl: string|null,
- *           actions?: Array<{ label: string, href: string }> }} input
+ *           actions?: Array<{ label: string, href: string }>, after?: string }} input
  * @returns {{ subject: string, html: string, text: string }}
  */
-function renderReferralLetter({ tenantSlug, office, subject, text, unsubscribeUrl, actions = [] }) {
+function renderReferralLetter({ tenantSlug, office, subject, text, unsubscribeUrl, actions = [], after = '' }) {
   const footer = footerFor(tenantSlug, office, unsubscribeUrl);
   return contract.renderEmail({
     subject,
     preheader: '',
-    content: { kind: 'text', body: text, maxChars: contract.EMAIL_TEXT_BODY_CEILING, literal: true, actions },
+    // (SP-1a) `after` — the text drawn below the button — is passed only when
+    // given, so every letter rendered without one is byte-for-byte as before.
+    content: { kind: 'text', body: text, maxChars: contract.EMAIL_TEXT_BODY_CEILING, literal: true, actions, ...(after ? { after } : {}) },
     values: {},
     footer: { ...footer, audience: 'referral' },
   });

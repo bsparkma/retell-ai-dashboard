@@ -96,6 +96,26 @@ const LINKS_PARAGRAPH =
 /** (R5b) The patient notice's one button. */
 const PATIENT_LINK_LABEL = "I've scheduled my appointment";
 
+/**
+ * (AT-0) What stands in the write-once letter snapshot where a block read from
+ * Open Dental was (routes/tc/referralSend.js specialistSnapshot). Moved here
+ * unchanged by SP-1a: the secure page finds these markers and fills each one
+ * from a live, read-only Open Dental read on a verified view.
+ */
+const WITHHELD_DOB = '[Date of birth from Open Dental: in the letter as sent, not kept in this history]';
+const WITHHELD_CONTACT = '[Patient contact from Open Dental: in the letter as sent, not kept in this history]';
+const WITHHELD_INSURANCE = '[Dental plan details from Open Dental: in the letter as sent, not kept in this history]';
+
+/** (SP-1a) The secure-page email's one button. */
+const SECURE_PAGE_LINK_LABEL = 'View referral securely';
+
+/** (SP-1a) The two sentences under it: the code, and the 30-day option. */
+const SECURE_PAGE_CODE_PARAGRAPH =
+  'When you open it, we will email a one-time code to this address to confirm it is you. You can choose to trust your computer for 30 days, so you will not need a new code each time.';
+
+/** (SP-1a) The closing line. */
+const SECURE_PAGE_QUESTIONS = 'Questions: reply to this email.';
+
 /** One line: no CR/LF, collapsed spaces. @param {unknown} v */
 function oneLine(v) {
   return String(v ?? '')
@@ -307,6 +327,39 @@ function composeReferralLetter({ referral, entry, office, attached, onRequest, a
 }
 
 /**
+ * (SP-1a) The MINIMAL referral email an office with the secure page switched on
+ * sends the specialist: who referred a patient, the patient as "{First} {Last
+ * initial}.", and the one button. NOTHING ELSE — no reason, teeth, urgency,
+ * notes, date of birth, phone, insurance or file names, and no attachments
+ * (the caller attaches none). The letter itself is on the secure page.
+ *
+ *   SUBJECT  New referral from {office}            (no patient identity)
+ *   TEXT     Hello {specialist practice},
+ *            {office} has referred a patient to your care ({First} {L}.).
+ *   BUTTON   View referral securely                (drawn by the renderer)
+ *   AFTER    the code / 30-day sentences; "Questions: reply to this email."
+ *
+ * @param {{ patientName: string, entry: { practice_name?: string|null, specialist_name?: string|null },
+ *           office: { name: string } }} input
+ * @returns {{ subject: string, text: string, after: string }}
+ */
+function composeSecureNotice({ patientName, entry, office }) {
+  const patient = nameParts(patientName);
+  const initial = patient.last ? `${patient.last[0].toUpperCase()}.` : '';
+  const who = oneLine(`${patient.first} ${initial}`);
+  const practice = oneLine(entry.practice_name) || oneLine(entry.specialist_name);
+  const officeName = oneLine(office.name);
+  return {
+    subject: oneLine(`New referral from ${officeName}`),
+    text: [
+      practice ? `Hello ${practice},` : 'Hello,',
+      `${officeName} has referred a patient to your care${who ? ` (${who})` : ''}.`,
+    ].join('\n\n'),
+    after: [SECURE_PAGE_CODE_PARAGRAPH, SECURE_PAGE_QUESTIONS].join('\n\n'),
+  };
+}
+
+/**
  * (R5b) What the patient notice says the visit is FOR when nobody wrote a
  * reason in plain words. The referral's `reason` is clinical shorthand
  * written for the specialist, so it is never used here.
@@ -381,6 +434,13 @@ module.exports = {
   SPECIALIST_LINK_LABELS,
   LINKS_PARAGRAPH,
   PATIENT_LINK_LABEL,
+  WITHHELD_DOB,
+  WITHHELD_CONTACT,
+  WITHHELD_INSURANCE,
+  SECURE_PAGE_LINK_LABEL,
+  SECURE_PAGE_CODE_PARAGRAPH,
+  SECURE_PAGE_QUESTIONS,
+  composeSecureNotice,
   PATIENT_REASON_FALLBACK,
   VISIT_SOURCE_KINDS,
   composePatientNotice,

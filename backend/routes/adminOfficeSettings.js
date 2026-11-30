@@ -21,6 +21,7 @@
  *   /tc-referrals-offices[/:office]                tc   │ handlers, verbatim: same
  *   /tc-referral-email-offices[/:office]           tc   │ validation, persist(),
  *   /tc-referral-patient-email-offices[/:office]   tc   │ read-back and audit row
+ *   /tc-referral-secure-page-offices[/:office]     tc   │ (SP-1a: the secure page)
  *   /hyg-offices[/:office]                         hyg  ┘
  *   GET /runbook-switches                          tc   nurture + opportunities, READ-ONLY
  *
@@ -63,6 +64,7 @@ const TC_SWITCH_PATHS = [
   '/tc-referrals-offices',
   '/tc-referral-email-offices',
   '/tc-referral-patient-email-offices',
+  '/tc-referral-secure-page-offices',
 ];
 
 router.use(TC_SWITCH_PATHS, requireModule('tc'));

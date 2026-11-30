@@ -22,7 +22,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { FileText, Loader2, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { FileText, Loader2, LogOut, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,6 +56,7 @@ import {
   getReferralSettings,
   listDirectory,
   openDirectoryForm,
+  signOutDirectoryDevices,
   updateDirectoryEntry,
   updateReferralSettings,
   uploadDirectoryForm,
@@ -430,6 +431,8 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
   const [editing, setEditing] = useState<TcReferralDirectoryEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<TcReferralDirectoryEntry | null>(null);
+  // SP-1a: whose secure-page browsers are about to be signed out.
+  const [signingOut, setSigningOut] = useState<TcReferralDirectoryEntry | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -459,6 +462,20 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
       setDialogOpen(false);
       setEditing(null);
       load();
+    } catch (e) {
+      toast.error(tcErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmSignOut() {
+    if (!signingOut) return;
+    setSaving(true);
+    try {
+      const n = await signOutDirectoryDevices(office, signingOut.entryId);
+      toast.success(n === 0 ? "No devices were signed in" : `Signed out ${n} device${n === 1 ? "" : "s"}`);
+      setSigningOut(null);
     } catch (e) {
       toast.error(tcErrorMessage(e));
     } finally {
@@ -630,6 +647,18 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </Button>
+                      {e.email && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Sign out their devices: ${e.practiceName}`}
+                          title="Sign out their devices"
+                          onClick={() => setSigningOut(e)}
+                          data-testid="tc-referral-sign-out-devices"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -657,6 +686,26 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
         }}
         onSave={(input) => void save(input)}
       />
+
+      <Dialog open={signingOut !== null} onOpenChange={(o) => (!o ? setSigningOut(null) : undefined)}>
+        <DialogContent data-testid="tc-referral-sign-out-dialog">
+          <DialogHeader>
+            <DialogTitle>Sign out {signingOut?.practiceName}'s devices?</DialogTitle>
+            <DialogDescription>
+              Every computer that opened a secure referral page for {signingOut?.email} from this office will need a
+              new emailed code, including ones they chose to trust for 30 days. Links already sent keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSigningOut(null)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button onClick={() => void confirmSignOut()} disabled={saving} data-testid="tc-referral-sign-out-confirm">
+              Sign out their devices
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={deleting !== null} onOpenChange={(o) => (!o ? setDeleting(null) : undefined)}>
         <DialogContent data-testid="tc-referral-delete-dialog">

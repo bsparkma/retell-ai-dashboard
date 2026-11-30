@@ -56,8 +56,11 @@ test('the verb CHECK is dropped and re-added, inline, equal to the contract: R6.
   assert.ok(dropAt > -1 && addAt > dropAt, 'drop, then add');
   const [sql] = checksNamed(calls, `${T}_verb_check`);
   assert.match(sql, /^verb IS NULL OR verb IN \(/);
-  assert.deepEqual(inList(sql), [...contract.TC_REFERRAL_ALL_EVENT_VERBS]);
-  assert.deepEqual([...contract.TC_REFERRAL_ALL_EVENT_VERBS], [...contract.TC_REFERRAL_R69_EVENT_VERBS, 'chart_note_written']);
+  // SP-1a (disclosed edit): this migration is history; its CHECK equals the
+  // FROZEN R6.10 list. The live list (with page_viewed) is pinned by
+  // referralSecurePageMigration.test.js.
+  assert.deepEqual(inList(sql), [...contract.TC_REFERRAL_R610_EVENT_VERBS]);
+  assert.deepEqual([...contract.TC_REFERRAL_R610_EVENT_VERBS], [...contract.TC_REFERRAL_R69_EVENT_VERBS, 'chart_note_written']);
   assert.deepEqual([...contract.TC_REFERRAL_CHART_NOTE_EVENT_VERBS], ['chart_note_written']);
   // R6.9's own CHECK is exactly the frozen R6.9 list.
   assert.deepEqual(inList(checksNamed(capture(r69), `${T}_verb_check`)[0]), [...contract.TC_REFERRAL_R69_EVENT_VERBS]);

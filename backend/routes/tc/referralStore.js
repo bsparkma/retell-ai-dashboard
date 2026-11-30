@@ -718,7 +718,7 @@ async function openSendProblems(q, office, rows) {
 const RESPONDED_STATUSES = Object.freeze(['sent', 'acknowledged', 'patient_seen', 'closed']);
 
 /**
- * referral id → { received, patientEmail, lastCorrespondence, quiet }:
+ * referral id → { received, patientEmail, viewed, lastCorrespondence, quiet }:
  *   - for the rows that have been sent, the specialist's receipt and the
  *     patient email's outcome since the latest send (contract.referralResponses);
  *   - (R6.9) for every row, the latest correspondence staff logged
@@ -746,7 +746,9 @@ async function responseSignals(q, office, rows, now = new Date()) {
   const out = new Map();
   for (const [k, events] of byId) {
     const responses = responded.has(k) ? contract.referralResponses(events) : { received: null, patientEmail: null };
-    out.set(k, { ...responses, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
+    // SP-1a: the first secure-page view since the send (only a sent referral can have one).
+    const viewed = responded.has(k) ? contract.referralViewed(events) : null;
+    out.set(k, { ...responses, viewed, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
   }
   // RF-1c: every row in `sent`, with or without history rows (a pre-R6 row may have none).
   for (const r of rows) {
@@ -758,7 +760,7 @@ async function responseSignals(q, office, rows, now = new Date()) {
       now
     );
     if (!quiet) continue;
-    const prev = out.get(k) || { received: null, patientEmail: null, lastCorrespondence: null };
+    const prev = out.get(k) || { received: null, patientEmail: null, viewed: null, lastCorrespondence: null };
     out.set(k, { ...prev, quiet });
   }
   return out;
@@ -986,10 +988,46 @@ async function deleteDraftReferral(q, office, referralId) {
     [office, referralId, 'draft']
   );
   if (res.rows.length !== 1) return false;
+  // (SP-1a) A draft never had a secure page link (only a send mints one), but
+  // a draft can be one again after a reopen, so it goes the same way.
+  await deletePageTokens(q, office, referralId);
   for (const table of ['tc_referral_events', 'tc_referral_attachments', 'tc_referral_link_tokens']) {
     await q.query(`DELETE FROM ${table} WHERE office_id = $1 AND referral_id = $2`, [office, referralId]);
   }
   return true;
+}
+
+/**
+ * (SP-1a) Forget every secure page link of a referral (cancel): an emailed
+ * "View referral securely" link then opens the neutral page. Its codes go with
+ * it (ON DELETE CASCADE in Postgres; deleted explicitly too, for the in-memory
+ * store). Sessions are not tied to a referral and stay; they open nothing that
+ * is not a live token.
+ */
+async function deletePageTokens(q, office, referralId) {
+  const res = await q.query('SELECT token_hash FROM tc_referral_page_tokens WHERE office_id = $1 AND referral_id = $2', [
+    office,
+    referralId,
+  ]);
+  for (const r of res.rows) {
+    await q.query('DELETE FROM tc_referral_page_codes WHERE token_hash = $1', [r.token_hash]);
+  }
+  const del = await q.query('DELETE FROM tc_referral_page_tokens WHERE office_id = $1 AND referral_id = $2', [office, referralId]);
+  return del.rowCount || 0;
+}
+
+/**
+ * (SP-1a) Store the secure page link of ONE sent email, by hash only, with
+ * the address it went to (lowercased). Called inside the transaction that
+ * records the email.
+ * @param {{ query: Function }} q
+ * @param {{ hash: string, office: string, referralId: string, recipient: string, at: string, expiresAt: string }} input
+ */
+async function insertPageToken(q, { hash, office, referralId, recipient, at, expiresAt }) {
+  await q.query(
+    'INSERT INTO tc_referral_page_tokens (token_hash, office_id, referral_id, recipient_address, created_at, expires_at, first_viewed_at, locked_until) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [hash, office, referralId, String(recipient).toLowerCase(), at, expiresAt, null, null]
+  );
 }
 
 module.exports = {
@@ -999,6 +1037,8 @@ module.exports = {
   lockSendClaim,
   casStatusUnclaimed,
   deleteLinkTokens,
+  deletePageTokens,
+  insertPageToken,
   eventVerbs,
   attachmentBlobKeys,
   deleteDraftReferral,

@@ -53,6 +53,13 @@
  * If that write fails the email is not sent: a link the public route could not
  * resolve to its tenant is never issued.
  *
+ * SP-1a — THE SECURE PAGE LINK. When the office's secure page switch is on,
+ * the letter does not travel at all: the email carries one link, minted here
+ * (mintPageLink: 32 random bytes, base64url, SHA-256 stored only, 60 days,
+ * multi-use), to routes/referralPageWebhooks.js. It is registered in the index
+ * as kind 'referral_page' with the email's unsubscribe link, before the email
+ * leaves, exactly like the R5b links.
+ *
  * PHI: the address, letter and attachments travel only in the request. No log
  * line here carries any of them; errors are the adapter's scrubbed sentences.
  */
@@ -220,6 +227,31 @@ const LINK_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 /** (R5b) The public path a link resolves at (routes/referralLinkWebhooks.js, mounted in server.js). */
 const LINK_PATH = '/api/webhooks/referral-link/r';
 
+/** (SP-1a) The public path the secure page link opens (routes/referralPageWebhooks.js, mounted in server.js). */
+const PAGE_PATH = '/api/webhooks/referral-page/p';
+
+/** (SP-1a) How long a secure page link works: the same 60 days as a link. */
+const PAGE_TTL_MS = LINK_TTL_MS;
+
+/**
+ * (SP-1a) A fresh secure page link for ONE email: the token (in the URL only),
+ * its hash (the only thing stored) and the URL. Nothing about the referral,
+ * the office or the person is in the URL.
+ * @returns {{ hash: string, url: string }}
+ */
+function mintPageLink() {
+  const base = acsConfig.publicBaseUrl();
+  if (!base) {
+    // accountConfigured() said the base URL is set; this only fails closed.
+    throw new MessagingError('FEATURE_DISABLED', 'Email sending is not connected yet. Nothing was sent.', {
+      feature: 'tc_referral_email',
+      reason: 'not_configured',
+    });
+  }
+  const token = crypto.randomBytes(32).toString('base64url');
+  return { hash: hashLinkToken(token), url: `${base}${PAGE_PATH}?t=${encodeURIComponent(token)}` };
+}
+
 /**
  * (R5b) Fresh one-time links, one per purpose: the token (in the URL only),
  * its hash (the only thing stored) and the URL. Nothing about the referral,
@@ -258,15 +290,19 @@ const INDEX_GRACE_MS = 24 * 60 * 60 * 1000;
  * (MT-3) Register one email's links under the request's tenant, before the
  * email leaves. Throws a MessagingError SEND_FAILED when the index write fails,
  * so the caller's existing failure path records it and sends nothing.
+ * (SP-1a) `pageLinks` are secure page links (kind 'referral_page'), registered
+ * in the same one statement.
  * @param {import('express').Request} req
- * @param {{ unsubscribe: { hash: string }, links: Array<{ hash: string }>, at: Date }} args
+ * @param {{ unsubscribe: { hash: string }, links: Array<{ hash: string }>, pageLinks?: Array<{ hash: string }>, at: Date }} args
  */
-async function registerLinks(req, { unsubscribe, links, at }) {
+async function registerLinks(req, { unsubscribe, links, pageLinks = [], at }) {
   const linkExpiresAt = new Date(at.getTime() + LINK_TTL_MS + INDEX_GRACE_MS).toISOString();
+  const pageExpiresAt = new Date(at.getTime() + PAGE_TTL_MS + INDEX_GRACE_MS).toISOString();
   try {
     await publicLinkIndex.register(req, [
       { hash: unsubscribe.hash, kind: 'unsubscribe', expiresAt: null },
       ...links.map((l) => ({ hash: l.hash, kind: /** @type {const} */ ('referral_link'), expiresAt: linkExpiresAt })),
+      ...pageLinks.map((l) => ({ hash: l.hash, kind: /** @type {const} */ ('referral_page'), expiresAt: pageExpiresAt })),
     ]);
   } catch {
     throw new MessagingError('SEND_FAILED', "The email's links could not be registered, so nothing was sent.");
@@ -342,9 +378,10 @@ function messageOf({ office, attemptId, toAddress, rendered, unsubscribeUrl, att
 
 /**
  * Render the composed letter through the shared renderer. (R5b) `actions`
- * are its two link buttons.
+ * are its two link buttons. (SP-1a) `after` is drawn below them (the secure
+ * page email's closing); a letter passes none.
  * @param {{ tenantSlug: string|null, office: string, subject: string, text: string, unsubscribeUrl: string,
- *           actions?: Array<{ label: string, href: string }> }} input
+ *           actions?: Array<{ label: string, href: string }>, after?: string }} input
  */
 function render(input) {
   return emailContent.renderReferralLetter(input);
@@ -399,6 +436,9 @@ module.exports = {
   LINK_TTL_MS,
   LINK_PATH,
   mintLinks,
+  PAGE_PATH,
+  PAGE_TTL_MS,
+  mintPageLink,
   hashLinkToken,
   INDEX_GRACE_MS,
   registerLinks,

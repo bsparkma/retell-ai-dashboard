@@ -78,7 +78,11 @@ async function boot(t, cp) {
 }
 
 test('K: the address is a field inside tc_email_identity — still ten per-office keys, no new one', () => {
-  assert.equal(OFFICE_SETTING_KEYS.length, 10);
+  // SP-1a (disclosed edit): eleven keys — the eleventh is the secure page
+  // switch, not an address. The point of this test (the address is a FIELD of
+  // tc_email_identity, never its own key) is unchanged.
+  assert.equal(OFFICE_SETTING_KEYS.length, 11);
+  assert.equal(OFFICE_SETTING_KEYS[10], 'tc_referral_secure_page_enabled');
   assert.equal(KIND.tc_email_identity, 'identity');
   assert.ok(!OFFICE_SETTING_KEYS.some((k) => /address/i.test(k)));
   assert.ok(emailIdentity.STORED_FIELDS.includes('practiceAddress'));

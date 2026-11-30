@@ -144,6 +144,11 @@ class FakeTenantDb {
         const [, col, idx] = m;
         return (r) => r[col] != null && String(r[col] instanceof Date ? r[col].toISOString() : r[col]) > String(params[idx - 1]);
       }
+      // A numeric literal bound (SP-1a's claimTry: `attempts < 5`).
+      if ((m = term.match(/^(\w+) < (\d+)$/))) {
+        const [, col, lit] = m;
+        return (r) => r[col] != null && Number(r[col]) < Number(lit);
+      }
       if ((m = term.match(/^(\w+) <= \$(\d+)$/))) {
         const [, col, idx] = m;
         return (r) => String(r[col]) <= String(params[idx - 1]);
@@ -190,6 +195,10 @@ class FakeTenantDb {
         const [, col, condIdx, nullCol, valIdx] = m;
         const cond = Boolean(params[condIdx - 1]) && (!nullCol || row[nullCol] == null);
         if (cond) row[col] = valIdx ? params[valIdx - 1] : new Date().toISOString().slice(0, 10);
+      } else if ((m = part.match(/^(\w+) = (\w+) \+ (\d+)$/)) && m[1] === m[2]) {
+        // `col = col + n` (SP-1a's claimTry). One query runs to completion before
+        // the next in this single-threaded store, so it is atomic here as in pg.
+        row[m[1]] = Number(row[m[1]]) + Number(m[3]);
       } else if ((m = part.match(/^(\w+) = EXCLUDED\.(\w+)$/))) {
         // handled by the upsert path; ignore here
       } else {

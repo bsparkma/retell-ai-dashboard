@@ -14,6 +14,8 @@
  *                                 version each time; old versions are kept
  *   GET    /directory/:id/form    RF-1: the current form's bytes - audited on
  *                                 every view (./referralDirectoryForms.js)
+ *   POST   /directory/:id/sign-out-devices  SP-1a: end every secure-page session
+ *                                 of this office for the entry's current email
  *   GET    /settings              the two policies, what is in force and why
  *   PUT    /settings              change them — practice admin only
  *   GET    /templates             the office's two note templates (prefill wording)
@@ -122,6 +124,7 @@ const odManualPatient = require('./odManualPatient');
 const referralDelete = require('./referralDelete');
 const formStore = require('./referralDirectoryFormStore');
 const directoryForms = require('./referralDirectoryForms');
+const pageStore = require('./referralPageStore');
 
 const {
   z,
@@ -281,6 +284,37 @@ router.delete(
       priorState: result.removed.active ? 'active' : 'inactive',
     });
     return res.json({ success: true });
+  })
+);
+
+// ── SP-1a: sign a specialist's browsers out of the secure page ──────────────
+
+/**
+ * POST /directory/:id/sign-out-devices
+ *
+ * Deletes every secure-page session of THIS office for the entry's CURRENT
+ * email address (tc_referral_page_sessions): each browser that entered a code
+ * — trusted for 30 days or not — must enter a new one. Nothing else changes;
+ * the links already emailed still work, behind a new code. The office comes
+ * from the request's server-derived office; the address from the stored entry,
+ * never from the body. Audited (DELETE).
+ */
+router.post(
+  '/directory/:id/sign-out-devices',
+  h(async (req, res) => {
+    const id = EntryId.safeParse(req.params.id);
+    if (!id.success) return badId(res);
+    const office = req.tcOffice;
+    const result = await tenantDb.withTenantDb(req, async (pool) => {
+      const entry = await store.findEntry(pool, office, id.data);
+      if (!entry) return null;
+      const address = String(entry.email ?? '').trim().toLowerCase();
+      const removed = address ? await pageStore.deleteSessionsFor(pool, { office, recipient: address }) : 0;
+      return { removed };
+    });
+    if (!result) return notFound(res);
+    await auditTc(req, 'DELETE', 'tc_referral.page_sessions', id.data, { office });
+    return res.json({ success: true, signedOut: result.removed });
   })
 );
 
@@ -494,6 +528,8 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
     if (counts) out.attachmentCount = counts.get(String(r.referral_id)) ?? 0;
     // RF-1c: sent and nothing back for 7+ days. Present only when it is.
     if (response && response.quiet) out.quiet = response.quiet;
+    // SP-1a: the specialist opened the secure page since the send. Present only when they did.
+    if (response && response.viewed) out.viewed = response.viewed;
     return out;
   });
 }
