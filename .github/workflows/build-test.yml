@@ -334,6 +334,22 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/referral-forms-nudge-verify-queries.js
 
+      # SP-1a, the secure referral page: tenant migration 1795800000000 (page
+      # tokens, codes, sessions; the page_viewed verb) and control migration
+      # 1789900000000 (the tc_referral_secure_page_enabled key; the
+      # referral_page link kind). Through the real stores, in rolled-back
+      # transactions: every CHECK, both FKs and their cascades, the code-
+      # unsubscribe lookup, and the app role's SELECT/INSERT/DELETE with UPDATE
+      # of only the named columns. Then each migration's REAL down() (refused
+      # while a page_viewed row / a referral_page link / an ON switch exists)
+      # and up(), when it is the newest. Leaves both schemas as it found them.
+      - name: referral secure page verification (real CHECKs, grants, cascades, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/referral-secure-page-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:

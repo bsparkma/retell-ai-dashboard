@@ -59,6 +59,8 @@ const TC_PATHS = [
   "tc-referrals-offices",
   "tc-referral-email-offices",
   "tc-referral-patient-email-offices",
+  // SP-1a (disclosed edit): the secure referral page switch, beside the others.
+  "tc-referral-secure-page-offices",
 ];
 
 function tcOffice(office: string, enabled: boolean, settingKey: string) {
@@ -178,13 +180,14 @@ describe("/admin/office-settings", () => {
       "tc-referrals",
       "tc-referral-email",
       "tc-referral-patient-email",
+      "tc-referral-secure-page",
     ]) {
       expect(await screen.findByTestId(`${prefix}-office-roland`)).toBeTruthy();
     }
     expect(await screen.findByTestId("hyg-office-roland")).toBeTruthy();
     expect(await screen.findByTestId("runbook-switches")).toBeTruthy();
 
-    await waitFor(() => expect(calls.length).toBe(8));
+    await waitFor(() => expect(calls.length).toBe(9)); // SP-1a (disclosed edit): one more switch
     expect(calls.map(([m, p]) => `${m} ${p}`).sort()).toEqual(
       [...TC_PATHS, "hyg-offices", "runbook-switches"].map((p) => `GET /api/admin/office-settings/${p}`).sort(),
     );
@@ -230,7 +233,7 @@ describe("/admin/office-settings", () => {
   it("does not show the global settings: email and SMS sending, call retention", async () => {
     renderPage();
     await screen.findByTestId("tc-checkout-office-roland");
-    await waitFor(() => expect(calls.length).toBe(8));
+    await waitFor(() => expect(calls.length).toBe(9)); // SP-1a (disclosed edit): one more switch
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/retention/i);
     expect(text).not.toMatch(/\bSMS\b/);
@@ -242,7 +245,7 @@ describe("/admin/office-settings", () => {
     authState.modules = ["tc"];
     renderPage();
     expect(await screen.findByTestId("tc-checkout-office-roland")).toBeTruthy();
-    await waitFor(() => expect(calls.length).toBe(7));
+    await waitFor(() => expect(calls.length).toBe(8)); // SP-1a (disclosed edit): one more TC switch
     expect(calls.some(([, p]) => p.endsWith("/hyg-offices"))).toBe(false);
     expect(screen.queryByTestId("hygiene-panel")).toBeNull();
     cleanup();

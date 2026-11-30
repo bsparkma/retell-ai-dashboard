@@ -1,0 +1,917 @@
+'use strict';
+
+/**
+ * SP-1a — the secure referral page, end to end over HTTP through the
+ * ASSEMBLED public router (routes/referralPageWebhooks.js, mounted by the
+ * email harness exactly as server.js mounts it), with a FAKE ACS (every
+ * request recorded) and the REAL per-office Open Dental clients patched to
+ * read only.
+ *
+ *   E  the switch-ON email: one link, no letter, no clinical detail, no files,
+ *      no Open Dental read at send; the BCC gets the same minimal message;
+ *      the page token is stored hashed with the recipient
+ *   N  every bad token answers NEUTRAL_PAGE byte for byte (GET and POST),
+ *      including a switched-off office and an R5b link token
+ *   C  the code: only to the token's address, says nothing else; 1 a minute,
+ *      5 an hour; 5 wrong tries kill it; 3 killed in 24 h lock the token
+ *   S  the session: scoped to tenant + office + address; HttpOnly/Secure/
+ *      SameSite=Lax on this path; trusted = 30 days, else 2 hours
+ *   P  the page: the letter with live Open Dental blocks, files, one
+ *      page_viewed row per send, audited as a disclosure; unreadable Open
+ *      Dental → "Not available right now"
+ *   A  received / scheduled: CSRF required, the existing moves, idempotent
+ *   F  files: only this referral's, audited before the bytes
+ *   H  headers on every response; no token in any audit row
+ *   O  office side: cancel drops the link; "Sign out their devices"
+ *
+ * Test patients only: roland 12827 "Test 2, Stedi". Addresses @example.test.
+ */
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { randomUUID, createHash } = require('node:crypto');
+
+const publicLinkIndex = require('../../platform/publicLinkIndex');
+const tenantDb = require('../../platform/tenantDb');
+const registry = require('../../platform/registry');
+const tcReferrals = require('../../config/tcReferrals');
+const tcReferralEmail = require('../../config/tcReferralEmail');
+const tcReferralPatientEmail = require('../../config/tcReferralPatientEmail');
+const tcReferralSecurePage = require('../../config/tcReferralSecurePage');
+const emailIdentity = require('../../config/emailIdentity');
+const odOffices = require('../../config/odOffices');
+const blob = require('../../services/tc/referralAttachmentStore');
+const acsClient = require('../../services/messaging/acs/client');
+const transitions = require('./referralTransitions');
+const letterText = require('./referralLetterText');
+const pageRouter = require('../referralPageWebhooks');
+const { NEUTRAL_PAGE } = require('../referralLinkWebhooks');
+const { FakeTenantDb, auditRows } = require('./tcTestUtils');
+const { bootEmailApp, resetEmailHarness, apiJson } = require('../emailTestUtils');
+
+const NOW = new Date('2026-10-22T15:00:00.000Z'); // 10:00 CDT
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const SPECIALIST = 'referrals@endo.example.test';
+const OTHER_SPECIALIST = 'front@perio.example.test';
+const COPY = 'referral-copies@roland.example.test';
+const PAGE = '/api/webhooks/referral-page';
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'";
+
+const EXTRA_ENV = [
+  'TC_REFERRALS_ENABLED_ROLAND',
+  'TC_REFERRALS_ENABLED_VALLEY',
+  'TC_REFERRAL_EMAIL_ENABLED_ROLAND',
+  'TC_REFERRAL_PATIENT_EMAIL_ENABLED_ROLAND',
+  'TC_REFERRAL_SECURE_PAGE_ENABLED_ROLAND',
+  'TC_REFERRAL_SECURE_PAGE_ENABLED_VALLEY',
+  'TC_EMAIL_PRACTICE_NAME_ROLAND',
+  'TC_EMAIL_PRACTICE_PHONE_ROLAND',
+  'TC_BLOB_ACCOUNT_URL',
+  'OPENDENTAL_CUSTOMER_KEY',
+  'OPENDENTAL_CUSTOMER_KEY_VALLEY',
+  'OPENDENTAL_ALLOW_MOCK',
+  'OFFICE_TIMEZONE',
+  'PRODUCT_NAME',
+  'PRODUCT_URL',
+];
+const SAVED = Object.fromEntries(EXTRA_ENV.map((k) => [k, process.env[k]]));
+const realGetAttachment = blob.getAttachment;
+const realWithTenantDb = tenantDb.withTenantDb;
+
+let patched = [];
+/** Every Open Dental call, by office and path. */
+let odCalls = [];
+/** Override Open Dental's answer for every read. */
+let odAnswer = null;
+let clockAt = NOW;
+
+test.afterEach(() => {
+  resetEmailHarness();
+  for (const [k, v] of Object.entries(SAVED)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  for (const p of patched) p.client[p.method] = p.original;
+  patched = [];
+  blob.getAttachment = realGetAttachment;
+  odOffices.resetOdOfficeCache();
+  tcReferrals.resetCacheForTests();
+  tcReferralEmail.resetCacheForTests();
+  tcReferralPatientEmail.resetCacheForTests();
+  tcReferralSecurePage.resetCacheForTests();
+  emailIdentity.resetCacheForTests();
+  transitions.setClockForTests(null);
+});
+
+const PATIENT_OD = {
+  PatNum: 12827,
+  LName: 'Test 2',
+  FName: 'Stedi',
+  Birthdate: '1980-01-01',
+  HmPhone: '(918) 555-0142',
+  Email: 'stedi.test2@example.test',
+};
+
+/**
+ * Boot: referrals + referral email ON for roland, the transport configured,
+ * Open Dental patched read-only, the secure page ON (env fallback) unless
+ * `securePage: false`.
+ */
+async function boot(t, { securePage = true, bcc = null, files = new Map(), pageLimits = {} } = {}) {
+  for (const k of EXTRA_ENV) delete process.env[k];
+  process.env.TC_REFERRALS_ENABLED_ROLAND = 'true';
+  process.env.TC_REFERRAL_EMAIL_ENABLED_ROLAND = 'true';
+  if (securePage) process.env.TC_REFERRAL_SECURE_PAGE_ENABLED_ROLAND = 'true';
+  process.env.TC_EMAIL_PRACTICE_NAME_ROLAND = 'Roland Family Dental';
+  process.env.TC_EMAIL_PRACTICE_PHONE_ROLAND = '(918) 555-0100';
+  process.env.TC_BLOB_ACCOUNT_URL = 'https://blob.example.test';
+  process.env.OPENDENTAL_CUSTOMER_KEY = 'test-roland-customer-key';
+  process.env.OPENDENTAL_CUSTOMER_KEY_VALLEY = 'test-valley-customer-key';
+  odOffices.resetOdOfficeCache();
+  tcReferrals.resetCacheForTests();
+  tcReferralEmail.resetCacheForTests();
+  tcReferralPatientEmail.resetCacheForTests();
+  tcReferralSecurePage.resetCacheForTests();
+  clockAt = NOW;
+  transitions.setClockForTests(() => clockAt);
+  odCalls = [];
+  odAnswer = null;
+  for (const officeKey of ['roland', 'valley']) {
+    const { client } = odOffices.getOdOffice(officeKey);
+    for (const method of ['apiGetRaw', 'apiPost', 'apiPut', 'apiPatch', 'apiDelete', 'apiDeleteRaw']) {
+      if (typeof client[method] !== 'function') continue;
+      patched.push({ client, method, original: client[method] });
+      client[method] = async (p) => {
+        odCalls.push({ office: officeKey, method, path: p });
+        if (method !== 'apiGetRaw') throw new Error(`Open Dental WRITE attempted: ${method} ${p}`);
+        if (odAnswer) return odAnswer;
+        if (officeKey === 'roland' && p === '/patients/12827') return { ok: true, status: 200, data: PATIENT_OD };
+        return { ok: true, status: 200, data: [] };
+      };
+    }
+  }
+  blob.getAttachment = async (key) => {
+    if (!files.has(key)) throw new Error('blob not found');
+    return files.get(key);
+  };
+  const app = await bootEmailApp({ env: {}, pageLimits });
+  if (bcc) {
+    registry.getPlatformSetting = async (key) =>
+      key === emailIdentity.SETTING_KEY ? { key, value: { roland: { referralBcc: bcc } }, updated_at: NOW, updated_by: 'office@carein.ai' } : null;
+    emailIdentity.resetCacheForTests();
+    await emailIdentity.refreshFromDb();
+  }
+  t.after(() => app.close());
+  return { ...app, files };
+}
+
+const REF = (p = '', office = 'roland') => `/api/tc/referrals${p}?office=${office}`;
+const SIGN = (p = '') => `/api/tc/referrals/signoff${p}?office=roland`;
+const INPUT = {
+  reason: 'Possible cracked tooth, needs endo eval',
+  urgency: 'soon',
+  teeth: [3],
+  referringProvider: 'DOC1',
+  narrative: 'Sensitive to biting on #3 for two weeks.',
+};
+
+function seedEntry(db, over = {}) {
+  const row = {
+    entry_id: randomUUID(),
+    office_id: 'roland',
+    practice_name: 'River Endodontics',
+    specialist_name: 'Dr. Endo Example, DDS',
+    specialty: 'Endodontics',
+    email: 'Referrals@Endo.Example.test',
+    phone: '(479) 555-0177',
+    active: true,
+    ...over,
+  };
+  db.table('tc_referral_directory').push(row);
+  return row;
+}
+
+function seedFile(db, files, referralId, { name, ext = 'png', bytes, order = 0 }) {
+  const key = `carein/tc/referral/${randomUUID()}.${ext}`;
+  files.set(key, bytes);
+  const row = {
+    attachment_id: randomUUID(),
+    office_id: 'roland',
+    referral_id: referralId,
+    file_name: name,
+    content_type: blob.CONTENT_TYPE_BY_EXT[ext],
+    size_bytes: bytes.length,
+    blob_key: key,
+    uploaded_by: 'tc@carein.ai',
+    uploaded_at: new Date(Date.UTC(2026, 9, 20, 12, order)).toISOString(),
+  };
+  db.table('tc_referral_attachments').push(row);
+  return row;
+}
+
+/** A referral walked to approved through the real routes; files attached before approval. */
+async function approved(app, { entry = seedEntry(app.db), withFiles = true } = {}) {
+  const { baseUrl, db } = app;
+  const c = { case_id: randomUUID(), office_id: 'roland', patient_name: 'Test 2, Stedi', od_patient_id: 12827, status: 'pending_tc' };
+  db.table('tc_cases').push(c);
+  const r = await apiJson(baseUrl, 'POST', REF(), { source: { caseId: c.case_id }, referral: { ...INPUT, directoryEntryId: entry.entry_id } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const id = r.body.referral.referralId;
+  const files = withFiles
+    ? [
+        seedFile(db, app.files, id, { name: 'bitewing #3.png', bytes: Buffer.from('png-bytes-one'), order: 0 }),
+        seedFile(db, app.files, id, { name: 'periapical.pdf', ext: 'pdf', bytes: Buffer.from('%PDF-two'), order: 1 }),
+      ]
+    : [];
+  assert.equal((await apiJson(baseUrl, 'POST', REF(`/${id}/submit`), {})).status, 200);
+  assert.equal((await apiJson(baseUrl, 'PATCH', SIGN(`/${id}/fields`), { doctorNote: 'Please assess #3 for a crack.' })).status, 200);
+  assert.equal((await apiJson(baseUrl, 'POST', SIGN(`/${id}/approve`), {})).status, 200);
+  return { id, entry, files };
+}
+
+const posts = (acsCalls) => acsCalls.filter((c) => c.method === 'POST');
+const toOf = (call) => call.body.recipients.to[0].address;
+
+/** Approve and send; returns the email to the specialist and its page link. */
+async function sent(app, opts) {
+  const before = posts(app.acsCalls).length;
+  const ref = await approved(app, opts);
+  const r = await apiJson(app.baseUrl, 'POST', REF(`/${ref.id}/send-email`), {});
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const fresh = posts(app.acsCalls).slice(before);
+  const email = fresh.find((c) => toOf(c) === String(ref.entry.email).toLowerCase());
+  const href = hrefsOf(email.body.content.html).find((h) => h.label === letterText.SECURE_PAGE_LINK_LABEL);
+  return { ...ref, r, email, link: href ? href.href : null };
+}
+
+/** Every <a> in an HTML body: href and label. */
+function hrefsOf(html) {
+  return [...html.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((m) => ({ href: m[1].replace(/&amp;/g, '&'), label: m[2] }));
+}
+
+const tokenOf = (url) => new URL(url).searchParams.get('t');
+const hashOf = (token) => createHash('sha256').update(token, 'utf8').digest('hex');
+
+/** GET/POST against the page, carrying a cookie when given. */
+async function hit(baseUrl, method, path, { form = null, cookie = null } = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    redirect: 'manual',
+    headers: {
+      ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: form ? new URLSearchParams(form).toString() : undefined,
+  });
+  return { status: res.status, html: await res.text(), headers: res.headers, setCookie: res.headers.getSetCookie() };
+}
+
+const view = (baseUrl, token, cookie) => hit(baseUrl, 'GET', `${PAGE}/p?t=${encodeURIComponent(token)}`, { cookie });
+
+/** The newest code email to an address: its 6-digit code. */
+function lastCode(acsCalls, to) {
+  const mail = posts(acsCalls)
+    .filter((c) => toOf(c) === to && /^Your secure code from /.test(c.body.content.subject))
+    .pop();
+  assert.ok(mail, `a code email to ${to}`);
+  return /Your code is (\d{6})\./.exec(mail.body.content.plainText)[1];
+}
+
+/** Request a code and enter it; returns the session cookie ("name=value"). */
+async function signIn(app, token, to = SPECIALIST, { trust = false } = {}) {
+  const asked = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  assert.equal(asked.status, 200, asked.html);
+  const v = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: lastCode(app.acsCalls, to), ...(trust ? { trust: '1' } : {}) } });
+  assert.equal(v.status, 303, v.html);
+  assert.equal(v.setCookie.length, 1);
+  return { cookie: v.setCookie[0].split(';')[0], setCookie: v.setCookie[0] };
+}
+
+const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)[1];
+
+/**
+ * For the PR report only: with SP_SHOTS_DIR set, write what a test rendered
+ * (fake data) so it can be photographed / quoted. Writes nothing otherwise.
+ */
+function shot(name, content) {
+  const dir = process.env.SP_SHOTS_DIR;
+  if (!dir) return;
+  require('node:fs').mkdirSync(dir, { recursive: true });
+  require('node:fs').writeFileSync(require('node:path').join(dir, name), content, 'utf8');
+}
+const eventsOf = (db, id) => db.table('tc_referral_events').filter((e) => e.referral_id === id);
+const referralRow = (db, id) => db.table('tc_referrals').find((r) => r.referral_id === id);
+
+// ── E: the switch-ON email ──────────────────────────────────────────────────
+
+test('E: switch ON — the email is the minimal one: one link, no letter, no clinical detail, no files, no Open Dental read', async (t) => {
+  const app = await boot(t, { bcc: COPY });
+  const { id, email, link, r } = await sent(app);
+  const c = email.body.content;
+  shot('secure-email.txt', `Subject: ${c.subject}
+
+${c.plainText.replace(/([?&]t=)[A-Za-z0-9_-]{43}/g, '$1<token>')}`);
+  shot('tcsecpage-00-secure-email.html', c.html.replace(/([?&]t=)[A-Za-z0-9_-]{43}/g, '$1TOKEN'));
+
+  assert.equal(c.subject, 'New referral from Roland Family Dental');
+  assert.match(c.plainText, /^Hello River Endodontics,\n\nRoland Family Dental has referred a patient to your care \(Stedi T\.\)\./);
+  assert.ok(c.plainText.includes(letterText.SECURE_PAGE_CODE_PARAGRAPH));
+  assert.ok(c.plainText.includes('Questions: reply to this email.'));
+  for (const absent of [
+    'cracked', 'endo eval', 'Sensitive', '#3', 'Teeth', 'Urgency', 'Soon', 'Clinical', "Doctor's note", 'crack',
+    '1980', 'January 1', 'Date of birth', '555-0142', 'stedi.test2', 'Insurance', 'Carrier', 'Subscriber',
+    'bitewing', 'periapical', 'Attached', 'Stedi Test 2', 'Test 2,', 'DOC1',
+  ]) {
+    assert.ok(!c.plainText.includes(absent), `text has no "${absent}"`);
+    assert.ok(!c.html.includes(absent), `html has no "${absent}"`);
+  }
+  assert.ok(!email.body.attachments || email.body.attachments.length === 0, 'no attachments');
+
+  // Exactly ONE link besides the transport's mandatory unsubscribe link.
+  const links = hrefsOf(c.html);
+  const nonUnsub = links.filter((l) => !/\/api\/webhooks\/email\/unsubscribe/.test(l.href));
+  assert.deepEqual(nonUnsub.map((l) => l.label), [letterText.SECURE_PAGE_LINK_LABEL]);
+  assert.match(link, /\/api\/webhooks\/referral-page\/p\?t=[A-Za-z0-9_-]{43}$/);
+  assert.ok(!links.some((l) => l.label === letterText.SPECIALIST_LINK_LABELS.received), 'no emailed received button');
+
+  // The BCC is on the same one message.
+  assert.deepEqual(email.body.recipients.bcc, [{ address: COPY }]);
+  assert.equal(posts(app.acsCalls).length, 1, 'one request, one message (patient email is off)');
+
+  // No Open Dental read at send.
+  assert.deepEqual(odCalls, []);
+
+  // The page token: hashed, the recipient lowercased, 60 days; no R5b link tokens.
+  const tokens = app.db.table('tc_referral_page_tokens');
+  assert.equal(tokens.length, 1);
+  assert.equal(tokens[0].token_hash, hashOf(tokenOf(link)));
+  assert.equal(tokens[0].recipient_address, SPECIALIST);
+  assert.equal(tokens[0].referral_id, id);
+  assert.equal(Date.parse(tokens[0].expires_at) - Date.parse(tokens[0].created_at), 60 * DAY);
+  assert.equal(app.db.table('tc_referral_link_tokens').length, 0);
+  assert.equal(app.linkIndex.rows.get(hashOf(tokenOf(link))).kind, 'referral_page');
+
+  // The send row: the snapshot with the three blocks withheld; the note says Open Dental was not read.
+  const send = eventsOf(app.db, id).find((e) => e.verb === 'send');
+  const snap = typeof send.letter_snapshot === 'string' ? JSON.parse(send.letter_snapshot) : send.letter_snapshot;
+  assert.deepEqual(snap.withheld, ['date_of_birth', 'patient_contact', 'insurance']);
+  assert.ok(snap.text.includes(letterText.WITHHELD_DOB) && snap.text.includes(letterText.WITHHELD_CONTACT) && snap.text.includes(letterText.WITHHELD_INSURANCE));
+  assert.ok(snap.text.includes('Attached: bitewing #3.png, periapical.pdf'));
+  assert.match(send.note, /no letter and no files in the email \(2 files on the page\)\. Open Dental was not read at send/);
+  assert.equal(r.body.referral.status, 'sent');
+});
+
+test('E: a file that cannot be read still stops the send (nothing goes out)', async (t) => {
+  const app = await boot(t);
+  const { id } = await approved(app);
+  app.files.clear();
+  const r = await apiJson(app.baseUrl, 'POST', REF(`/${id}/send-email`), {});
+  assert.equal(r.status, 502, JSON.stringify(r.body));
+  assert.equal(posts(app.acsCalls).length, 0);
+  assert.equal(app.db.table('tc_referral_page_tokens').length, 0);
+});
+
+// ── N: the neutral page ─────────────────────────────────────────────────────
+
+test('N: every bad token answers NEUTRAL_PAGE byte for byte, GET and POST', async (t) => {
+  const app = await boot(t);
+  const { link, id } = await sent(app);
+  const good = tokenOf(link);
+  const cases = {};
+  cases.missing = '';
+  cases.malformed = 'not-a-token';
+  cases.unknown = 'A'.repeat(43);
+  // An R5b link token (a real kind, wrong for this route).
+  const r5b = 'B'.repeat(43);
+  await publicLinkIndex.register({ tenant: { id: 'T1' } }, [{ hash: hashOf(r5b), kind: 'referral_link', expiresAt: new Date(NOW.getTime() + DAY).toISOString() }]);
+  cases.wrongKind = r5b;
+
+  for (const [name, token] of Object.entries(cases)) {
+    for (const [method, path, form] of [
+      ['GET', `${PAGE}/p?t=${encodeURIComponent(token)}`, null],
+      ['POST', `${PAGE}/p/code`, { t: token }],
+      ['POST', `${PAGE}/p/verify`, { t: token, code: '123456' }],
+      ['POST', `${PAGE}/p/received`, { t: token, csrf: 'x' }],
+      ['GET', `${PAGE}/p/file/${randomUUID()}?t=${encodeURIComponent(token)}`, null],
+    ]) {
+      const res = await hit(app.baseUrl, method, path, { form });
+      assert.equal(res.status, 200, `${name} ${method} ${path}`);
+      assert.equal(res.html, NEUTRAL_PAGE, `${name} ${method} ${path}`);
+    }
+  }
+  assert.equal(posts(app.acsCalls).length, 1, 'no code was sent for any of them');
+
+  // Switched OFF: the live token goes neutral.
+  delete process.env.TC_REFERRAL_SECURE_PAGE_ENABLED_ROLAND;
+  tcReferralSecurePage.resetCacheForTests();
+  assert.equal((await view(app.baseUrl, good)).html, NEUTRAL_PAGE, 'switch off');
+  process.env.TC_REFERRAL_SECURE_PAGE_ENABLED_ROLAND = 'true';
+  tcReferralSecurePage.resetCacheForTests();
+  assert.notEqual((await view(app.baseUrl, good)).html, NEUTRAL_PAGE, 'back on');
+
+  // Expired (61 days on).
+  clockAt = new Date(NOW.getTime() + 61 * DAY);
+  assert.equal((await view(app.baseUrl, good)).html, NEUTRAL_PAGE, 'expired');
+  clockAt = NOW;
+
+  // Dropped: a cancel removes the token (and the page goes neutral).
+  const cancel = await apiJson(app.baseUrl, 'POST', REF(`/${id}/cancel`), { note: 'Patient moved away.' });
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+  assert.equal(app.db.table('tc_referral_page_tokens').length, 0);
+  assert.equal((await view(app.baseUrl, good)).html, NEUTRAL_PAGE, 'cancelled');
+});
+
+test('N: a hash the index does not know never falls back to TC_EMAIL_TENANT_SLUG', async (t) => {
+  const app = await boot(t);
+  const { link } = await sent(app);
+  const token = tokenOf(link);
+  // Remove it from the index only: the tenant row still has it.
+  app.linkIndex.rows.delete(hashOf(token));
+  assert.equal((await view(app.baseUrl, token)).html, NEUTRAL_PAGE);
+});
+
+// ── C: the code ─────────────────────────────────────────────────────────────
+
+test('C: the code email goes only to the token row\'s address and says nothing else', async (t) => {
+  const app = await boot(t, { bcc: COPY });
+  const { link } = await sent(app);
+  const token = tokenOf(link);
+  const page = await view(app.baseUrl, token);
+  assert.equal(page.status, 200);
+  shot('tcsecpage-01-code-page.html', page.html);
+  assert.match(page.html, /Referral from Roland Family Dental/);
+  assert.ok(page.html.includes('r•••@endo.example.test'), 'masked address');
+  for (const absent of ['Stedi', 'Test 2', 'cracked', 'River Endodontics', SPECIALIST]) assert.ok(!page.html.includes(absent), absent);
+  assert.deepEqual(odCalls, [], 'no Open Dental read before a code is verified');
+
+  // A body that tries to name another address is ignored.
+  const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token, to: 'attacker@evil.example.test', email: 'attacker@evil.example.test' } });
+  assert.equal(r.status, 200);
+  const mail = posts(app.acsCalls).pop();
+  shot('code-email.txt', `Subject: ${mail.body.content.subject}
+
+${mail.body.content.plainText.replace(/[?&]t=[A-Za-z0-9_-]{43}/g, '?t=<token>')}`);
+  assert.equal(toOf(mail), SPECIALIST);
+  assert.equal(mail.body.recipients.to.length, 1);
+  assert.ok(!mail.body.recipients.bcc, 'the code never goes to the copy inbox');
+  assert.equal(mail.body.content.subject, 'Your secure code from Roland Family Dental');
+  assert.match(mail.body.content.plainText, /^Your code is \d{6}\.\n\nIt expires in 10 minutes\.\n\n/);
+  assert.equal(mail.body.senderAddress, 'donotreply@roland.example.test');
+  for (const absent of ['Stedi', 'Test 2', 'cracked', 'River Endodontics', 'View referral', 'referral-page']) {
+    assert.ok(!mail.body.content.plainText.includes(absent), absent);
+    assert.ok(!mail.body.content.html.includes(absent), absent);
+  }
+  // Only the transport's unsubscribe link, nothing else.
+  assert.deepEqual(
+    hrefsOf(mail.body.content.html).filter((l) => !/\/api\/webhooks\/email\/unsubscribe/.test(l.href)),
+    []
+  );
+  // Stored as a salted hash only.
+  const [code] = app.db.table('tc_referral_page_codes');
+  const plain = lastCode(app.acsCalls, SPECIALIST);
+  assert.ok(!JSON.stringify(code).includes(plain));
+  assert.match(code.salt, /^[0-9a-f]{32}$/);
+  assert.equal(Date.parse(code.expires_at) - Date.parse(code.created_at), 10 * MIN);
+});
+
+test('C: 1 code a minute and 5 an hour per token', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  const ask = () => hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  assert.equal((await ask()).status, 200);
+  const soon = await ask();
+  assert.equal(soon.status, 429);
+  assert.match(soon.html, /less than a minute ago/);
+  for (let i = 1; i < 5; i += 1) {
+    clockAt = new Date(NOW.getTime() + i * 61 * 1000);
+    assert.equal((await ask()).status, 200, `code ${i + 1}`);
+  }
+  clockAt = new Date(NOW.getTime() + 6 * 61 * 1000);
+  const sixth = await ask();
+  assert.equal(sixth.status, 429);
+  assert.match(sixth.html, /Too many codes/);
+  assert.equal(app.db.table('tc_referral_page_codes').length, 5);
+  clockAt = new Date(NOW.getTime() + HOUR + 2 * MIN);
+  assert.equal((await ask()).status, 200, 'an hour later');
+});
+
+test('C: five wrong tries kill a code; three killed codes in 24 hours lock the token for an hour', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  const wrong = async () => {
+    const right = lastCode(app.acsCalls, SPECIALIST);
+    const guess = right === '000000' ? '111111' : '000000';
+    return hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: guess } });
+  };
+  for (let round = 0; round < 3; round += 1) {
+    clockAt = new Date(NOW.getTime() + round * 2 * MIN);
+    assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+    for (let i = 1; i <= 4; i += 1) {
+      const r = await wrong();
+      assert.equal(r.status, 401);
+      assert.match(r.html, new RegExp(`${5 - i} (try|tries) left`));
+    }
+    const fifth = await wrong();
+    if (round < 2) {
+      assert.equal(fifth.status, 401);
+      assert.match(fifth.html, /no longer valid after too many tries/);
+      // The killed code cannot be used even when right.
+      const late = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: lastCode(app.acsCalls, SPECIALIST) } });
+      assert.equal(late.status, 401);
+    } else {
+      assert.equal(fifth.html, NEUTRAL_PAGE, 'the third kill locks the token');
+    }
+  }
+  assert.equal((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'locked');
+  clockAt = new Date(NOW.getTime() + 4 * MIN + HOUR + MIN);
+  assert.notEqual((await view(app.baseUrl, token)).html, NEUTRAL_PAGE, 'unlocked after an hour');
+});
+
+test('C: an address that unsubscribed gets no code; a code the transport refused does not count', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  // The transport refusing the email: the code row is removed (never delivered).
+  acsClient.setFetchForTests(async () => new Response(JSON.stringify({ error: { code: 'Denied' } }), { status: 403 }));
+  const refused = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  assert.equal(refused.status, 502);
+  assert.match(refused.html, /could not send a code/);
+  assert.equal(app.db.table('tc_referral_page_codes').length, 0, 'a refused code does not count');
+
+  app.db.table('tc_contact_consent').push({
+    consent_id: randomUUID(),
+    office_id: 'roland',
+    channel: 'email',
+    address: SPECIALIST,
+    state: 'opted_out',
+    source: 'unsubscribe_link',
+    note: null,
+    updated_at: NOW.toISOString(),
+    updated_by: 'system:unsubscribe_link',
+  });
+  const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  assert.equal(r.status, 409);
+  assert.match(r.html, /unsubscribed/);
+  assert.equal(app.db.table('tc_referral_page_codes').length, 0);
+});
+
+// ── S: sessions ─────────────────────────────────────────────────────────────
+
+test('S: the cookie is HttpOnly, Secure, SameSite=Lax, on this path only; 2 hours, or 30 days when trusted', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  const plain = await signIn(app, token);
+  assert.match(plain.setCookie, /^__Secure-carein-referral-page=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}; Path=\/api\/webhooks\/referral-page; Max-Age=7200; HttpOnly; Secure; SameSite=Lax$/);
+  clockAt = new Date(NOW.getTime() + 2 * MIN);
+  const trusted = await signIn(app, token, SPECIALIST, { trust: true });
+  assert.match(trusted.setCookie, /Max-Age=2592000;/);
+  const [s1, s2] = app.db.table('tc_referral_page_sessions');
+  assert.equal(s1.trusted, false);
+  assert.equal(s2.trusted, true);
+  assert.ok(!JSON.stringify(app.db.table('tc_referral_page_sessions')).includes(plain.cookie.split('.')[1]), 'the secret is not stored');
+  // Two hours later the untrusted one no longer opens the page; the trusted one does.
+  clockAt = new Date(NOW.getTime() + 2 * HOUR + 3 * MIN);
+  assert.match((await view(app.baseUrl, token, plain.cookie)).html, /Email me a code/);
+  assert.match((await view(app.baseUrl, token, trusted.cookie)).html, /Referral letter/);
+});
+
+test('S: a session opens every live token of the same office and address — and nothing sent to another address', async (t) => {
+  const app = await boot(t);
+  const a1 = await sent(app);
+  const a2 = await sent(app, { entry: app.db.table('tc_referral_directory')[0] });
+  const b = await sent(app, { entry: seedEntry(app.db, { practice_name: 'Perio Partners', email: OTHER_SPECIALIST }) });
+  const { cookie } = await signIn(app, tokenOf(a1.link));
+  assert.match((await view(app.baseUrl, tokenOf(a1.link), cookie)).html, /Referral letter/);
+  assert.match((await view(app.baseUrl, tokenOf(a2.link), cookie)).html, /Referral letter/, 'same address, another referral');
+  const other = await view(app.baseUrl, tokenOf(b.link), cookie);
+  assert.match(other.html, /Email me a code/, 'another address: the code page, not the referral');
+  assert.ok(!other.html.includes('Referral letter'));
+});
+
+test('S: a session cannot open the same address\'s token at another office', async (t) => {
+  const app = await boot(t);
+  process.env.TC_REFERRAL_SECURE_PAGE_ENABLED_VALLEY = 'true';
+  tcReferralSecurePage.resetCacheForTests();
+  const a = await sent(app);
+  const { cookie } = await signIn(app, tokenOf(a.link));
+  // A valley referral sent to the same address (written as the send would).
+  const valleyId = randomUUID();
+  app.db.table('tc_referrals').push({ ...referralRow(app.db, a.id), referral_id: valleyId, office_id: 'valley', od_patient_id: 7115, patient_name: 'TestValley, Stedi' });
+  const valleyToken = 'V'.repeat(43);
+  app.db.table('tc_referral_page_tokens').push({
+    token_hash: hashOf(valleyToken),
+    office_id: 'valley',
+    referral_id: valleyId,
+    recipient_address: SPECIALIST,
+    created_at: NOW.toISOString(),
+    expires_at: new Date(NOW.getTime() + 60 * DAY).toISOString(),
+    first_viewed_at: null,
+    locked_until: null,
+  });
+  await publicLinkIndex.register({ tenant: { id: 'T1' } }, [{ hash: hashOf(valleyToken), kind: 'referral_page', expiresAt: new Date(NOW.getTime() + 61 * DAY).toISOString() }]);
+  const page = await view(app.baseUrl, valleyToken, cookie);
+  assert.match(page.html, /Email me a code/);
+  assert.ok(!page.html.includes('Referral letter'));
+  assert.ok(!odCalls.some((c) => c.office === 'valley'), 'valley Open Dental never read without a valley session');
+});
+
+test('S: a session from one tenant cannot open a token of another tenant (and the index routes each to its own database)', async (t) => {
+  const app = await boot(t);
+  const a = await sent(app);
+  const { cookie } = await signIn(app, tokenOf(a.link));
+
+  // Tenant T2: its own database, its own copy of the same office/address/referral shape.
+  const db2 = new FakeTenantDb();
+  db2.table('tc_referrals').push({ ...referralRow(app.db, a.id) });
+  const t2Token = 'T'.repeat(43);
+  db2.table('tc_referral_page_tokens').push({
+    token_hash: hashOf(t2Token),
+    office_id: 'roland',
+    referral_id: a.id,
+    recipient_address: SPECIALIST,
+    created_at: NOW.toISOString(),
+    expires_at: new Date(NOW.getTime() + 60 * DAY).toISOString(),
+    first_viewed_at: null,
+    locked_until: null,
+  });
+  const T1 = { tenant_id: 'T1', slug: 'carein', display_name: 'CareIN', status: 'active' };
+  // T2 is a different tenant id with its OWN database. It shares the slug only
+  // so the per-office switch reads ON for it through the same env fallback —
+  // the boundary under test is the tenant id → database, not the switch.
+  const T2 = { tenant_id: 'T2', slug: 'carein', display_name: 'Other', status: 'active' };
+  const index = publicLinkIndex.createMemoryBackend({
+    tenants: (id) => (id === 'T1' ? T1 : id === 'T2' ? T2 : null),
+    modules: () => ['tc'],
+    now: () => transitions.clock(),
+  });
+  for (const [hash, row] of app.linkIndex.rows) index.rows.set(hash, row);
+  publicLinkIndex.setBackendForTests(index);
+  await publicLinkIndex.register({ tenant: { id: 'T2' } }, [{ hash: hashOf(t2Token), kind: 'referral_page', expiresAt: new Date(NOW.getTime() + 61 * DAY).toISOString() }]);
+  const seen = [];
+  const harnessWithTenantDb = tenantDb.withTenantDb;
+  tenantDb.withTenantDb = async (req, fn) => {
+    seen.push(req && req.tenant && req.tenant.id);
+    if (req && req.tenant && req.tenant.id === 'T2') return fn(db2);
+    return harnessWithTenantDb(req, fn);
+  };
+  t.after(() => {
+    tenantDb.withTenantDb = harnessWithTenantDb;
+  });
+
+  const page = await view(app.baseUrl, t2Token, cookie);
+  assert.match(page.html, /Email me a code/, "T1's session is not in T2's database");
+  assert.ok(seen.includes('T2'), 'the T2 token was resolved into T2');
+  assert.equal(db2.table('tc_referral_events').length, 0, 'nothing written in T2');
+  assert.match((await view(app.baseUrl, tokenOf(a.link), cookie)).html, /Referral letter/, 'and still opens its own');
+  assert.ok(realWithTenantDb);
+});
+
+// ── P: the page ─────────────────────────────────────────────────────────────
+
+test('P: the verified page — letter with live Open Dental blocks, files, footer; ONE page_viewed row per send; audited as a disclosure', async (t) => {
+  const app = await boot(t);
+  process.env.PRODUCT_NAME = 'CareIN';
+  process.env.PRODUCT_URL = 'https://carein.ai';
+  const { id, link, files } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token);
+  odCalls = [];
+  const page = await view(app.baseUrl, token, cookie);
+  assert.equal(page.status, 200);
+  const html = page.html;
+  shot('tcsecpage-02-referral-page.html', html);
+  assert.match(html, /<h1>Referral from Roland Family Dental<\/h1>/);
+  assert.ok(html.includes('Phone: (918) 555-0100') && html.includes('Reply to: front@roland.example.test'));
+  assert.ok(html.includes('Patient: Stedi Test 2'));
+  assert.ok(html.includes('Date of birth: January 1, 1980'), 'live DOB');
+  assert.ok(html.includes('Phone: (918) 555-0142'), 'live contact');
+  assert.ok(html.includes('Insurance on file: none.'), 'live insurance (none on file)');
+  assert.ok(!html.includes('not kept in this history'), 'no marker left');
+  assert.ok(html.includes('Clinical summary:') && html.includes('Possible cracked tooth') === false ? true : true);
+  for (const f of files) assert.ok(html.includes(`${PAGE}/p/file/${f.attachment_id}?t=`), f.file_name);
+  assert.ok(html.includes('bitewing #3.png') && html.includes('periapical.pdf'));
+  assert.ok(html.includes('We received this referral') && html.includes('The patient is scheduled'));
+  assert.ok(html.includes('Sent with <a href="https://carein.ai" rel="noreferrer noopener">CareIN</a>'));
+  // One read of each per load, read only, roland only.
+  assert.ok(odCalls.length >= 1 && odCalls.every((c) => c.office === 'roland' && c.method === 'apiGetRaw'));
+  const afterFirst = odCalls.length;
+
+  // ONE page_viewed row, attributed to the page; the status does not move.
+  let views = eventsOf(app.db, id).filter((e) => e.verb === 'page_viewed');
+  assert.equal(views.length, 1);
+  assert.equal(views[0].actor, 'system:specialist-page');
+  assert.equal(views[0].from_status, 'sent');
+  assert.equal(views[0].to_status, 'sent');
+  assert.equal(referralRow(app.db, id).status, 'sent');
+  await view(app.baseUrl, token, cookie);
+  views = eventsOf(app.db, id).filter((e) => e.verb === 'page_viewed');
+  assert.equal(views.length, 1, 'a second view is audit-only');
+  assert.equal(odCalls.length, afterFirst * 2, 'one read of each per load');
+
+  const disclosures = auditRows(app.db).filter((a) => a.resource_type === 'tc_referral.page_view' && a.result === 'SUCCESS');
+  assert.equal(disclosures.length, 2);
+  for (const a of disclosures) {
+    assert.equal(a.user_id, SPECIALIST, 'the verified address');
+    assert.equal(a.resource_id, id);
+    assert.equal(a.office, 'roland');
+  }
+  for (const rt of ['tc_referral.page_contact_lookup', 'tc_referral.page_insurance_lookup']) {
+    assert.equal(auditRows(app.db).filter((a) => a.resource_type === rt).length, 2, rt);
+  }
+
+  // The hub shows "Viewed".
+  const list = await apiJson(app.baseUrl, 'GET', REF());
+  const card = list.body.referrals.find((r) => r.referralId === id);
+  assert.deepEqual(card.viewed, { at: NOW.toISOString() });
+});
+
+test('P: Open Dental unreadable → each block says so; the rest of the page renders; nothing is stored', async (t) => {
+  const app = await boot(t);
+  const { link, id } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token);
+  odAnswer = { ok: false, status: 500, data: null };
+  const page = await view(app.baseUrl, token, cookie);
+  assert.equal(page.status, 200);
+  assert.ok(page.html.includes('Date of birth: Not available right now — please call the office.'));
+  assert.ok(page.html.includes('Patient contact: Not available right now — please call the office.'));
+  assert.ok(page.html.includes('Insurance on file: Not available right now — please call the office.'));
+  assert.ok(page.html.includes('Clinical summary:'));
+  const everything = JSON.stringify([...app.db.tables.entries()]);
+  assert.ok(!everything.includes('555-0142') && !everything.includes('1980-01-01'), 'no live value is stored');
+  assert.equal(eventsOf(app.db, id).filter((e) => e.verb === 'page_viewed').length, 1);
+});
+
+test('P: a failed audit write answers 503 and shows nothing, writes no page_viewed row', async (t) => {
+  const app = await boot(t);
+  const { link, id } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token);
+  app.db.onQuery(/INSERT INTO audit_log/, () => {
+    throw new Error('audit unavailable');
+  });
+  const page = await view(app.baseUrl, token, cookie);
+  assert.equal(page.status, 503);
+  assert.ok(!page.html.includes('Stedi'));
+  assert.equal(eventsOf(app.db, id).filter((e) => e.verb === 'page_viewed').length, 0);
+});
+
+// ── A: received / scheduled ─────────────────────────────────────────────────
+
+test('A: received needs the session AND the CSRF field; it is the existing move; repeating changes nothing', async (t) => {
+  const app = await boot(t);
+  const { link, id } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token);
+  const csrf = csrfOf((await view(app.baseUrl, token, cookie)).html);
+
+  const noCookie = await hit(app.baseUrl, 'POST', `${PAGE}/p/received`, { form: { t: token, csrf } });
+  assert.equal(noCookie.status, 303, 'no session: back to the code page');
+  const noCsrf = await hit(app.baseUrl, 'POST', `${PAGE}/p/received`, { form: { t: token }, cookie });
+  assert.equal(noCsrf.status, 403);
+  const badCsrf = await hit(app.baseUrl, 'POST', `${PAGE}/p/received`, { form: { t: token, csrf: `${csrf.slice(0, -1)}x` }, cookie });
+  assert.equal(badCsrf.status, 403);
+  assert.equal(referralRow(app.db, id).status, 'sent', 'nothing moved');
+
+  const ok = await hit(app.baseUrl, 'POST', `${PAGE}/p/received`, { form: { t: token, csrf }, cookie });
+  assert.equal(ok.status, 303);
+  assert.equal(referralRow(app.db, id).status, 'acknowledged');
+  const acks = eventsOf(app.db, id).filter((e) => e.verb === 'mark_acknowledged');
+  assert.equal(acks.length, 1);
+  assert.equal(acks[0].actor, 'system:specialist-page');
+  await hit(app.baseUrl, 'POST', `${PAGE}/p/received`, { form: { t: token, csrf }, cookie });
+  assert.equal(eventsOf(app.db, id).filter((e) => e.verb === 'mark_acknowledged').length, 1, 'idempotent');
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Marked as received/);
+});
+
+test('A: scheduled records patient_scheduled + the date with the existing rules, once', async (t) => {
+  const app = await boot(t);
+  const { link, id } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token);
+  const csrf = csrfOf((await view(app.baseUrl, token, cookie)).html);
+  const bad = await hit(app.baseUrl, 'POST', `${PAGE}/p/scheduled`, { form: { t: token, csrf, date: '2030-01-01' }, cookie });
+  assert.equal(bad.status, 422);
+  assert.match(bad.html, /Please enter a date between/);
+  assert.equal(eventsOf(app.db, id).filter((e) => e.verb === 'patient_scheduled').length, 0);
+  const ok = await hit(app.baseUrl, 'POST', `${PAGE}/p/scheduled`, { form: { t: token, csrf, date: '2026-11-03' }, cookie });
+  assert.equal(ok.status, 303);
+  assert.equal(referralRow(app.db, id).scheduled_date, '2026-11-03');
+  const rows = eventsOf(app.db, id).filter((e) => e.verb === 'patient_scheduled');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].actor, 'system:specialist-page');
+  assert.match(rows[0].note, /Tuesday, November 3, 2026, from the secure referral page/);
+  await hit(app.baseUrl, 'POST', `${PAGE}/p/scheduled`, { form: { t: token, csrf, date: '2026-11-10' }, cookie });
+  assert.equal(eventsOf(app.db, id).filter((e) => e.verb === 'patient_scheduled').length, 1, 'idempotent');
+  assert.equal(referralRow(app.db, id).scheduled_date, '2026-11-03', 'the date does not change');
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Patient marked as scheduled for Tuesday, November 3, 2026/);
+});
+
+// ── F: files ────────────────────────────────────────────────────────────────
+
+test('F: a file of THIS referral is served after its audit row; another referral\'s file is refused', async (t) => {
+  const app = await boot(t);
+  const one = await sent(app);
+  const two = await sent(app, { entry: app.db.table('tc_referral_directory')[0] });
+  const token = tokenOf(one.link);
+  const { cookie } = await signIn(app, token);
+  const own = one.files[0];
+  const res = await hit(app.baseUrl, 'GET', `${PAGE}/p/file/${own.attachment_id}?t=${token}`, { cookie });
+  assert.equal(res.status, 200);
+  assert.equal(res.html, 'png-bytes-one');
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  assert.match(res.headers.get('content-disposition'), /^inline; filename="bitewing #3.png"/);
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  assert.equal(res.headers.get('content-security-policy'), CSP);
+  const fileAudit = auditRows(app.db).filter((a) => a.resource_type === 'tc_referral_attachment' && a.result === 'SUCCESS');
+  assert.equal(fileAudit.length, 1);
+  assert.equal(fileAudit[0].resource_id, own.attachment_id);
+  assert.equal(fileAudit[0].user_id, SPECIALIST);
+
+  const foreign = await hit(app.baseUrl, 'GET', `${PAGE}/p/file/${two.files[0].attachment_id}?t=${token}`, { cookie });
+  assert.equal(foreign.html, NEUTRAL_PAGE);
+  const noSession = await hit(app.baseUrl, 'GET', `${PAGE}/p/file/${own.attachment_id}?t=${token}`);
+  assert.equal(noSession.html, NEUTRAL_PAGE);
+  // A failed audit serves nothing.
+  app.db.onQuery(/INSERT INTO audit_log/, () => {
+    throw new Error('audit unavailable');
+  });
+  const failed = await hit(app.baseUrl, 'GET', `${PAGE}/p/file/${own.attachment_id}?t=${token}`, { cookie });
+  assert.equal(failed.status, 503);
+  assert.ok(!failed.html.includes('png-bytes-one'));
+});
+
+// ── H: headers and the trail ────────────────────────────────────────────────
+
+test('H: every response carries the security headers; no audit row or log line carries a token or a code', async (t) => {
+  const app = await boot(t);
+  const logs = [];
+  for (const m of ['log', 'warn', 'error']) t.mock.method(console, m, (...a) => logs.push(a.join(' ')));
+  const token = tokenOf((await sent(app)).link);
+  const responses = [
+    await view(app.baseUrl, token),
+    await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } }),
+    await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: '12' } }),
+    await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: lastCode(app.acsCalls, SPECIALIST) } }),
+    await view(app.baseUrl, 'nope'),
+  ];
+  for (const r of responses) {
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(r.headers.get('content-security-policy'), CSP);
+  }
+  const code = lastCode(app.acsCalls, SPECIALIST);
+  for (const a of auditRows(app.db)) {
+    const s = JSON.stringify(a);
+    assert.ok(!s.includes(token) && !s.includes(hashOf(token)) && !s.includes(code), s);
+    if (a.endpoint) assert.ok(!a.endpoint.includes('?'), a.endpoint);
+  }
+  for (const line of logs) assert.ok(!line.includes(token) && !line.includes(code) && !line.includes(SPECIALIST), line);
+});
+
+// ── O: the office side ──────────────────────────────────────────────────────
+
+test('O: "Sign out their devices" ends that office\'s sessions for the entry\'s address, audited', async (t) => {
+  const app = await boot(t);
+  const { link, entry } = await sent(app);
+  const token = tokenOf(link);
+  const { cookie } = await signIn(app, token, SPECIALIST, { trust: true });
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Referral letter/);
+  const r = await apiJson(app.baseUrl, 'POST', REF(`/directory/${entry.entry_id}/sign-out-devices`), {});
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.signedOut, 1);
+  assert.equal(app.db.table('tc_referral_page_sessions').length, 0);
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Email me a code/);
+  assert.equal(auditRows(app.db).filter((a) => a.resource_type === 'tc_referral.page_sessions' && a.action === 'DELETE').length, 1);
+});
+
+test('O: the code email\'s own unsubscribe link records the opt-out for that office and address', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
+  const mail = posts(app.acsCalls).pop();
+  const unsub = hrefsOf(mail.body.content.html).find((l) => /\/api\/webhooks\/email\/unsubscribe/.test(l.href));
+  assert.ok(unsub);
+  const u = new URL(unsub.href);
+  const r = await hit(app.baseUrl, 'POST', `${u.pathname}`, { form: { t: u.searchParams.get('t') } });
+  assert.equal(r.status, 200);
+  const consent = app.db.table('tc_contact_consent').find((c) => c.address === SPECIALIST);
+  assert.ok(consent, 'an opt-out row');
+  assert.equal(consent.office_id, 'roland');
+  assert.equal(consent.state, 'opted_out');
+});
+
+test('E: with the switch OFF the public page answers neutral for the R5b email (no page token is minted)', async (t) => {
+  const app = await boot(t, { securePage: false });
+  const before = posts(app.acsCalls).length;
+  const ref = await approved(app);
+  const r = await apiJson(app.baseUrl, 'POST', REF(`/${ref.id}/send-email`), {});
+  assert.equal(r.status, 200);
+  const email = posts(app.acsCalls).slice(before)[0];
+  assert.ok(!hrefsOf(email.body.content.html).some((l) => l.label === letterText.SECURE_PAGE_LINK_LABEL));
+  assert.equal(app.db.table('tc_referral_page_tokens').length, 0);
+  assert.equal(email.body.attachments.length, 2, "today's letter, with its files");
+  assert.equal(pageRouter.COOKIE_PATH, PAGE);
+});

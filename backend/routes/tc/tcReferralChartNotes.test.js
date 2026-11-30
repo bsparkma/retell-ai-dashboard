@@ -289,9 +289,12 @@ const chartAudits = (db) => auditRows(db).filter((a) => a.source_ref === 'referr
 // ── V: the verb ─────────────────────────────────────────────────────────────
 
 test('V: `chart_note_written` is the last event verb and never a move; the send path is untouched', () => {
-  const verbs = [...contract.TcReferralEventVerb.options];
+  // SP-1a (disclosed edit): `page_viewed` now follows it in the live list;
+  // `chart_note_written` is the last verb of R6.10's frozen list.
+  const verbs = [...contract.TC_REFERRAL_R610_EVENT_VERBS];
   assert.equal(verbs[verbs.length - 1], 'chart_note_written');
-  assert.deepEqual([...contract.TC_REFERRAL_ALL_EVENT_VERBS], [...contract.TC_REFERRAL_R69_EVENT_VERBS, 'chart_note_written']);
+  assert.deepEqual([...contract.TC_REFERRAL_R610_EVENT_VERBS], [...contract.TC_REFERRAL_R69_EVENT_VERBS, 'chart_note_written']);
+  assert.deepEqual([...contract.TC_REFERRAL_ALL_EVENT_VERBS], [...contract.TC_REFERRAL_R610_EVENT_VERBS, 'page_viewed']);
   assert.equal(contract.TcReferralVerb.options.includes('chart_note_written'), false, 'not a verb a move route can name');
   // A chart note after a doctor's return does not hide the open question.
   const ev = (over) => ({ eventId: randomUUID(), fromStatus: 'draft', toStatus: 'draft', actor: 'a', at: NOW.toISOString(), note: '', ...over });
