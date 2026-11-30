@@ -441,7 +441,8 @@ export type TcOfficeSwitchPath =
   | "tc-auto-checkout-offices"
   | "tc-referrals-offices"
   | "tc-referral-email-offices"
-  | "tc-referral-patient-email-offices";
+  | "tc-referral-patient-email-offices"
+  | "tc-referral-secure-page-offices";
 
 /** GET /api/admin/office-settings/runbook-switches — nurture + opportunities, read-only. */
 export interface RunbookSwitchState {
@@ -2297,6 +2298,19 @@ export const api = {
   async setTcReferralPatientEmailOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
     return request<TcReferralsSwitchState>(
       `/platform/tc-referral-patient-email-offices/${encodeURIComponent(office)}`,
+      { method: "PUT", body: JSON.stringify({ enabled }) },
+    );
+  },
+
+  /** Every office's secure referral page switch (SP-1a). */
+  async getTcReferralSecurePageOffices(): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>("/platform/tc-referral-secure-page-offices");
+  },
+
+  /** Turn the secure referral page on or off for ONE office. Returns the state as stored. */
+  async setTcReferralSecurePageOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>(
+      `/platform/tc-referral-secure-page-offices/${encodeURIComponent(office)}`,
       { method: "PUT", body: JSON.stringify({ enabled }) },
     );
   },

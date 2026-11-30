@@ -117,6 +117,16 @@ export async function deleteDirectoryEntry(office: OfficeId, entryId: string): P
   await tcRequest<unknown>(`/tc/referrals/directory/${entryId}`, { office, method: "DELETE" });
 }
 
+/**
+ * SP-1a: end every secure-page session of this office for the entry's current
+ * email address. Returns how many browsers were signed out.
+ */
+export async function signOutDirectoryDevices(office: OfficeId, entryId: string): Promise<number> {
+  const body = await tcRequest<unknown>(`/tc/referrals/directory/${entryId}/sign-out-devices`, { office, method: "POST" });
+  const n = body && typeof body === "object" ? (body as { signedOut?: unknown }).signedOut : undefined;
+  return typeof n === "number" ? n : 0;
+}
+
 export async function getReferralSettings(office: OfficeId): Promise<TcReferralSettingsResponse> {
   return parse(TcReferralSettingsResponse, await tcRequest<unknown>("/tc/referrals/settings", { office }));
 }

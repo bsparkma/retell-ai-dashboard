@@ -43,6 +43,8 @@ export const REFERRAL_EVENT_LABELS: Record<TcReferralEventVerb, string> = {
   // R6.10: the line names the milestone and the commlog (referralChartNoteLabel);
   // this is only the fallback for a row missing those.
   chart_note_written: "Chart note written to Open Dental",
+  // SP-1a: the first verified view of the secure page after a send.
+  page_viewed: "Specialist viewed the referral on the secure page",
 };
 
 /** R6.10: "Chart note written: Referral sent (Open Dental note 51234)". Pure. */

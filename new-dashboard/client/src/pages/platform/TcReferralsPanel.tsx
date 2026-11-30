@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarCheck, CalendarClock, Loader2, Mail, Send, ShieldAlert, UserRound } from "lucide-react";
+import { AlertTriangle, CalendarCheck, CalendarClock, Loader2, Mail, Send, ShieldAlert, ShieldCheck, UserRound } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -280,4 +280,26 @@ export function TcAutoCheckoutPanel({ door }: OfficeSwitchPanelProps = {}) {
 /** The referral PATIENT email switch (R5b): only the patient's email after a send. */
 export function TcReferralPatientEmailPanel({ door }: OfficeSwitchPanelProps = {}) {
   return <OfficeSwitchPanel config={REFERRAL_PATIENT_EMAIL} door={door} />;
+}
+
+/** SP-1a: the one plain sentence the switch is described with. */
+export const REFERRAL_SECURE_PAGE_SENTENCE =
+  "Specialists open referrals on a secure page with an emailed code, instead of receiving the letter and files by email.";
+
+const REFERRAL_SECURE_PAGE: SwitchPanelConfig = {
+  prefix: "tc-referral-secure-page",
+  path: "tc-referral-secure-page-offices",
+  noun: "Secure referral page",
+  icon: <ShieldCheck className="w-4 h-4" />,
+  title: "TC secure referral page",
+  description: REFERRAL_SECURE_PAGE_SENTENCE,
+  confirmDescription:
+    "From the next referral email, specialists in this office get a link and an emailed code instead of the letter and files. Nothing is written to Open Dental. You can turn it off again at any time, instantly.",
+  load: () => api.getTcReferralSecurePageOffices(),
+  save: (office, enabled) => api.setTcReferralSecurePageOfficeEnabled(office, enabled),
+};
+
+/** The secure referral page switch (SP-1a). */
+export function TcReferralSecurePagePanel({ door }: OfficeSwitchPanelProps = {}) {
+  return <OfficeSwitchPanel config={REFERRAL_SECURE_PAGE} door={door} />;
 }

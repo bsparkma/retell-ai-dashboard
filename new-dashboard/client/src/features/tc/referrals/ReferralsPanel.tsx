@@ -69,6 +69,7 @@ import {
   referralChipTop,
   referralLastContactLine,
   referralResponseBadges,
+  referralViewedBadge,
   referralReturnedLine,
   type TcReferral,
   type TcReferralAttachment,
@@ -108,18 +109,18 @@ export function ReferralResponseSignals({
   hideReceived = false,
   withPatientEmail = true,
 }: {
-  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail" | "quiet">;
+  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail" | "quiet" | "viewed">;
   hideReceived?: boolean;
   withPatientEmail?: boolean;
 }) {
-  const b = referralResponseBadges(referral);
+  const b = { ...referralResponseBadges(referral), viewed: referralViewedBadge(referral) };
   const received = hideReceived ? null : b.received;
   const line = withPatientEmail ? b.patientEmail : null;
   const quiet = referral.quiet ?? null;
-  if (!received && !b.scheduled && !line && !quiet) return null;
+  if (!received && !b.scheduled && !b.viewed && !line && !quiet) return null;
   return (
     <>
-      {(received || b.scheduled || quiet) && (
+      {(received || b.scheduled || b.viewed || quiet) && (
         <span className="inline-flex flex-wrap items-center gap-1.5">
           {quiet && (
             <Badge
@@ -129,6 +130,16 @@ export function ReferralResponseSignals({
               data-testid="referral-quiet-chip"
             >
               {REFERRAL_QUIET_CHIP}
+            </Badge>
+          )}
+          {b.viewed && (
+            <Badge
+              variant="outline"
+              className="border-transparent bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              title="The specialist's office opened the referral on the secure page, after the emailed code"
+              data-testid="referral-response-viewed"
+            >
+              {b.viewed}
             </Badge>
           )}
           {received && (

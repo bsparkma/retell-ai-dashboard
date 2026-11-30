@@ -43,6 +43,7 @@ import {
   TcOdSyncPanel,
   TcReferralEmailPanel,
   TcReferralPatientEmailPanel,
+  TcReferralSecurePagePanel,
   TcReferralsPanel,
 } from "./platform/TcReferralsPanel";
 
@@ -180,6 +181,8 @@ export default function Platform() {
           <TcReferralEmailPanel />
           {/* R5b: the patient's email after a send has its own switch, beside it. */}
           <TcReferralPatientEmailPanel />
+          {/* SP-1a: the secure referral page has its own switch, beside them. */}
+          <TcReferralSecurePagePanel />
         </TabsContent>
 
         <TabsContent value="operations" className="mt-4">
