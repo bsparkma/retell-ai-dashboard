@@ -979,3 +979,154 @@ test('E: with the switch OFF the public page answers neutral for the R5b email (
   assert.equal(email.body.attachments.length, 2, "today's letter, with its files");
   assert.equal(pageRouter.COOKIE_PATH, PAGE);
 });
+
+// ── Fix round 2: a verified browser is sent to the page, not judged on a code ──
+
+const REOPEN_RE = /Already entered your code on this device\? <a href="([^"]+)">Open the referral<\/a>/;
+const sessionsOf = (db) => db.table('tc_referral_page_sessions');
+const pageHref = (token) => `${PAGE}/p?t=${encodeURIComponent(token)}`;
+
+/** A session row written as /p/verify would, for any office/address/expiry; returns its cookie. */
+function plantSession(db, { office = 'roland', address = SPECIALIST, expiresAt = new Date(NOW.getTime() + HOUR) } = {}) {
+  const id = randomUUID();
+  const secret = 'S'.repeat(43);
+  const salt = 'ab'.repeat(16);
+  sessionsOf(db).push({
+    session_id: id,
+    office_id: office,
+    recipient_address: address,
+    salt,
+    secret_hash: createHash('sha256').update(`${salt}${secret}`, 'utf8').digest('hex'),
+    trusted: false,
+    created_at: new Date(NOW.getTime() - MIN).toISOString(),
+    expires_at: expiresAt.toISOString(),
+  });
+  return `__Secure-carein-referral-page=${id}.${secret}`;
+}
+
+test('R (fix round 2): the same verify form posted again WITH the cookie → 303 to the page; nothing claimed, used or made', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+  const form = { t: token, code: lastCode(app.acsCalls, SPECIALIST) };
+  const first = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form });
+  assert.equal(first.status, 303);
+  const cookie = first.setCookie[0].split(';')[0];
+  const [code] = codesOf(app.db);
+  const before = { attempts: code.attempts, used_at: code.used_at };
+  const auditsBefore = auditRows(app.db).length;
+
+  for (const n of [2, 3]) {
+    const again = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form, cookie });
+    assert.equal(again.status, 303, `post ${n}`);
+    assert.equal(again.headers.get('location'), pageHref(token));
+    assert.equal(again.setCookie.length, 0, 'no cookie is set');
+  }
+  assert.equal(code.attempts, before.attempts, 'no try claimed');
+  assert.equal(code.used_at, before.used_at, 'used_at unchanged');
+  assert.equal(sessionsOf(app.db).length, 1, 'exactly one session');
+  const repeats = auditRows(app.db).slice(auditsBefore).filter((a) => a.resource_type === 'tc_referral.page_verify');
+  assert.equal(repeats.length, 2);
+  for (const a of repeats) {
+    assert.equal(a.action, 'UPDATE');
+    assert.equal(a.result, 'SUCCESS');
+    assert.equal(a.prior_state, 'already_verified');
+  }
+  assert.ok(!auditRows(app.db).some((a) => a.resource_type === 'tc_referral.page_verify' && a.result === 'UNAUTHORIZED'));
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Referral letter/);
+});
+
+test('R (fix round 2): the same repeat WITHOUT the cookie is still 401 "can no longer be used", now with an "Open the referral" link that grants nothing', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+  const form = { t: token, code: lastCode(app.acsCalls, SPECIALIST) };
+  assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form })).status, 303);
+  const again = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form });
+  assert.equal(again.status, 401);
+  assert.equal(again.setCookie.length, 0);
+  assert.match(again.html, GONE_RE);
+  const link = REOPEN_RE.exec(again.html);
+  assert.ok(link, 'the reopen line');
+  const href = link[1].replace(/&amp;/g, '&');
+  assert.equal(href, pageHref(token), "relative, same origin, the forms' URL");
+  // Following it without a session is the code prompt, as before.
+  const followed = await hit(app.baseUrl, 'GET', href);
+  assert.match(followed.html, /Email me a code/);
+  assert.ok(!followed.html.includes('Referral letter'));
+  assert.equal(sessionsOf(app.db).length, 1);
+});
+
+test('R (fix round 2): the "too many tries" page carries the reopen link; the neutral page does not', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  assert.equal((await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } })).status, 200);
+  const guess = wrongGuess(lastCode(app.acsCalls, SPECIALIST));
+  let last;
+  for (let i = 0; i < 5; i += 1) last = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: guess } });
+  assert.match(last.html, /no longer valid after too many tries/);
+  assert.match(last.html, REOPEN_RE);
+  const wrong = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: guess } });
+  assert.match(wrong.html, GONE_RE);
+  assert.match(wrong.html, REOPEN_RE);
+  assert.doesNotMatch(NEUTRAL_PAGE, REOPEN_RE);
+});
+
+test('R (fix round 2): a session for ANOTHER address, for the same address at the OTHER office, or expired, does not shortcut', async (t) => {
+  const app = await boot(t);
+  const cases = [
+    ['another address', { address: OTHER_SPECIALIST }],
+    ['the other office', { office: 'valley' }],
+    ['expired', { expiresAt: new Date(NOW.getTime() - MIN) }],
+  ];
+  let step = 0;
+  for (const [label, over] of cases) {
+    clockAt = new Date(NOW.getTime() + step * 2 * MIN);
+    step += 1;
+    const token = tokenOf((await sent(app)).link);
+    const cookie = plantSession(app.db, over);
+    const sessions = sessionsOf(app.db).length;
+    const asked = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token }, cookie });
+    assert.equal(asked.status, 200, `${label}: a code is still sent`);
+    const code = codesOf(app.db).find((c) => c.token_hash === hashOf(token));
+    assert.ok(code, `${label}: a code row`);
+    const guess = wrongGuess(lastCode(app.acsCalls, SPECIALIST));
+    const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/verify`, { form: { t: token, code: guess }, cookie });
+    assert.equal(r.status, 401, label);
+    assert.match(r.html, /That code is not right\. 4 tries left/, `${label}: counted as a wrong try`);
+    assert.equal(Number(code.attempts), 1, label);
+    assert.equal(sessionsOf(app.db).length, sessions, `${label}: no session made`);
+  }
+});
+
+test('R (fix round 2): POST /p/code with a valid session → 303 to the page; no code row, no email', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  const { cookie } = await signIn(app, token);
+  // Past the 1-a-minute rule, so the answer is the shortcut, not the limiter.
+  clockAt = new Date(NOW.getTime() + 2 * MIN);
+  const codes = codesOf(app.db).length;
+  const mails = posts(app.acsCalls).length;
+  const auditsBefore = auditRows(app.db).length;
+  const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token }, cookie });
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('location'), pageHref(token));
+  assert.equal(r.setCookie.length, 0);
+  assert.equal(codesOf(app.db).length, codes, 'no code row');
+  assert.equal(posts(app.acsCalls).length, mails, 'no email');
+  const added = auditRows(app.db).slice(auditsBefore);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].resource_type, 'tc_referral.page_code_request');
+  assert.equal(added[0].result, 'SUCCESS');
+  assert.equal(added[0].prior_state, 'already_verified');
+});
+
+test('R (fix round 2): file links open in a new tab, with rel="noopener noreferrer"', async (t) => {
+  const app = await boot(t);
+  const token = tokenOf((await sent(app)).link);
+  const { cookie } = await signIn(app, token);
+  const html = (await view(app.baseUrl, token, cookie)).html;
+  const links = [...html.matchAll(/<a href="[^"]*\/p\/file\/[^"]*"([^>]*)>/g)];
+  assert.equal(links.length, 2);
+  for (const l of links) assert.equal(l[1], ' target="_blank" rel="noopener noreferrer"');
+});

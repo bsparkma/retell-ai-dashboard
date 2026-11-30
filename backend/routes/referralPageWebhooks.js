@@ -148,6 +148,9 @@ const SECURITY_HEADERS = Object.freeze({
 /** The block a live read could not fill. */
 const NOT_AVAILABLE = 'Not available right now — please call the office.';
 
+/** Under a refused code (fix round 2): a browser that already verified is not at a dead end. */
+const REOPEN_TEXT = 'Already entered your code on this device?';
+
 const RECEIVED_NOTE = "The specialist's office confirmed it received the referral, from the secure referral page.";
 const VIEWED_NOTE = "The specialist's office opened the referral on the secure page (after the emailed code).";
 
@@ -208,12 +211,15 @@ function officeOf(tenantSlug, office) {
 /**
  * The page a valid token shows before a code is verified: the office's name and
  * the masked address — nothing about the patient or the referral.
- * @param {{ token: string, officeName: string, recipient: string, sent?: boolean, notice?: string, error?: string, status?: number }} v
+ * `reopen` (fix round 2) adds a link back to GET /p for a browser that already
+ * entered its code: it grants nothing — without a session GET /p is this page.
+ * @param {{ token: string, officeName: string, recipient: string, sent?: boolean, notice?: string, error?: string, reopen?: boolean, status?: number }} v
  */
-function codePage({ token, officeName, recipient, sent = false, notice = '', error = '' }) {
+function codePage({ token, officeName, recipient, sent = false, notice = '', error = '', reopen = false }) {
   const masked = esc(maskAddress(recipient));
   const msg = [
     error ? `<p class="err" role="alert">${esc(error)}</p>` : '',
+    error && reopen ? `<p class="muted">${REOPEN_TEXT} <a href="${esc(pageUrl(token))}">Open the referral</a></p>` : '',
     notice ? `<p class="ok">${esc(notice)}</p>` : '',
   ].join('');
   const request =
@@ -285,7 +291,7 @@ function referralPage(v) {
     ? `<h2>Files</h2><ul class="files">${v.files
         .map(
           (f) =>
-            `<li><a href="${COOKIE_PATH}/p/file/${esc(f.attachment_id)}?t=${esc(t)}">${esc(f.file_name)}</a> <span class="muted">(${esc(sizeText(f.size_bytes))})</span></li>`
+            `<li><a href="${COOKIE_PATH}/p/file/${esc(f.attachment_id)}?t=${esc(t)}" target="_blank" rel="noopener noreferrer">${esc(f.file_name)}</a> <span class="muted">(${esc(sizeText(f.size_bytes))})</span></li>`
         )
         .join('')}</ul>`
     : '<h2>Files</h2><p>No files came with this referral.</p>';
@@ -317,9 +323,14 @@ function send(res, status, html) {
   return res.status(status).type('text/html; charset=utf-8').send(html);
 }
 
+/** The page for this token (same origin, relative): what the forms and the redirects use. */
+function pageUrl(token) {
+  return `${COOKIE_PATH}/p?t=${encodeURIComponent(token)}`;
+}
+
 /** 303 back to the page for this token (same origin, relative). */
 function backToPage(res, token) {
-  return res.redirect(303, `${COOKIE_PATH}/p?t=${encodeURIComponent(token)}`);
+  return res.redirect(303, pageUrl(token));
 }
 
 // ── crypto ──────────────────────────────────────────────────────────────────
@@ -599,6 +610,18 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
     const again = (status, extra) => send(res, status, codePage({ token, officeName, recipient, ...extra }));
 
     try {
+      // (Fix round 2) A browser already verified for THIS token goes to the
+      // page: no code is made and no email is sent.
+      if (await sessionFor(req, live, at)) {
+        await auditHit(asViewer(req, recipient), {
+          action: 'UPDATE',
+          resourceType: 'tc_referral.page_code_request',
+          result: 'SUCCESS',
+          live,
+          priorState: 'already_verified',
+        });
+        return backToPage(res, token);
+      }
       const codes = await tenantDb.withTenantDb(req, (pool) => pageStore.listCodes(pool, live.hash));
       if (pageStore.issuedSince(codes, at.getTime() - CODE_RESEND_MS) >= 1) {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
@@ -675,12 +698,27 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
     const again = (status, extra) => send(res, status, codePage({ token, officeName, recipient, sent: true, ...extra }));
     const gone = async () => {
       await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
-      return again(401, { error: 'That code has expired or can no longer be used. Send a new one.' });
+      return again(401, { error: 'That code has expired or can no longer be used. Send a new one.', reopen: true });
     };
     const entered = field(req, 'code').replace(/\s+/g, '');
     const trusted = field(req, 'trust') === '1';
 
     try {
+      // (Fix round 2) A browser already verified for THIS token (a second tap
+      // while the page renders) goes to the page. No code is read, no try is
+      // claimed, no session is made, no cookie is set. A session that does not
+      // open this token is null here and changes nothing below.
+      if (await sessionFor(req, live, at)) {
+        await auditHit(asViewer(req, recipient), {
+          action: 'UPDATE',
+          resourceType: 'tc_referral.page_verify',
+          result: 'SUCCESS',
+          live,
+          priorState: 'already_verified',
+        });
+        res.locals.referralPageLive = true;
+        return backToPage(res, token);
+      }
       if (!CODE_RE.test(entered)) {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'ERROR', live });
         return again(422, { error: 'Enter the 6-digit code from the email.' });
@@ -713,7 +751,7 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
           console.warn(`${LOG} token locked for 24 hours office=${office}`);
           return send(res, 200, NEUTRAL_PAGE);
         }
-        if (killed) return again(401, { error: 'That code is no longer valid after too many tries. Send a new one.' });
+        if (killed) return again(401, { error: 'That code is no longer valid after too many tries. Send a new one.', reopen: true });
         const left = WRONG_TRIES_MAX - attempts;
         return again(401, { error: `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left.` });
       }
