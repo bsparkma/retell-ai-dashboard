@@ -1,0 +1,296 @@
+# SP-1a — the secure referral page (`feature/referral-secure-page`)
+
+**Lane: RED.** It changes the live referral send path, adds new public routes and a new PHI disclosure surface, adds two migrations (tenant and control), extends a shared vocabulary, adds a new office switch, and edits `.github/workflows/build-test.yml`.
+
+**Dark by default.** The new switch `tc_referral_secure_page_enabled` is OFF for every office. With it OFF the referral email is byte-for-byte unchanged (proven against `origin/develop`; see §5), and every page token answers the neutral page.
+
+---
+
+## 1. Step 0 — inventory
+
+**a) How the patient-email switch works, which the new switch copies.**
+- **Definition.** `tc_referral_patient_email_enabled` is built with `createOfficeSwitch` in `backend/config/tcReferralPatientEmail.js`.
+- **Precedence** (`config/tcOfficeSwitch.js`):
+  1. env `…_<OFFICE>=false` forces it OFF (break-glass);
+  2. otherwise the `office_setting` row decides;
+  3. otherwise env `=true` turns it on (fallback, `carein` tenant only);
+  4. otherwise it is `false`.
+- **Storage.** One `office_setting` row per office, written only by `registry.setOfficeSetting` (the MT-2d single writer).
+- **Doors.** Read and written through `routes/officeSwitches.js`, which has two doors:
+  - `/api/platform/*` (super admin);
+  - `/api/admin/office-settings/*` (`admin.all` plus `requireModule('tc')`).
+- **UI.** Shown in `TcReferralsPanel.tsx`, on the platform console's TC referrals tab and on Admin → Office settings.
+- **Note:** no referral switch lives in Settings → Referrals; that page holds the specialist directory and policies. The new switch therefore sits beside the other referral switches on those two pages, which is where "the other referral switches" actually are.
+- **What blocked a plain copy:** `office_setting` has a closed key CHECK (`office_setting_key_vocabulary`, migration 1789600000000). A new key therefore needs a **control** migration, and that migration is in this PR.
+
+**b) How link tokens are minted, stored and dropped today.**
+- **Mint.** `referralLetter.mintLinks` makes a 32-byte base64url token; only its SHA-256 is kept.
+- **Tenant storage.** `tc_referral_link_tokens`: single-use, 60 days, unique per (office, referral, audience, purpose).
+- **Index.** Registered in the control-plane `public_link_index` before the email leaves (`registerLinks`, fail closed). The index kind CHECK was `referral_link | unsubscribe`.
+- **Drop paths.**
+  - Cancel: `referralTransitions.js` → `store.deleteLinkTokens`.
+  - Draft delete: `store.deleteDraftReferral` (plus FK cascade).
+- **What a new token kind needed:**
+  - a **tenant** migration for the new tables;
+  - a **control** migration for kind `referral_page`, so the public route can refuse other kinds.
+
+**c) Migration numbers.**
+- Newest on `origin/develop` when I started: tenant `1795700000000_tc_referral_forms_nudge.js`, control `1789800000000_public_link_index.js`.
+- This PR adds tenant **1795800000000** and control **1789900000000**.
+- Re-checked at push against `origin/develop` @ `5d0c1a6`: both are still the newest.
+
+**d) Pinned tests on who may require the email adapter, `referralSend`, `createCommLog`, or the letter text.**
+
+| Pin | What it holds | Status after this PR |
+| --- | --- | --- |
+| `tcReferralHub.test.js` M | In `routes/tc`, only `referralSend.js` requires messaging | Still holds. The page router lives in `routes/`. The code-email module lives in `services/messaging/`. |
+| `tcReferralBcc.test.js` | `bccAddress` appears only in three files | Still holds; no new file names it. |
+| `emailGuards.test.js` | Only the adapter calls ACS `sendEmail`; ACS is the only provider | Still holds. |
+| `tcReferralChartNotes.test.js` A | Who may call `createCommLog` | Still holds; this slice writes nothing to Open Dental. |
+| `tcReferralLifecycle.test.js` | Callers of `sendReferral` / `sendAfterApproval` | Still holds. |
+| `tcReferralLinks.test.js` N | The exact `notifyPatient(…, withFiles: packed.attached > 0, contact)` source line | **Kept verbatim.** The ON branch calls it on a separate line. |
+| Verb and key pins | Listed in §3 | Disclosed edits. |
+
+**e) How the existing public routes work** (`routes/referralLinkWebhooks.js`).
+- **Rate limits:** per client (IPv6 by /64) and a global ceiling that counts only misses. The first throttled hit per window is audited.
+- **Audit:** the endpoint is recorded as `req.baseUrl + req.path`, so the query string is never recorded.
+- **Neutral page:** one `NEUTRAL_PAGE` constant answers every bad token.
+- **Reuse:** the new router imports `NEUTRAL_PAGE` itself (byte-for-byte reuse), plus `UNAVAILABLE_PAGE`, `BUSY_PAGE`, `esc`, and the date rules (`readDate`, `dateWindow`, `longDate`). The link router gained additive exports only.
+
+No STOP condition was hit. **No signing key was needed:** sessions and codes are hashed with per-row salts, and the CSRF value is derived from the browser's own session secret.
+
+## 2. What it does
+
+**Switch ON — the email** (still sent only by `referralSend.js`; steps 1–4 and 6–8 unchanged).
+- Step 5 composes the minimal message, with one link: "View referral securely".
+- There are no attachments and no emailed received/scheduled buttons.
+- The BCC copy inbox gets the same message (one request).
+
+**Switch ON — at send.**
+- Files are still read at step 4. A file that cannot be read still stops the send (tested).
+- The letter snapshot is stored in step 7 with the same three withheld markers as today.
+- The two Open Dental reads are **skipped**. The send history row's note says so. `audit_log` has no free-text column, so the send's audit row itself is unchanged.
+- The page token is stored in step 7's transaction with:
+  - the office;
+  - the referral;
+  - the recipient address, lowercased;
+  - a 60-day expiry.
+
+  It is multi-use, and it is dropped on cancel and on draft delete (codes cascade with it).
+
+**Public page** (`/api/webhooks/referral-page`).
+- `GET /p` shows the code page: the office name and a masked address (`r•••@domain`), nothing else.
+- `POST /p/code` emails a 6-digit code (scrypt + per-row salt, 10 minutes) to the token row's address only.
+  - Limits: 1 per minute and 5 per hour per token.
+  - Five wrong tries kill a code.
+  - Three killed codes in 24 hours lock the token, which then answers the neutral page for an hour.
+- `POST /p/verify` creates a session.
+  - Cookie: `__Secure-carein-referral-page`; HttpOnly, Secure, SameSite=Lax, path `/api/webhooks/referral-page`.
+  - Lifetime: 2 hours, or 30 days when "Trust this computer for 30 days" is ticked.
+  - Scope: tenant + office + address.
+- The verified page shows:
+  - the letter, with live Open Dental DOB, contact and insurance (each read audited; a block that cannot be read says "Not available right now — please call the office.");
+  - the files;
+  - "We received this referral" (the existing `mark_acknowledged`);
+  - "The patient is scheduled" (the existing `patient_scheduled` row plus `scheduled_date`, with the same date rules);
+  - "Sign out of this computer";
+  - the footer "Sent with CareIN" (from `PRODUCT_NAME` / `PRODUCT_URL`).
+
+  The actions need the session and a CSRF field, and repeating one changes nothing.
+- `GET /p/file/:id` serves only this referral's files, audited before the bytes, with no-store.
+
+**Office side.**
+- **History:** one `page_viewed` row per send (on the first verified view). Later views are audit-only. The verb is quiet: it does not clear the "No reply 7+ days" chip.
+- **Badge:** "Viewed {date}" on hub cards and the referral detail.
+- **Settings → Referrals:** each specialist row with an email gets "Sign out their devices", behind a confirm dialog, audited.
+
+**Not in this slice:** "Send our findings" upload.
+
+## 3. Disclosed edits to existing tests (each extends a pin to cover the new verb or key; no assertion was loosened)
+
+| File | Edit | Why |
+| --- | --- | --- |
+| `backend/routes/tc/tcReferralSend.test.js` (T) | Appended `'page_viewed'` to the pinned event-verb list | New verb, at the end of the vocabulary |
+| `backend/routes/tc/tcReferralChartNotes.test.js` (V) | "chart_note_written is last" now checked on the frozen `TC_REFERRAL_R610_EVENT_VERBS`; live list = R610 + `page_viewed` | The live list moved on; R6.10's own list is frozen |
+| `backend/test/referralChartNoteMigration.test.js` | That migration's CHECK compared to frozen R610, not the live list | The migration is history |
+| `backend/platform/officeSettingsAddressParity.test.js` (K) | Key count 10 → 11, and the 11th is `tc_referral_secure_page_enabled` | New switch, not an address |
+| `backend/platform/officeSettingsSeed.test.js` | 1789600000000's literal and the frozen backfill = the MT-2a ten; the newest CHECK (1789900000000) = all 11; count 11 | The new key was born in `office_setting` and never had a `platform_setting` map |
+| `new-dashboard/tests/referrals-chart-notes.test.tsx` | Same as the backend V edit | Same reason |
+| `new-dashboard/tests/admin-office-settings.test.tsx` | Added the new switch path and prefix; call counts 8 → 9 and 7 → 8 | One more TC switch on the page |
+
+Test harnesses (not test files) changed additively: `routes/emailTestUtils.js` now also mounts the page router.
+
+Two edits I avoided by changing the code instead:
+- The `notifyPatient` source pin: the line is kept verbatim.
+- The response-badge shapes: "viewed" lives in separate `referralViewed` / `referralViewedBadge` functions.
+
+I also did **not** add `page_viewed` to the delete-blocking list. A view exists only after a `send`, which already blocks delete.
+
+## 4. Results
+
+| Gate | Result |
+| --- | --- |
+| Backend `node --test` | **5,298 pass, 0 fail**, 3 skipped (5,301) |
+| Dashboard vitest | **3,474 pass, 0 fail**, 272 skipped (241 files) |
+| `pnpm run check` (tsc `--noEmit`) | **clean** |
+| `node --check server.js` | clean |
+| New: `tcReferralSecurePage.test.js` | 22 tests, through the assembled public router |
+| New: `tcReferralSecurePageOff.test.js` | 1 test (OFF byte equality vs develop) |
+| New: `referralSecurePageMigration.test.js` | 6 tests |
+| New dashboard tests | 18 tests (switch panel 5, office side 13) |
+| Real Postgres 16, `scripts/referral-secure-page-verify-queries.js` | 9 checks passed; tenant down/up verified; control down/up verified |
+| Existing verifiers re-run on the same DB | office-settings, office-format-checks, at0, at1, referral-forms-nudge, smoke-spine (16/16): all pass |
+
+**Tested through the assembled router (`tcReferralSecurePage.test.js`):**
+- neutral-page byte equality across: missing, malformed, unknown, wrong-kind (an R5b link token), switch OFF, expired, cancelled, and locked tokens; plus "no legacy fallback";
+- cross-tenant session refusal (two tenant ids, two databases);
+- cross-office refusal (same address, valley token);
+- address scope;
+- code lockout;
+- 1-per-minute and 5-per-hour code limits;
+- opted-out address, and a code whose email ACS refused (removed, doesn't count);
+- cookie flags and lifetimes;
+- CSRF refusal;
+- received and scheduled idempotence;
+- file from another referral refused, and a failed audit serves nothing;
+- page view: audit, one `page_viewed` row, live reads, Open Dental unreadable;
+- the security headers on every response;
+- no token, code or address in any audit row or log line;
+- "Sign out their devices";
+- the code email's own unsubscribe link records the opt-out;
+- switch-ON email contents (one link, none of: reason, teeth, DOB, phone, insurance words, file names; no attachments; no Open Dental read).
+
+## 5. Switch OFF: byte-for-byte
+
+`tcReferralSecurePageOff.test.js` sends one fixed referral with two files, a BCC and the full Open Dental reads. It compares the **whole request ACS received**: subject, text, HTML, both buttons, recipients, attachments' bytes and headers. It masks only the random tokens and UUIDs.
+
+The golden file `routes/tc/__fixtures__/referralSendOff.golden.json` was recorded by running this same file, unchanged, on a detached `origin/develop` worktree (`5d0c1a6`) with `SP_WRITE_GOLDEN=1`. The branch matches it exactly.
+
+## 6. The emails, as rendered (fake data; tokens masked)
+
+**Switch-ON referral email**
+```
+Subject: New referral from Roland Family Dental
+
+Hello River Endodontics,
+
+Roland Family Dental has referred a patient to your care (Stedi T.).
+
+View referral securely: https://dashboard.example.test/api/webhooks/referral-page/p?t=<token>
+
+When you open it, we will email a one-time code to this address to confirm it is you. You can choose to trust your computer for 30 days, so you will not need a new code each time.
+
+Questions: reply to this email.
+
+You are receiving this email because Roland Family Dental sent your office a patient referral.
+(918) 555-0100
+Unsubscribe: https://dashboard.example.test/api/webhooks/email/unsubscribe?t=<token>
+```
+
+**Code email**
+```
+Subject: Your secure code from Roland Family Dental
+
+Your code is 218726.
+
+It expires in 10 minutes.
+
+You are receiving this email because Roland Family Dental sent your office a patient referral.
+(918) 555-0100
+Unsubscribe: https://dashboard.example.test/api/webhooks/email/unsubscribe?t=<token>
+```
+
+**Disclosure — the footer and the unsubscribe link.** The email adapter refuses any email without a one-time unsubscribe link (`adapters/emailAdapter.js:204`), and the renderer adds the system footer. I did not weaken either. So:
+- the referral email carries exactly **one link besides the mandatory unsubscribe link**;
+- the code email carries **no link besides it**.
+
+The code email's unsubscribe really works: its hash is on the code row, and `messaging.referralEmailByToken` now also looks there. That is an additive lookup; it is tested.
+
+Opt-out applies to codes too: an address that unsubscribed gets no code, and the page tells them to call the office.
+
+## 7. Screenshots (fake data, light)
+
+- `docs/screenshots/tc/tcsecpage-01-code-page-1280x900-light.png` (also `-390x844`, phone width)
+- `docs/screenshots/tc/tcsecpage-02-referral-page-1280x1900-light.png` (also `-390x2400`)
+- `docs/screenshots/tc/tcsecpage-03-hub-viewed-1280x900-light.png`
+- `docs/screenshots/tc/tcsecpage-00-secure-email-1280x1000-light.png` (the switch-ON email's HTML)
+
+How they were produced:
+- **Server pages:** `SP_SHOTS_DIR=… node --test routes/tc/tcReferralSecurePage.test.js`, then headless Chrome.
+- **Hub card:** `vite build`, then `TC_SHOTS=1 vitest run tests/referral-secure-page-shots.test.tsx`, then `node scripts/shoot-tc-secure-page.mjs`.
+
+## 8. Threat list
+
+**Forwarded email** (someone else gets the "View referral securely" link).
+- **Can:**
+  - see the office's name and a masked address;
+  - press "Email me a code", which goes only to the original recipient (1 per minute, 5 per hour);
+  - follow the unsubscribe link.
+- **Cannot:**
+  - receive the code;
+  - see the patient, the letter or the files;
+  - redirect the code (any address in the request body is ignored; tested).
+- The email itself holds only "{First} {Last initial}." and the office name.
+
+**Guessed or brute-forced token.**
+- 256-bit tokens. Every miss gets the same neutral page; the index is checked first.
+- The global ceiling counts misses only, and the per-client limiter applies.
+- Codes: 10⁶ space, 5 tries per code, and 3 killed codes in 24 hours lock the token for an hour. That allows at most 15 guesses per token per day, behind a token that must itself be guessed.
+
+**Stolen session cookie** (shared or stolen computer).
+- **Can:** open the live page tokens of that same office + address, until expiry (2 hours, or 30 days if trusted).
+- **Cannot:**
+  - open another address's referrals;
+  - open another office's or another tenant's;
+  - act without the CSRF field.
+- Mitigations:
+  - "Sign out of this computer" on the page;
+  - "Sign out their devices" in Settings;
+  - cancelling a referral kills its token.
+- HttpOnly + Secure + SameSite=Lax + path scope keep it from page scripts and from cross-site POSTs.
+
+**Database read access.**
+- **Tenant DB:** token hashes (SHA-256 of 256-bit secrets, not reversible), salted session-secret hashes, and scrypt'd codes. A 6-digit code can be brute-forced offline in principle, but it is useless without the token and expires in 10 minutes.
+- **Control DB:** `public_link_index` holds hashes, a tenant id, a kind and timestamps. No PHI.
+- **Never stored by this slice:** the live Open Dental values (DOB, contact, insurance).
+
+**Database write access as `carein_app`.**
+- Grants are SELECT/INSERT/DELETE, plus UPDATE of only `first_viewed_at`, `locked_until`, `attempts`, `killed_at` and `used_at`. Proven on real Postgres.
+- It cannot retarget a token's recipient, extend an expiry, or extend a session.
+
+**Mail scanners prefetching the link.** A GET shows the code page and sends nothing.
+
+## 9. Migrations
+
+**Tenant 1795800000000** (additive; CHECK literals inline; office CHECKs are format checks).
+- `tc_referral_page_tokens`: FK to `tc_referrals`, ON DELETE CASCADE.
+  Grants: SELECT, INSERT, DELETE, and UPDATE(`first_viewed_at`, `locked_until`).
+- `tc_referral_page_codes`: FK to the token, ON DELETE CASCADE.
+  Grants: SELECT, INSERT, DELETE (a code whose email ACS refused is removed), and UPDATE(`attempts`, `killed_at`, `used_at`).
+- `tc_referral_page_sessions`.
+  Grants: SELECT, INSERT, DELETE (sign-out). No UPDATE: a session is never extended.
+- Verb CHECK: R6.10's list + `page_viewed`.
+- `down()`: refuses while any `page_viewed` row exists. Otherwise it drops the three tables and restores R6.10's verb CHECK.
+
+These three tables hold credentials, not records. The record of every view and action is the append-only `audit_log`.
+
+**Control 1789900000000.**
+- `office_setting_key_vocabulary` gains `tc_referral_secure_page_enabled`.
+- `public_link_index` kind gains `referral_page`, which must expire. The append-only trigger is untouched.
+- `down()`: refuses while any `referral_page` link exists or any office has the switch ON. Otherwise it deletes the OFF rows and restores both CHECKs.
+
+## 10. Staging test plan (≤ 7 steps)
+
+1. Deploy. In Admin → Office settings, confirm **TC secure referral page** shows OFF for roland and valley. Send a roland referral for PatNum **12827** to a directory test specialist whose email is an inbox you control. Confirm the email is today's full letter with its files.
+2. Turn the switch **ON** for roland. Approve and send another referral for 12827 to the same test specialist. Confirm the email has the "New referral from …" subject, "(Stedi T.)", one "View referral securely" button, no attachments, and no reason or teeth. The hub shows it as Sent.
+3. Open the link in a private window. Confirm you see only the office name and `x•••@domain`. Click "Email me a code". Confirm the code email arrives with only the code and "expires in 10 minutes". Enter a wrong code once and see "4 tries left", then enter the right code.
+4. Check the page shows the letter with DOB, contact and insurance filled live, and the files open. Click "We received this referral". In the hub, the card shows **Viewed {today}**, and the history shows "Specialist viewed…" and the acknowledgement.
+5. Reload the link page. Confirm no second "viewed" history row appears. Enter a date and click "The patient is scheduled". Confirm the hub shows "Patient scheduled {date}".
+6. In Settings → Referrals, click **Sign out their devices** on the test specialist and confirm. Reload the page in the browser and confirm it asks for a code again.
+7. Cancel the referral from the hub. Reopen the link and confirm "This link is no longer active". Turn the switch **OFF** again.
+
+## 11. Notes
+
+- The new `PRODUCT_NAME` / `PRODUCT_URL` env vars are optional. They default to "CareIN" and `https://carein.ai`. They are not secrets.
+- Chrome's built-in PDF viewer under the required CSP (`default-src 'none'`) should be checked in staging step 4. If inline PDFs do not render, the file still downloads.
+- No Open Dental writes. No `normalizeCall` or call-store change. No `.env` read. No new secrets.
