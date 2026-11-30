@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import {
   fetchVisitProviderDirectory,
   fetchVisitReferralDirectory,
+  openVisitDirectoryForm,
   fetchVisitReferralTemplates,
   fetchVisitReferrals,
   HygApiError,
@@ -139,6 +140,7 @@ export function VisitReferral({ office, aptNum }: { office: OfficeId; aptNum: nu
         submitOnly
         sourceLabel="this visit"
         loadDirectory={() => fetchVisitReferralDirectory(office, aptNum)}
+        loadSpecialistForm={(entryId) => openVisitDirectoryForm(office, aptNum, entryId)}
         loadProviders={() => fetchVisitProviderDirectory(office, aptNum)}
         loadTemplates={() => fetchVisitReferralTemplates(office, aptNum)}
         onClose={() => setOpen(false)}
