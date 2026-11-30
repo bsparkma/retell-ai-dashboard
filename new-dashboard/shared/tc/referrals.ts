@@ -470,8 +470,29 @@ export const TC_REFERRAL_R69_EVENT_VERBS = [...TC_REFERRAL_R5B_EVENT_VERBS, ...T
  */
 export const TC_REFERRAL_CHART_NOTE_EVENT_VERBS = ["chart_note_written"] as const;
 
+/**
+ * The verbs R6.10's CHECK (1793200000000) was written with: R6.9's, then
+ * `chart_note_written`. Frozen, because that migration is history and its test
+ * pins THIS list; the live vocabulary is TC_REFERRAL_ALL_EVENT_VERBS below.
+ */
+export const TC_REFERRAL_R610_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS] as const;
+
+/**
+ * SP-1a (secure referral page): the specialist opened the referral on the
+ * secure page, after the emailed code. ONE row per send — the first verified
+ * view of that send's page; later views are audit-only. It never moves the
+ * status (from = to) and is NOT a reply (REFERRAL_QUIET_IGNORED_VERBS). The
+ * CHECK on tc_referral_events.verb (1795800000000) carries
+ * TC_REFERRAL_R610_EVENT_VERBS followed by exactly this one; that migration's
+ * test pins the equality.
+ */
+export const TC_REFERRAL_PAGE_EVENT_VERBS = ["page_viewed"] as const;
+
 /** Every event verb, in CHECK order: what tc_referral_events.verb may hold today. */
-export const TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS] as const;
+export const TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R610_EVENT_VERBS, ...TC_REFERRAL_PAGE_EVENT_VERBS] as const;
+
+/** SP-1a: who a secure-page action is attributed to on the history row — never a person. */
+export const REFERRAL_PAGE_ACTOR = "system:specialist-page";
 
 export const TcReferralEventVerb = z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
 export type TcReferralEventVerb = z.infer<typeof TcReferralEventVerb>;
@@ -646,6 +667,10 @@ export const TcReferralPatientEmailRecord = z.object({
 });
 export type TcReferralPatientEmailRecord = z.infer<typeof TcReferralPatientEmailRecord>;
 
+/** SP-1a: the specialist's first view of the secure page since the last send (see TcReferral.viewed). */
+export const TcReferralViewed = z.object({ at: z.string() });
+export type TcReferralViewed = z.infer<typeof TcReferralViewed>;
+
 /** A referral, as the API returns it. */
 export const TcReferral = z.object({
   referralId: z.string().uuid(),
@@ -720,6 +745,12 @@ export const TcReferral = z.object({
    */
   patientEmail: TcReferralPatientEmailRecord.nullable().optional(),
   /**
+   * SP-1a: the specialist opened the secure referral page (after the emailed
+   * code) since the referral was last sent — the first such view. null when
+   * nobody has. On list reads.
+   */
+  viewed: TcReferralViewed.nullable().optional(),
+  /**
    * R6.9: the latest correspondence staff logged (whatever the status since).
    * null when none was logged. On list reads.
    */
@@ -759,6 +790,8 @@ export const REFERRAL_QUIET_IGNORED_VERBS = [
   "patient_email_skipped",
   "patient_email_failed",
   "chart_note_written",
+  // SP-1a: a view of the secure page is not a reply.
+  "page_viewed",
 ] as const satisfies readonly TcReferralEventVerb[];
 
 /**
@@ -881,6 +914,8 @@ export const REFERRAL_DELETE_BLOCKING_EVENT_VERBS = [
   "patient_email_failed",
   "correspondence",
   "chart_note_written",
+  // SP-1a: `page_viewed` is not listed because it cannot be the reason — a view
+  // exists only after a `send`, which is listed above.
 ] as const satisfies readonly TcReferralEventVerb[];
 
 /** Why a referral cannot be deleted, or null when it can. The server applies the same rule. */
@@ -1169,6 +1204,8 @@ const NON_MOVE_VERBS: readonly TcReferralEventVerb[] = [
   ...TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   // R6.10: a chart note written; the status stays where it is.
   ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS,
+  // SP-1a: the specialist viewed the secure page; the status stays where it is.
+  ...TC_REFERRAL_PAGE_EVENT_VERBS,
 ];
 
 /** Did this history row move the status? (Pre-R6 rows carry no verb and always did.) */
@@ -1234,6 +1271,22 @@ export function referralResponses(events: readonly TcReferralEvent[] | undefined
         }
       : null,
   };
+}
+
+/**
+ * SP-1a: the specialist's FIRST view of the secure page since the referral was
+ * last sent (one page_viewed row per send), or null. Events are oldest first.
+ * Pure; the server derives the list field with it.
+ */
+export function referralViewed(events: readonly TcReferralEvent[] | undefined): TcReferralViewed | null {
+  const list = events ?? [];
+  let start = 0;
+  list.forEach((e, i) => {
+    const intoSent = e.verb ? SENT_VERBS.includes(e.verb) : e.toStatus === "sent" && e.fromStatus !== "sent";
+    if (intoSent) start = i;
+  });
+  const view = list.slice(start).find((e) => e.verb === "page_viewed");
+  return view ? { at: view.at } : null;
 }
 
 // ── R6.9: correspondence ────────────────────────────────────────────────────
@@ -1438,13 +1491,24 @@ export function referralChartNoteDraft(
 }
 
 /**
+ * SP-1a: the day the specialist viewed the secure page ("Nov 30"), in the
+ * offices' time zone (both are Central), so a late-evening view is not shown
+ * as the next day. The ISO instant back when it does not parse. Pure.
+ */
+export function referralViewedDate(at: string): string {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return at;
+  return new Date(t).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" });
+}
+
+/**
  * What a referral's card says about the responses, without opening it — two
  * badges and one quiet line, each null when there is nothing to say:
  *   received       "Received": the specialist confirmed (link or staff)
  *   scheduled      "Patient scheduled <date>": a scheduled_date exists,
  *                  whoever gave it
  *   patientEmail   the patient email's outcome, in the history's own words
- * Pure.
+ * Pure. (SP-1a's "Viewed <date>" badge is referralViewedBadge, beside it.)
  */
 export function referralResponseBadges(r: {
   received?: TcReferralReceived | null;
@@ -1463,6 +1527,11 @@ export function referralResponseBadges(r: {
     scheduled: r.scheduledDate ? `Patient scheduled ${referralDateLabel(r.scheduledDate)}` : null,
     patientEmail: mail ? (mail.status === "sent" ? "Patient emailed." : mail.note) : null,
   };
+}
+
+/** SP-1a: the card's "Viewed <date>" badge, or null when the secure page was not opened since the send. Pure. */
+export function referralViewedBadge(r: { viewed?: TcReferralViewed | null }): string | null {
+  return r.viewed ? `Viewed ${referralViewedDate(r.viewed.at)}` : null;
 }
 
 /** The submitter's line for a referral the doctor sent back. Pure. */

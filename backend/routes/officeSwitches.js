@@ -17,6 +17,8 @@
  *   PUT    /tc-referral-email-offices/:office
  *   GET    /tc-referral-patient-email-offices         the referral PATIENT email (R5b)
  *   PUT    /tc-referral-patient-email-offices/:office
+ *   GET    /tc-referral-secure-page-offices           the secure referral page (SP-1a)
+ *   PUT    /tc-referral-secure-page-offices/:office
  *
  * THE DOORS. This router carries no gate of its own; each mount brings one:
  *
@@ -59,6 +61,7 @@ const tcOdSync = require('../config/tcOdSync');
 const tcAutoCheckout = require('../config/tcAutoCheckout');
 const tcReferralEmail = require('../config/tcReferralEmail');
 const tcReferralPatientEmail = require('../config/tcReferralPatientEmail');
+const tcReferralSecurePage = require('../config/tcReferralSecurePage');
 const { realOffices } = require('../config/tcOfficeSwitch');
 const { sessionTenantSlug } = require('../platform/sessionTenant');
 const odOffices = require('../config/odOffices');
@@ -531,6 +534,65 @@ router.put('/tc-referral-patient-email-offices/:office', async (req, res) => {
           ? 409
           : 500;
     return fail(res, status, 'Could not save the referral patient email switch', code);
+  }
+});
+
+// ── TC secure referral page switch (SP-1a) — the same shape again ──────────
+// ON: the specialist's email carries only a "View referral securely" link.
+
+/** @param {string|null} tenantSlug the SESSION tenant (MT-2b) */
+function tcReferralSecurePagePayload(tenantSlug) {
+  return {
+    offices: realOffices(tenantSlug).map((office) => tcReferralSecurePage.officeState(tenantSlug, office)),
+    settingKey: tcReferralSecurePage.settingKey,
+  };
+}
+
+/** GET /tc-referral-secure-page-offices — refreshed from the control plane before answering. */
+router.get('/tc-referral-secure-page-offices', async (req, res) => {
+  const refreshed = await tcReferralSecurePage.refreshFromDb(sessionTenantSlug(req));
+  return res.json({ success: true, ...tcReferralSecurePagePayload(sessionTenantSlug(req)), controlPlaneError: refreshed.error });
+});
+
+/**
+ * PUT /tc-referral-secure-page-offices/:office   { enabled: boolean }
+ *
+ * Writes, re-reads from the database, answers with what was stored. Audited
+ * to the acting user's own (session) tenant, `priorState` on|off.
+ */
+router.put('/tc-referral-secure-page-offices/:office', async (req, res) => {
+  const office = String(req.params.office || '');
+  const enabled = req.body ? req.body.enabled : undefined;
+  if (typeof enabled !== 'boolean') {
+    return fail(res, 400, 'enabled must be true or false', 'INVALID_BODY');
+  }
+  if (!realOffices(sessionTenantSlug(req)).includes(office)) {
+    return fail(res, 404, 'No such office', 'INVALID_OFFICE');
+  }
+
+  try {
+    await tcReferralSecurePage.refreshFromDb(sessionTenantSlug(req));
+    const before = tcReferralSecurePage.officeState(sessionTenantSlug(req), office);
+    await tcReferralSecurePage.persist(sessionTenantSlug(req), office, enabled, actorEmail(req));
+    await audit(req, {
+      action: 'UPDATE',
+      resourceType: 'platform_setting',
+      resourceId: tcReferralSecurePage.settingKey,
+      result: 'SUCCESS',
+      office,
+      priorState: before.enabled ? 'on' : 'off',
+    });
+    return res.json({ success: true, ...tcReferralSecurePagePayload(sessionTenantSlug(req)) });
+  } catch (err) {
+    const code = err && err.code ? err.code : 'TC_REFERRAL_SECURE_PAGE_SWITCH_WRITE_FAILED';
+    console.error('[platform] referral secure page switch write failed:', err && err.message ? err.message : err);
+    const status =
+      code === 'INVALID_OFFICE' || code === 'INVALID_BODY'
+        ? 400
+        : code === 'OFFICE_SETTING_TENANT_NOT_WRITABLE'
+          ? 409
+          : 500;
+    return fail(res, status, 'Could not save the referral secure page switch', code);
   }
 });
 

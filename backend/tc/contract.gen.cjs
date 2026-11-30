@@ -14993,6 +14993,7 @@ __export(contract_entry_exports, {
   REFERRAL_LINK_ACTORS: () => REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS: () => REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY: () => REFERRAL_NO_EMAIL_COPY,
+  REFERRAL_PAGE_ACTOR: () => REFERRAL_PAGE_ACTOR,
   REFERRAL_QUIET_CHIP: () => REFERRAL_QUIET_CHIP,
   REFERRAL_QUIET_DAYS: () => REFERRAL_QUIET_DAYS,
   REFERRAL_QUIET_IGNORED_VERBS: () => REFERRAL_QUIET_IGNORED_VERBS,
@@ -15061,9 +15062,11 @@ __export(contract_entry_exports, {
   TC_REFERRAL_HUB_GROUPS: () => TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS: () => TC_REFERRAL_LINK_EVENT_VERBS,
   TC_REFERRAL_MARK_SENT_NOTE_MAX: () => TC_REFERRAL_MARK_SENT_NOTE_MAX,
+  TC_REFERRAL_PAGE_EVENT_VERBS: () => TC_REFERRAL_PAGE_EVENT_VERBS,
   TC_REFERRAL_PATIENT_REASON_MAX: () => TC_REFERRAL_PATIENT_REASON_MAX,
   TC_REFERRAL_R5B_EVENT_VERBS: () => TC_REFERRAL_R5B_EVENT_VERBS,
   TC_REFERRAL_R5_EVENT_VERBS: () => TC_REFERRAL_R5_EVENT_VERBS,
+  TC_REFERRAL_R610_EVENT_VERBS: () => TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS: () => TC_REFERRAL_R69_EVENT_VERBS,
   TC_REFERRAL_SEND_EVENT_VERBS: () => TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS: () => TC_REFERRAL_SENT_METHODS,
@@ -15205,6 +15208,7 @@ __export(contract_entry_exports, {
   TcReferralVerbalApproveRequest: () => TcReferralVerbalApproveRequest,
   TcReferralVerbalDeclineRequest: () => TcReferralVerbalDeclineRequest,
   TcReferralVerbalReturnRequest: () => TcReferralVerbalReturnRequest,
+  TcReferralViewed: () => TcReferralViewed,
   TcReferralWaitingResponse: () => TcReferralWaitingResponse,
   TcReferralsStatus: () => TcReferralsStatus,
   TcSmileSimulation: () => TcSmileSimulation,
@@ -15307,6 +15311,9 @@ __export(contract_entry_exports, {
   referralReturnedLine: () => referralReturnedLine,
   referralSendBlocker: () => referralSendBlocker,
   referralStatusAge: () => referralStatusAge,
+  referralViewed: () => referralViewed,
+  referralViewedBadge: () => referralViewedBadge,
+  referralViewedDate: () => referralViewedDate,
   relativeLuminance: () => relativeLuminance,
   renderEmail: () => renderEmail,
   resolveNotificationLevel: () => resolveNotificationLevel,
@@ -18885,7 +18892,10 @@ var TC_REFERRAL_R5B_EVENT_VERBS = [...TC_REFERRAL_R5_EVENT_VERBS, ...TC_REFERRAL
 var TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS = ["correspondence"];
 var TC_REFERRAL_R69_EVENT_VERBS = [...TC_REFERRAL_R5B_EVENT_VERBS, ...TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS];
 var TC_REFERRAL_CHART_NOTE_EVENT_VERBS = ["chart_note_written"];
-var TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS];
+var TC_REFERRAL_R610_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS];
+var TC_REFERRAL_PAGE_EVENT_VERBS = ["page_viewed"];
+var TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R610_EVENT_VERBS, ...TC_REFERRAL_PAGE_EVENT_VERBS];
+var REFERRAL_PAGE_ACTOR = "system:specialist-page";
 var TcReferralEventVerb = import_zod13.z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
 var TC_REFERRAL_CORRESPONDENCE_DIRECTIONS = ["to", "from"];
 var TC_REFERRAL_CORRESPONDENCE_PARTIES = ["specialist", "patient"];
@@ -18973,6 +18983,7 @@ var TcReferralPatientEmailRecord = import_zod13.z.object({
   note: import_zod13.z.string(),
   at: import_zod13.z.string()
 });
+var TcReferralViewed = import_zod13.z.object({ at: import_zod13.z.string() });
 var TcReferral = import_zod13.z.object({
   referralId: import_zod13.z.string().uuid(),
   officeId: OfficeKeySchema,
@@ -19043,6 +19054,12 @@ var TcReferral = import_zod13.z.object({
    */
   patientEmail: TcReferralPatientEmailRecord.nullable().optional(),
   /**
+   * SP-1a: the specialist opened the secure referral page (after the emailed
+   * code) since the referral was last sent — the first such view. null when
+   * nobody has. On list reads.
+   */
+  viewed: TcReferralViewed.nullable().optional(),
+  /**
    * R6.9: the latest correspondence staff logged (whatever the status since).
    * null when none was logged. On list reads.
    */
@@ -19067,7 +19084,9 @@ var REFERRAL_QUIET_IGNORED_VERBS = [
   "patient_email_sent",
   "patient_email_skipped",
   "patient_email_failed",
-  "chart_note_written"
+  "chart_note_written",
+  // SP-1a: a view of the secure page is not a reply.
+  "page_viewed"
 ];
 function referralQuiet(r, events, now) {
   if (r.status !== "sent") return null;
@@ -19120,6 +19139,8 @@ var REFERRAL_DELETE_BLOCKING_EVENT_VERBS = [
   "patient_email_failed",
   "correspondence",
   "chart_note_written"
+  // SP-1a: `page_viewed` is not listed because it cannot be the reason — a view
+  // exists only after a `send`, which is listed above.
 ];
 function referralDeleteBlocker(status, events) {
   if (status !== "draft") return "not_draft";
@@ -19271,7 +19292,9 @@ var NON_MOVE_VERBS = [
   // R6.9: a logged contact; the status stays where it is.
   ...TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   // R6.10: a chart note written; the status stays where it is.
-  ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS
+  ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS,
+  // SP-1a: the specialist viewed the secure page; the status stays where it is.
+  ...TC_REFERRAL_PAGE_EVENT_VERBS
 ];
 function isStatusMove(e) {
   return !e.verb || !NON_MOVE_VERBS.includes(e.verb);
@@ -19310,6 +19333,16 @@ function referralResponses(events) {
       at: mail.at
     } : null
   };
+}
+function referralViewed(events) {
+  const list = events ?? [];
+  let start = 0;
+  list.forEach((e, i) => {
+    const intoSent = e.verb ? SENT_VERBS.includes(e.verb) : e.toStatus === "sent" && e.fromStatus !== "sent";
+    if (intoSent) start = i;
+  });
+  const view = list.slice(start).find((e) => e.verb === "page_viewed");
+  return view ? { at: view.at } : null;
 }
 var REFERRAL_CORRESPONDENCE_STATUSES = TcReferralStatus.options.filter(
   (s) => s !== "draft"
@@ -19433,6 +19466,11 @@ function referralChartNoteDraft(milestone, facts, eventNote = "") {
   }[milestone];
   return referralChartNoteOdSafe(text);
 }
+function referralViewedDate(at) {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return at;
+  return new Date(t).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" });
+}
 function referralResponseBadges(r) {
   const received = r.received ?? null;
   const mail = r.patientEmail ?? null;
@@ -19442,6 +19480,9 @@ function referralResponseBadges(r) {
     scheduled: r.scheduledDate ? `Patient scheduled ${referralDateLabel(r.scheduledDate)}` : null,
     patientEmail: mail ? mail.status === "sent" ? "Patient emailed." : mail.note : null
   };
+}
+function referralViewedBadge(r) {
+  return r.viewed ? `Viewed ${referralViewedDate(r.viewed.at)}` : null;
 }
 function referralReturnedLine(returned) {
   return returned ? `Returned by Dr. \u2014 ${returned.note}` : null;
@@ -21565,6 +21606,7 @@ function odToothText(tooth) {
   REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY,
+  REFERRAL_PAGE_ACTOR,
   REFERRAL_QUIET_CHIP,
   REFERRAL_QUIET_DAYS,
   REFERRAL_QUIET_IGNORED_VERBS,
@@ -21633,9 +21675,11 @@ function odToothText(tooth) {
   TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS,
   TC_REFERRAL_MARK_SENT_NOTE_MAX,
+  TC_REFERRAL_PAGE_EVENT_VERBS,
   TC_REFERRAL_PATIENT_REASON_MAX,
   TC_REFERRAL_R5B_EVENT_VERBS,
   TC_REFERRAL_R5_EVENT_VERBS,
+  TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS,
   TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS,
@@ -21777,6 +21821,7 @@ function odToothText(tooth) {
   TcReferralVerbalApproveRequest,
   TcReferralVerbalDeclineRequest,
   TcReferralVerbalReturnRequest,
+  TcReferralViewed,
   TcReferralWaitingResponse,
   TcReferralsStatus,
   TcSmileSimulation,
@@ -21879,6 +21924,9 @@ function odToothText(tooth) {
   referralReturnedLine,
   referralSendBlocker,
   referralStatusAge,
+  referralViewed,
+  referralViewedBadge,
+  referralViewedDate,
   relativeLuminance,
   renderEmail,
   resolveNotificationLevel,

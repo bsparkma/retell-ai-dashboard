@@ -23,6 +23,8 @@
  *   PUT    /tc-referrals-offices/:office         turn one office's referrals on or off
  *   GET    /tc-referral-patient-email-offices    the referral PATIENT email switch, per office (R5b)
  *   PUT    /tc-referral-patient-email-offices/:office  turn one office's patient email on or off
+ *   GET    /tc-referral-secure-page-offices      the secure referral page switch, per office (SP-1a)
+ *   PUT    /tc-referral-secure-page-offices/:office  turn one office's secure page on or off
  *
  *   The hyg-offices and tc-*-offices routes (and the od-sync / auto-checkout /
  *   referral-email ones not listed) are served by routes/officeSwitches.js,
