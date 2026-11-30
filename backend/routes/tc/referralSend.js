@@ -114,8 +114,10 @@
  *   - The letter is still composed and its write-once snapshot stored in step 7
  *     with the three Open Dental blocks withheld, as markers. The page fills
  *     those from a live, read-only Open Dental read on each verified view.
- *   - The two Open Dental reads at send time are SKIPPED (nothing in the email
- *     uses them); the send history row's note says so. (audit_log has no
+ *   - The letter's two Open Dental reads at send time are SKIPPED (nothing in
+ *     the email uses them); the send history row's note says so. The patient
+ *     notice, when its own switch is on, still reads the patient's email
+ *     address from Open Dental right after, exactly as today. (audit_log has no
  *     free-text column; the send's audit row is the same row as today.)
  *   - The page token is stored in step 7's transaction (store.insertPageToken)
  *     with the office, the referral and the recipient address, so a page link
@@ -351,7 +353,7 @@ function specialistSnapshot(composed, { contact = null, insurance = null } = {})
 
 /**
  * (SP-1a) The letter for the SECURE PAGE, composed as today's letter is, and its
- * write-once snapshot. Open Dental is not read at send, so the three blocks it
+ * write-once snapshot. Open Dental is not read for the letter at send, so the three blocks it
  * would fill are composed as their "could not be read" fallbacks and then
  * replaced by the same withheld markers specialistSnapshot uses; the page
  * fills them from a live read on each verified view. The files are listed as
@@ -718,7 +720,7 @@ async function sendReferral(req, { office, referralId, trigger }) {
   const at = transitions.clock().toISOString();
   const actor = actorEmail(req);
   const note = pageLink
-    ? `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — a link to the secure referral page only: no letter and no files in the email (${securePageFilesPhrase(packed.pageFiles)}). Open Dental was not read at send; the page reads it when the specialist opens it. The email service accepted it.${copyPhrase(bcc, 'sent')}`
+    ? `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — a link to the secure referral page only: no letter and no files in the email (${securePageFilesPhrase(packed.pageFiles)}). Open Dental was not read for the letter at send; the page reads it when the specialist opens it. The email service accepted it.${copyPhrase(bcc, 'sent')}`
     : `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — ${filesPhrase(packed.attached, packed.onRequest)}. The email service accepted it.${copyPhrase(bcc, 'sent')}`;
   let moved = null;
   let why = 'it changed while the email was going out.';

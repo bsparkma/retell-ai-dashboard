@@ -69,7 +69,7 @@ No STOP condition was hit. **No signing key was needed:** sessions and codes are
 **Switch ON — at send.**
 - Files are still read at step 4. A file that cannot be read still stops the send (tested).
 - The letter snapshot is stored in step 7 with the same three withheld markers as today.
-- The two Open Dental reads are **skipped**. The send history row's note says so. `audit_log` has no free-text column, so the send's audit row itself is unchanged.
+- The letter's two Open Dental reads are **skipped**. The send history row's note says: "Open Dental was not read for the letter at send; the page reads it when the specialist opens it." When the patient-notice switch is also on, `notifyPatient` still reads the patient's email address from Open Dental right after, exactly as today. `audit_log` has no free-text column, so the send's audit row itself is unchanged.
 - The page token is stored in step 7's transaction with:
   - the office;
   - the referral;
@@ -83,7 +83,8 @@ No STOP condition was hit. **No signing key was needed:** sessions and codes are
 - `POST /p/code` emails a 6-digit code (scrypt + per-row salt, 10 minutes) to the token row's address only.
   - Limits: 1 per minute and 5 per hour per token.
   - Five wrong tries kill a code.
-  - Three killed codes in 24 hours lock the token, which then answers the neutral page for an hour.
+  - Three killed codes in 24 hours lock the token, which then answers the neutral page for **24 hours** (fix round 1).
+  - A try is **claimed** (one conditional UPDATE, `attempts < 5`) before the code is compared, so parallel guesses cannot exceed five per code (fix round 1).
 - `POST /p/verify` creates a session.
   - Cookie: `__Secure-carein-referral-page`; HttpOnly, Secure, SameSite=Lax, path `/api/webhooks/referral-page`.
   - Lifetime: 2 hours, or 30 days when "Trust this computer for 30 days" is ticked.
@@ -130,7 +131,7 @@ I also did **not** add `page_viewed` to the delete-blocking list. A view exists 
 
 | Gate | Result |
 | --- | --- |
-| Backend `node --test` | **5,298 pass, 0 fail**, 3 skipped (5,301) |
+| Backend `node --test` | **5,298 pass, 0 fail**, 3 skipped (5,301) — before fix round 1; see §12 |
 | Dashboard vitest | **3,474 pass, 0 fail**, 272 skipped (241 files) |
 | `pnpm run check` (tsc `--noEmit`) | **clean** |
 | `node --check server.js` | clean |
@@ -224,7 +225,7 @@ How they were produced:
 **Forwarded email** (someone else gets the "View referral securely" link).
 - **Can:**
   - see the office's name and a masked address;
-  - press "Email me a code", which goes only to the original recipient (1 per minute, 5 per hour);
+  - press "Email me a code", which goes only to the original recipient (1 per minute, 5 codes per hour);
   - follow the unsubscribe link.
 - **Cannot:**
   - receive the code;
@@ -235,7 +236,7 @@ How they were produced:
 **Guessed or brute-forced token.**
 - 256-bit tokens. Every miss gets the same neutral page; the index is checked first.
 - The global ceiling counts misses only, and the per-client limiter applies.
-- Codes: 10⁶ space, 5 tries per code, and 3 killed codes in 24 hours lock the token for an hour. That allows at most 15 guesses per token per day, behind a token that must itself be guessed.
+- Codes: 10⁶ space. **5 tries per code**, enforced by claiming a try before comparing (holds under concurrency). **5 codes per hour**. **3 killed codes within 24 hours lock the token for 24 hours.** That allows at most 15 guesses before a 24-hour lock, behind a token that must itself be guessed.
 
 **Stolen session cookie** (shared or stolen computer).
 - **Can:** open the live page tokens of that same office + address, until expiry (2 hours, or 30 days if trusted).
@@ -294,3 +295,46 @@ These three tables hold credentials, not records. The record of every view and a
 - The new `PRODUCT_NAME` / `PRODUCT_URL` env vars are optional. They default to "CareIN" and `https://carein.ai`. They are not secrets.
 - Chrome's built-in PDF viewer under the required CSP (`default-src 'none'`) should be checked in staging step 4. If inline PDFs do not render, the file still downloads.
 - No Open Dental writes. No `normalizeCall` or call-store change. No `.env` read. No new secrets.
+
+## 12. Fix round 1 (PM review of `fd9bb43`)
+
+**What changed**
+
+| # | Change | Where |
+| --- | --- | --- |
+| 1 (blocker) | **Claim, then compare.** `POST /p/verify` finds the live code and then calls `claimTry` — one statement: `UPDATE tc_referral_page_codes SET attempts = attempts + 1 WHERE code_id = $1 AND used_at IS NULL AND killed_at IS NULL AND attempts < 5 AND expires_at > $2 RETURNING attempts`. No row back means "That code has expired or can no longer be used" (audited UNAUTHORIZED), and **no comparison happens**. A wrong guess whose claim returned 5 kills the code (`killCode`: `… SET killed_at = $2 WHERE code_id = $1 AND killed_at IS NULL AND used_at IS NULL`), then the existing lock check runs. A right guess goes through the existing `useCode` transaction. `recordWrongTry` is removed. The in-memory test store (`tcTestUtils.js` FakeTenantDb) gained `col = col + n` and `col < <number>`; each query runs to completion before the next, so it is atomic like Postgres. | `routes/referralPageWebhooks.js`, `routes/tc/referralPageStore.js`, `routes/tc/tcTestUtils.js` |
+| 2 | **Failed verifies count toward the all-clients ceiling.** `res.locals.referralPageLive` is set only after a verify SUCCEEDS. GET `/p`, `/p/code`, the file route and the actions are unchanged. | `routes/referralPageWebhooks.js` |
+| 3 | **24-hour lock.** `LOCK_MS = 24 * HOUR` after three killed codes within 24 hours; the log line now says "locked for 24 hours". | `routes/referralPageWebhooks.js` |
+| 4 | **Honest history note.** The switch-ON `send` note now reads "Open Dental was not read for the letter at send; the page reads it when the specialist opens it." This report's §2 says the same (the patient notice, when its own switch is on, still reads the email address). | `routes/tc/referralSend.js` |
+
+**No migration change, and none was needed.** The `attempts` column grant (`UPDATE (attempts, killed_at, used_at)`) and the `attempts BETWEEN 0 AND 5` CHECK already cover `claimTry` and `killCode`. Real Postgres proves it: the app-role step now runs `claimTry` as `carein_app`.
+
+**New tests**
+- `tcReferralSecurePage.test.js`, through the assembled public router:
+  - **20 concurrent wrong verifies** on one fresh code: exactly 5 are answered as wrong tries and 15 as "can no longer be used". The code ends killed with `attempts = 5`, and no session exists.
+  - **5 wrong + 1 right fired together**, 4 rounds with the right one in a different place each time: at most one session; never a session from a killed code; never both used and killed; `attempts` never above 5.
+  - **The limiter:** with an all-clients ceiling of 2, the sequence wrong → right → wrong passes and the next wrong gets 429. Had the success counted, the second wrong would already have been 429.
+- `scripts/referral-secure-page-verify-queries.js`:
+  - **Part E**, on real Postgres 16: 20 `claimTry` calls on one committed code over 20 separate connections. Exactly 5 succeed (1..5), and `attempts` ends at 5.
+  - Part A now drives `claimTry` / `killCode`: 5 claims, no sixth, and an expired code takes no try.
+- **Mutation check:** with the `attempts < 5` guard removed, the 20-concurrent test fails; restored, it passes.
+
+**Edits to this PR's own tests (disclosed)**
+
+| Test | Edit |
+| --- | --- |
+| "C: five wrong tries kill a code…" | Renamed to "…lock the token for 24 hours". It now asserts the neutral page at +23h and the live page at +24h 1m (was: live after 1h). |
+| "E: switch ON — the email is the minimal one…" | The `send` note assertion uses the new wording. |
+
+No test that predates this PR was edited in this round. The OFF golden test passes untouched.
+
+**Results**
+- Backend: **5,301 pass, 0 fail**, 3 skipped (5,304).
+- New-page tests: **25** (was 22).
+- Real-Postgres verifier: **10 checks** passed; tenant and control down/up verified.
+- tsc: clean.
+- Dashboard: not touched in this round; its earlier result (3,474 pass, 0 fail) stands.
+
+**Threat list, "attacker with a forwarded email", restated with the real numbers.** They can make the original recipient receive codes: 1 a minute, 5 codes per hour. They cannot receive a code. Even an attacker who also had the token and guessed codes gets **5 tries per code**, enforced atomically before any comparison. **3 killed codes within 24 hours lock the token for 24 hours.**
+
+**Migration numbers at push:** `origin/develop` is still `5d0c1a6`. Its newest tenant migration is `1795700000000` and its newest control migration is `1789800000000`, so this PR's `1795800000000` and `1789900000000` still sort last. **No renumber is needed.**
