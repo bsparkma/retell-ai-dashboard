@@ -338,3 +338,42 @@ No test that predates this PR was edited in this round. The OFF golden test pass
 **Threat list, "attacker with a forwarded email", restated with the real numbers.** They can make the original recipient receive codes: 1 a minute, 5 codes per hour. They cannot receive a code. Even an attacker who also had the token and guessed codes gets **5 tries per code**, enforced atomically before any comparison. **3 killed codes within 24 hours lock the token for 24 hours.**
 
 **Migration numbers at push:** `origin/develop` is still `5d0c1a6`. Its newest tenant migration is `1795700000000` and its newest control migration is `1789800000000`, so this PR's `1795800000000` and `1789900000000` still sort last. **No renumber is needed.**
+
+## 13. Fix round 2 (staging test, 2026-11-30)
+
+**Why.** On staging at 22:48 UTC, `POST /p/verify` succeeded: the code was used, a session was made and the server answered 303. The page render then waited on the two Open Dental reads. 2.4 s later the same browser, already holding the session cookie, posted the same form again and got 401 "That code has expired or can no longer be used." A third identical post got the same answer. The user was verified the whole time but saw a dead end. The server logs and audit rows showed no failure: the second post simply carried a code that the first one had already used.
+
+**What changed** (only `backend/routes/referralPageWebhooks.js`, its tests and this report)
+
+| # | Change |
+| --- | --- |
+| 1 | **A verified browser goes to the page.** In `POST /p/verify`, once the token resolves live and before any code is read or claimed, `sessionFor(req, live, at)` is checked. If it returns a valid session that opens THIS token (the existing `sessionOpensToken` rule: same office, same address), the hit is audited (UPDATE, `tc_referral.page_verify`, SUCCESS, `prior_state = 'already_verified'`, as the viewer), marked live for the all-clients limiter, and answered with a 303 to the page. No code is read, no try is claimed, no session is made and no cookie is set. A session that does not open this token is `null` there, and the request is handled exactly as before. |
+| 2 | **The same shortcut on `POST /p/code`.** With a valid session for this token: audited (`tc_referral.page_code_request`, SUCCESS, `already_verified`) and a 303 to the page. No code row is made and no email is sent. |
+| 3 | **No dead end.** Under "That code has expired or can no longer be used" and "That code is no longer valid after too many tries" there is one line: "Already entered your code on this device? Open the referral". It links to the same relative `GET /p?t=…` URL the forms use. It grants nothing: without a session, `GET /p` is the code prompt. The neutral and lock pages are unchanged. |
+| 4 | **Files open in a new tab.** File links carry `target="_blank" rel="noopener noreferrer"`. Viewing a file no longer navigates away and re-renders the page, and each render costs two audited Open Dental reads. |
+
+**Unchanged:**
+- `claimTry` / `killCode` / `useCode` and their order;
+- 1 code a minute and 5 an hour; 5 tries; the 24-hour lock;
+- session lifetimes and scope; cookie attributes; CSRF on received, scheduled and sign-out;
+- security headers; neutral-page behavior;
+- the send path; every migration.
+
+The shortcut adds no Open Dental read: a session lookup reads only the tenant database. `already_verified` fits the existing `audit_log_prior_state_check` slug shape, so no migration was needed.
+
+**New tests** (`tcReferralSecurePage.test.js`, through the assembled public router):
+- The same verify form posted again **with** the cookie, twice: each gets 303 to the page and sets no cookie. The code's `attempts` and `used_at` are unchanged, exactly one session exists, and the audit shows SUCCESS/`already_verified` with no UNAUTHORIZED row.
+- The same repeat **without** the cookie: still 401 "can no longer be used", now with the "Open the referral" link (relative, the forms' URL). Following it shows the code prompt and no letter.
+- The "too many tries" page and a later refused try both carry the link, and `NEUTRAL_PAGE` does not.
+- A session for **another address**, for the same address at the **other office**, and an **expired** session do not shortcut. In each case a code is still sent, a wrong code counts as a wrong try ("4 tries left", `attempts = 1`), and no session is made.
+- `POST /p/code` with a valid session (past the 1-a-minute rule): 303, no code row, no email, one SUCCESS/`already_verified` audit row.
+- Both file links carry exactly `target="_blank" rel="noopener noreferrer"`.
+- **Mutation check:** with both shortcuts disabled, the repeat-verify and code-shortcut tests fail; the four guard tests still pass, as they should. Restored, all pass.
+
+No existing test was edited. The switch-OFF golden test and all 25 earlier secure-page tests pass unedited.
+
+**Results:**
+- Backend `node --test`: **5,307 pass, 0 fail**, 3 skipped (5,310), up from 5,301 by the six new tests.
+- Secure-page tests: **31** (was 25).
+- `node --check server.js`: clean.
+- The dashboard and the TypeScript sources were not touched in this round.
