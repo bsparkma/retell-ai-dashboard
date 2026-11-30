@@ -14993,6 +14993,9 @@ __export(contract_entry_exports, {
   REFERRAL_LINK_ACTORS: () => REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS: () => REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY: () => REFERRAL_NO_EMAIL_COPY,
+  REFERRAL_QUIET_CHIP: () => REFERRAL_QUIET_CHIP,
+  REFERRAL_QUIET_DAYS: () => REFERRAL_QUIET_DAYS,
+  REFERRAL_QUIET_IGNORED_VERBS: () => REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY: () => REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY: () => REFERRAL_READY_TO_SEND_COPY,
   REFERRAL_TEMPLATE_BLANK: () => REFERRAL_TEMPLATE_BLANK,
@@ -15051,15 +15054,20 @@ __export(contract_entry_exports, {
   TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS: () => TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   TC_REFERRAL_CORRESPONDENCE_NOTE_MAX: () => TC_REFERRAL_CORRESPONDENCE_NOTE_MAX,
   TC_REFERRAL_CORRESPONDENCE_PARTIES: () => TC_REFERRAL_CORRESPONDENCE_PARTIES,
+  TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES: () => TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
+  TC_REFERRAL_DIRECTORY_FORM_TYPES: () => TC_REFERRAL_DIRECTORY_FORM_TYPES,
   TC_REFERRAL_DOCTOR_NOTE_MAX: () => TC_REFERRAL_DOCTOR_NOTE_MAX,
   TC_REFERRAL_EVENT_VERBS: () => TC_REFERRAL_EVENT_VERBS,
   TC_REFERRAL_HUB_GROUPS: () => TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS: () => TC_REFERRAL_LINK_EVENT_VERBS,
+  TC_REFERRAL_MARK_SENT_NOTE_MAX: () => TC_REFERRAL_MARK_SENT_NOTE_MAX,
   TC_REFERRAL_PATIENT_REASON_MAX: () => TC_REFERRAL_PATIENT_REASON_MAX,
   TC_REFERRAL_R5B_EVENT_VERBS: () => TC_REFERRAL_R5B_EVENT_VERBS,
   TC_REFERRAL_R5_EVENT_VERBS: () => TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS: () => TC_REFERRAL_R69_EVENT_VERBS,
   TC_REFERRAL_SEND_EVENT_VERBS: () => TC_REFERRAL_SEND_EVENT_VERBS,
+  TC_REFERRAL_SENT_METHODS: () => TC_REFERRAL_SENT_METHODS,
+  TC_REFERRAL_SENT_METHOD_LABELS: () => TC_REFERRAL_SENT_METHOD_LABELS,
   TC_REFERRAL_SIGNOFF_MODES: () => TC_REFERRAL_SIGNOFF_MODES,
   TC_REFERRAL_SOURCE_KINDS_R2: () => TC_REFERRAL_SOURCE_KINDS_R2,
   TC_REFERRAL_STATUS_LABELS: () => TC_REFERRAL_STATUS_LABELS,
@@ -15158,6 +15166,9 @@ __export(contract_entry_exports, {
   TcReferralDeclineRequest: () => TcReferralDeclineRequest,
   TcReferralDeleteResponse: () => TcReferralDeleteResponse,
   TcReferralDirectoryEntry: () => TcReferralDirectoryEntry,
+  TcReferralDirectoryForm: () => TcReferralDirectoryForm,
+  TcReferralDirectoryFormResponse: () => TcReferralDirectoryFormResponse,
+  TcReferralDirectoryFormType: () => TcReferralDirectoryFormType,
   TcReferralDirectoryInput: () => TcReferralDirectoryInput,
   TcReferralDoctorEdit: () => TcReferralDoctorEdit,
   TcReferralEmailMissing: () => TcReferralEmailMissing,
@@ -15180,6 +15191,7 @@ __export(contract_entry_exports, {
   TcReferralSendOutcome: () => TcReferralSendOutcome,
   TcReferralSendRequest: () => TcReferralSendRequest,
   TcReferralSendVerb: () => TcReferralSendVerb,
+  TcReferralSentMethod: () => TcReferralSentMethod,
   TcReferralSettingsRequest: () => TcReferralSettingsRequest,
   TcReferralSettingsResponse: () => TcReferralSettingsResponse,
   TcReferralSignoffMode: () => TcReferralSignoffMode,
@@ -15193,6 +15205,7 @@ __export(contract_entry_exports, {
   TcReferralVerbalApproveRequest: () => TcReferralVerbalApproveRequest,
   TcReferralVerbalDeclineRequest: () => TcReferralVerbalDeclineRequest,
   TcReferralVerbalReturnRequest: () => TcReferralVerbalReturnRequest,
+  TcReferralWaitingResponse: () => TcReferralWaitingResponse,
   TcReferralsStatus: () => TcReferralsStatus,
   TcSmileSimulation: () => TcSmileSimulation,
   TextBlock: () => TextBlock,
@@ -15286,7 +15299,9 @@ __export(contract_entry_exports, {
   referralLastCorrespondence: () => referralLastCorrespondence,
   referralLastReturn: () => referralLastReturn,
   referralLastSendProblem: () => referralLastSendProblem,
+  referralMarkSentNote: () => referralMarkSentNote,
   referralNextStatus: () => referralNextStatus,
+  referralQuiet: () => referralQuiet,
   referralResponseBadges: () => referralResponseBadges,
   referralResponses: () => referralResponses,
   referralReturnedLine: () => referralReturnedLine,
@@ -18703,6 +18718,22 @@ var TC_REFERRAL_ATTACHMENT_TYPES = [
 ];
 var TC_REFERRAL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 var TC_REFERRAL_ATTACHMENT_MAX_FILES = 5;
+var TC_REFERRAL_DIRECTORY_FORM_TYPES = ["application/pdf", "image/png", "image/jpeg"];
+var TcReferralDirectoryFormType = import_zod13.z.enum(TC_REFERRAL_DIRECTORY_FORM_TYPES);
+var TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
+var TcReferralDirectoryForm = import_zod13.z.object({
+  formId: import_zod13.z.string().uuid(),
+  version: import_zod13.z.number().int().positive(),
+  fileName: import_zod13.z.string(),
+  contentType: TcReferralDirectoryFormType,
+  sizeBytes: import_zod13.z.number().int().positive(),
+  uploadedBy: import_zod13.z.string(),
+  uploadedAt: import_zod13.z.string()
+});
+var TcReferralDirectoryFormResponse = import_zod13.z.object({
+  success: import_zod13.z.literal(true),
+  form: TcReferralDirectoryForm
+});
 var DIRECTORY_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 var Field = (max) => import_zod13.z.string().trim().max(max);
 var TcReferralDirectoryInput = import_zod13.z.object({
@@ -18733,7 +18764,13 @@ var TcReferralDirectoryEntry = import_zod13.z.object({
   createdBy: import_zod13.z.string(),
   createdAt: import_zod13.z.string(),
   updatedBy: import_zod13.z.string(),
-  updatedAt: import_zod13.z.string()
+  updatedAt: import_zod13.z.string(),
+  /**
+   * RF-1: the specialist's own blank referral form, current version. Present
+   * only when one is on file (absent = none) — on the TC and hygiene directory
+   * reads; the sign-off directory does not carry it.
+   */
+  form: TcReferralDirectoryForm.optional()
 });
 var TcReferralPolicy = import_zod13.z.object({
   value: import_zod13.z.boolean(),
@@ -18870,6 +18907,15 @@ var TcReferralLastCorrespondence = TcReferralCorrespondenceKind.extend({
   actor: import_zod13.z.string(),
   at: import_zod13.z.string()
 });
+var TC_REFERRAL_SENT_METHODS = ["their_website", "fax", "phone", "hand_delivered", "other"];
+var TcReferralSentMethod = import_zod13.z.enum(TC_REFERRAL_SENT_METHODS);
+var TC_REFERRAL_SENT_METHOD_LABELS = {
+  their_website: "Their website",
+  fax: "Fax",
+  phone: "Phone",
+  hand_delivered: "Hand delivered",
+  other: "Other"
+};
 var TC_REFERRAL_CHART_MILESTONES = ["sent", "received", "scheduled", "seen", "declined", "closed"];
 var TcReferralChartMilestone = import_zod13.z.enum(TC_REFERRAL_CHART_MILESTONES);
 var TC_REFERRAL_CHART_MILESTONE_LABELS = {
@@ -18913,7 +18959,9 @@ var TcReferralEvent = import_zod13.z.object({
    * for a doctor, the doctor (provider directory id + the name as it read
    * then). `actor` is the recorder. Absent on every other row.
    */
-  verbal: import_zod13.z.object({ providerId: import_zod13.z.string().uuid(), providerName: import_zod13.z.string() }).optional()
+  verbal: import_zod13.z.object({ providerId: import_zod13.z.string().uuid(), providerName: import_zod13.z.string() }).optional(),
+  /** RF-1b: on a `mark_sent` row where staff said how it went. Absent on every other row. */
+  sentMethod: TcReferralSentMethod.optional()
 });
 var TcReferralReceived = import_zod13.z.object({
   at: import_zod13.z.string(),
@@ -19005,7 +19053,39 @@ var TcReferral = import_zod13.z.object({
    */
   specialistName: import_zod13.z.string().nullable().optional(),
   /** R6.10: can this office's charts take a referral note right now? Detail read only. */
-  chartNotes: TcReferralChartNoteAvailability.optional()
+  chartNotes: TcReferralChartNoteAvailability.optional(),
+  /**
+   * RF-1c: sent, and nothing has come back for REFERRAL_QUIET_DAYS or more
+   * (see referralQuiet). Derived on every list read; nothing stores it and
+   * nothing is sent because of it. Absent = not quiet.
+   */
+  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional()
+});
+var REFERRAL_QUIET_DAYS = 7;
+var REFERRAL_QUIET_CHIP = "No reply 7+ days";
+var REFERRAL_QUIET_IGNORED_VERBS = [
+  "patient_email_sent",
+  "patient_email_skipped",
+  "patient_email_failed",
+  "chart_note_written"
+];
+function referralQuiet(r, events, now) {
+  if (r.status !== "sent") return null;
+  let since = Date.parse(r.statusChangedAt);
+  if (Number.isNaN(since)) return null;
+  const ignored = REFERRAL_QUIET_IGNORED_VERBS;
+  for (const e of events ?? []) {
+    if (e.verb && ignored.includes(e.verb)) continue;
+    const t = Date.parse(e.at);
+    if (!Number.isNaN(t) && t > since) since = t;
+  }
+  const days = Math.floor((now.getTime() - since) / 864e5);
+  return days >= REFERRAL_QUIET_DAYS ? { since: new Date(since).toISOString(), days } : null;
+}
+var TcReferralWaitingResponse = import_zod13.z.object({
+  success: import_zod13.z.literal(true),
+  office: OfficeKeySchema,
+  referrals: import_zod13.z.array(TcReferral)
 });
 var TcReferralVerb = import_zod13.z.enum([
   "submit",
@@ -19122,7 +19202,17 @@ function verbalDoctorLabel(providerName) {
   const n = providerName.trim();
   return /^dr\.?\s/i.test(n) ? n : `Dr. ${n}`;
 }
-var TcReferralMarkSentRequest = import_zod13.z.object({ how: import_zod13.z.string().trim().min(1, "Say how it was sent").max(300) }).strict();
+var TC_REFERRAL_MARK_SENT_NOTE_MAX = 300;
+var TcReferralMarkSentRequest = import_zod13.z.object({
+  method: TcReferralSentMethod.optional(),
+  how: import_zod13.z.string().trim().max(TC_REFERRAL_MARK_SENT_NOTE_MAX).optional()
+}).strict().refine((v) => v.method !== void 0 || (v.how ?? "") !== "", { message: "Say how it was sent", path: ["how"] });
+function referralMarkSentNote(body) {
+  const how = (body.how ?? "").trim();
+  if (!body.method) return `Sent outside the app: ${how}`;
+  const label = TC_REFERRAL_SENT_METHOD_LABELS[body.method];
+  return how ? `Sent outside the app (${label}): ${how}` : `Sent outside the app (${label})`;
+}
 var TcReferralMarkRequest = import_zod13.z.object({ note: import_zod13.z.string().trim().max(300).optional() }).strict();
 var TC_REFERRAL_HUB_GROUPS = [
   { key: "drafts", label: "Drafts", statuses: ["draft"] },
@@ -21475,6 +21565,9 @@ function odToothText(tooth) {
   REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY,
+  REFERRAL_QUIET_CHIP,
+  REFERRAL_QUIET_DAYS,
+  REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY,
   REFERRAL_TEMPLATE_BLANK,
@@ -21533,15 +21626,20 @@ function odToothText(tooth) {
   TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   TC_REFERRAL_CORRESPONDENCE_NOTE_MAX,
   TC_REFERRAL_CORRESPONDENCE_PARTIES,
+  TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
+  TC_REFERRAL_DIRECTORY_FORM_TYPES,
   TC_REFERRAL_DOCTOR_NOTE_MAX,
   TC_REFERRAL_EVENT_VERBS,
   TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS,
+  TC_REFERRAL_MARK_SENT_NOTE_MAX,
   TC_REFERRAL_PATIENT_REASON_MAX,
   TC_REFERRAL_R5B_EVENT_VERBS,
   TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS,
   TC_REFERRAL_SEND_EVENT_VERBS,
+  TC_REFERRAL_SENT_METHODS,
+  TC_REFERRAL_SENT_METHOD_LABELS,
   TC_REFERRAL_SIGNOFF_MODES,
   TC_REFERRAL_SOURCE_KINDS_R2,
   TC_REFERRAL_STATUS_LABELS,
@@ -21640,6 +21738,9 @@ function odToothText(tooth) {
   TcReferralDeclineRequest,
   TcReferralDeleteResponse,
   TcReferralDirectoryEntry,
+  TcReferralDirectoryForm,
+  TcReferralDirectoryFormResponse,
+  TcReferralDirectoryFormType,
   TcReferralDirectoryInput,
   TcReferralDoctorEdit,
   TcReferralEmailMissing,
@@ -21662,6 +21763,7 @@ function odToothText(tooth) {
   TcReferralSendOutcome,
   TcReferralSendRequest,
   TcReferralSendVerb,
+  TcReferralSentMethod,
   TcReferralSettingsRequest,
   TcReferralSettingsResponse,
   TcReferralSignoffMode,
@@ -21675,6 +21777,7 @@ function odToothText(tooth) {
   TcReferralVerbalApproveRequest,
   TcReferralVerbalDeclineRequest,
   TcReferralVerbalReturnRequest,
+  TcReferralWaitingResponse,
   TcReferralsStatus,
   TcSmileSimulation,
   TextBlock,
@@ -21768,7 +21871,9 @@ function odToothText(tooth) {
   referralLastCorrespondence,
   referralLastReturn,
   referralLastSendProblem,
+  referralMarkSentNote,
   referralNextStatus,
+  referralQuiet,
   referralResponseBadges,
   referralResponses,
   referralReturnedLine,

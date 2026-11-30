@@ -41,12 +41,14 @@ import {
   listDirectory,
   listReferralAttachments,
   listReferrals,
+  openDirectoryForm,
   openReferralAttachment,
   referralVerb,
   updateReferral,
   uploadReferralAttachment,
 } from "@/features/tc/referrals/referralsApi";
 import { AttachmentZone } from "@/features/tc/referrals/AttachmentZone";
+import { SpecialistFormLink } from "@/features/tc/referrals/SpecialistFormPanel";
 import {
   REFERRAL_DIALOG_BODY_CLASS,
   REFERRAL_DIALOG_CONTENT_CLASS,
@@ -57,6 +59,7 @@ import { listActiveProviders } from "@/features/tc/providers/providersApi";
 import type { OfficeId } from "@shared/tc/contract";
 import type { TcProviderEntry } from "@shared/tc/providers";
 import {
+  REFERRAL_QUIET_CHIP,
   REFERRAL_READY_TO_SEND_COPY,
   TC_REFERRAL_CHIP_LABELS,
   TC_REFERRAL_STATUS_LABELS,
@@ -93,7 +96,9 @@ const STATUS_TONE: Partial<Record<TcReferralStatus, string>> = {
  * The responses a referral has collected, shown without opening it: a
  * "Received" badge (the specialist confirmed, from their link or marked by
  * staff), a "Patient scheduled <date>" badge, and — quiet, a line, not a
- * badge — what happened to the patient's email. Renders nothing when there is
+ * badge — what happened to the patient's email. RF-1c adds the quiet chip,
+ * "No reply 7+ days", on a sent referral nothing has come back on (derived by
+ * the server on read; it sends nothing). Renders nothing when there is
  * nothing to say. `hideReceived` drops the badge where the status already
  * says "Acknowledged"; `withPatientEmail` false leaves the line out where
  * there is no room.
@@ -103,18 +108,29 @@ export function ReferralResponseSignals({
   hideReceived = false,
   withPatientEmail = true,
 }: {
-  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail">;
+  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail" | "quiet">;
   hideReceived?: boolean;
   withPatientEmail?: boolean;
 }) {
   const b = referralResponseBadges(referral);
   const received = hideReceived ? null : b.received;
   const line = withPatientEmail ? b.patientEmail : null;
-  if (!received && !b.scheduled && !line) return null;
+  const quiet = referral.quiet ?? null;
+  if (!received && !b.scheduled && !line && !quiet) return null;
   return (
     <>
-      {(received || b.scheduled) && (
+      {(received || b.scheduled || quiet) && (
         <span className="inline-flex flex-wrap items-center gap-1.5">
+          {quiet && (
+            <Badge
+              variant="outline"
+              className="border-transparent bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300"
+              title={`Nothing back from the specialist in ${quiet.days} days. Nothing is sent automatically.`}
+              data-testid="referral-quiet-chip"
+            >
+              {REFERRAL_QUIET_CHIP}
+            </Badge>
+          )}
           {received && (
             <Badge
               variant="outline"
@@ -320,6 +336,13 @@ export interface ReferralDialogProps {
    * or a failed read, means no prefill.
    */
   loadTemplates?: () => Promise<ReferralTemplateState[]>;
+  /**
+   * RF-1: open the picked specialist's own blank referral form (an object URL
+   * over the audited route this surface may read). When the picked entry has a
+   * form on file, "View <practice>'s referral form" opens it in a side panel.
+   * Absent: no link.
+   */
+  loadSpecialistForm?: (entryId: string) => Promise<string>;
 }
 
 /**
@@ -338,6 +361,7 @@ export function ReferralDialog({
   sourceLabel,
   alreadyAttached = 0,
   loadTemplates,
+  loadSpecialistForm,
 }: ReferralDialogProps) {
   const [d, setD] = useState<Draft>(draftOf(null));
   const [files, setFiles] = useState<File[]>([]);
@@ -460,6 +484,7 @@ export function ReferralDialog({
                   </option>
                 ))}
               </select>
+              <SpecialistFormLink entry={chosenEntry} load={loadSpecialistForm} />
             </div>
             <div className="space-y-1">
               <Label htmlFor="rf-specialty">Specialty</Label>
@@ -651,6 +676,7 @@ export function ReferralsPanel({ office, source, compact = false }: ReferralsPan
   const dialog = (
     <ReferralDialog
       loadDirectory={() => listDirectory(office, false)}
+      loadSpecialistForm={(entryId) => openDirectoryForm(office, entryId)}
       loadProviders={() => listActiveProviders(office)}
       loadTemplates={() => getReferralTemplates(office).then((r) => r.templates)}
       sourceLabel={"caseId" in source ? "this case" : "this checkout"}

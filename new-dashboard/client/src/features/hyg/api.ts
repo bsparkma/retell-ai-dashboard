@@ -1144,6 +1144,26 @@ export async function fetchVisitReferralDirectory(office: OfficeId, aptNum: numb
   return (await get(`/visit/${aptNum}/referral-directory`, { office }, parseWith(VisitDirectoryResponse))).entries;
 }
 
+/**
+ * RF-1: a specialist's blank referral form, for the chairside side panel — an
+ * object URL over the bytes (an audited view on the server, never cached). The
+ * caller revokes it.
+ */
+export async function openVisitDirectoryForm(office: OfficeId, aptNum: number, entryId: string): Promise<string> {
+  const qs = new URLSearchParams({ office }).toString();
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/hyg/visit/${aptNum}/referral-directory/${encodeURIComponent(entryId)}/form?${qs}`, {
+      credentials: "include",
+    });
+  } catch (err) {
+    throw new HygApiError(err instanceof Error ? err.message : "Could not reach CareIN", 0, "NETWORK");
+  }
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw await toError(res);
+  return URL.createObjectURL(await res.blob());
+}
+
 /** The office's referral note templates, so the chairside form prefills like TC's. */
 export async function fetchVisitReferralTemplates(office: OfficeId, aptNum: number): Promise<ReferralTemplateState[]> {
   return (await get(`/visit/${aptNum}/referral-templates`, { office }, parseWith(ReferralTemplatesResponse))).templates;

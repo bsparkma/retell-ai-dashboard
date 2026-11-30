@@ -7,7 +7,13 @@
  *   GET    /directory             the office's specialists (?includeInactive=true)
  *   POST   /directory             add one
  *   PUT    /directory/:id         edit one (including active / inactive)
- *   DELETE /directory/:id         remove one that no referral names (else 409)
+ *   DELETE /directory/:id         remove one that no referral names (else 409),
+ *                                 and that has no referral form on file (else 409)
+ *   POST   /directory/:id/form    RF-1: upload / replace the specialist's BLANK
+ *                                 referral form (PDF, PNG, JPEG, <=10 MB) - a new
+ *                                 version each time; old versions are kept
+ *   GET    /directory/:id/form    RF-1: the current form's bytes - audited on
+ *                                 every view (./referralDirectoryForms.js)
  *   GET    /settings              the two policies, what is in force and why
  *   PUT    /settings              change them — practice admin only
  *   GET    /templates             the office's two note templates (prefill wording)
@@ -43,7 +49,8 @@
  *                                 draft or one awaiting sign-off; CAS on status
  *   POST   /:id/reopen            approved → pending_signoff, with the edit in
  *                                 the same transaction ("Edit (re-approval needed)")
- *   POST   /:id/mark-sent         approved → sent, with how / where (required)  ┐ human
+ *   POST   /:id/mark-sent         approved → sent, with how (RF-1b: a choice,   ┐ human
+ *                                 a note, or both - not neither)              │
  *   POST   /:id/mark-acknowledged sent → acknowledged                          │ attestations;
  *   POST   /:id/mark-patient-seen acknowledged → patient_seen                  │ they send
  *   POST   /:id/close             patient_seen → closed                        ┘ nothing
@@ -61,6 +68,11 @@
  *                                 history row, never a move. Nothing else here
  *                                 writes to a chart, and nothing calls this but the
  *                                 click.
+ *
+ *   RF-1c — the quiet-referral nudge (derived on read; no job; nothing sends):
+ *   GET    /waiting               this office's referrals that are `sent` with
+ *                                 nothing back for 7+ days, quietest first
+ *                                 (audited: a list read is a PHI read)
  *
  *   R5 — email (./referralSend.js), dark unless tc_referral_email_enabled:
  *   POST   /:id/send-email        approved → sent, ONLY after ACS accepted
@@ -108,6 +120,8 @@ const correspondence = require('./referralCorrespondence');
 const chartNotes = require('./referralChartNotes');
 const odManualPatient = require('./odManualPatient');
 const referralDelete = require('./referralDelete');
+const formStore = require('./referralDirectoryFormStore');
+const directoryForms = require('./referralDirectoryForms');
 
 const {
   z,
@@ -180,10 +194,12 @@ router.get(
   '/directory',
   h(async (req, res) => {
     const includeInactive = String(req.query.includeInactive || '') === 'true';
-    const rows = await tenantDb.withTenantDb(req, (pool) =>
-      store.listDirectory(pool, req.tcOffice, { includeInactive })
-    );
-    res.json({ success: true, entries: rows.map(store.toEntry) });
+    const entries = await tenantDb.withTenantDb(req, async (pool) => {
+      const rows = await store.listDirectory(pool, req.tcOffice, { includeInactive });
+      // RF-1: each entry's current referral form, where one is on file.
+      return formStore.withForms(rows.map(store.toEntry), await formStore.currentForms(pool, req.tcOffice));
+    });
+    res.json({ success: true, entries });
   })
 );
 
@@ -236,6 +252,8 @@ router.delete(
         const before = await store.findEntry(pool, office, id.data);
         if (!before) return { missing: true };
         if (await store.entryInUse(pool, office, id.data)) return { inUse: true };
+        // RF-1: its referral form (every version) is kept, and points at it.
+        if (await formStore.entryHasForm(pool, office, id.data)) return { hasForm: true };
         const removed = await store.deleteEntry(pool, office, id.data);
         return removed ? { removed } : { missing: true };
       });
@@ -244,6 +262,13 @@ router.delete(
       else throw err;
     }
     if (result.missing) return notFound(res);
+    if (result.hasForm) {
+      return res.status(409).json({
+        success: false,
+        error: 'This specialist has a referral form on file, which is kept, so they cannot be deleted. Mark them inactive instead.',
+        code: 'DIRECTORY_ENTRY_HAS_FORM',
+      });
+    }
     if (result.inUse) {
       return res.status(409).json({
         success: false,
@@ -258,6 +283,12 @@ router.delete(
     return res.json({ success: true });
   })
 );
+
+// ── RF-1: the specialist's own referral form ────────────────────────────────
+
+const formOpts = { officeOf: (req) => req.tcOffice, entryIdOf: (req) => req.params.id };
+router.post('/directory/:id/form', directoryForms.receiveFile, h(directoryForms.uploadHandler(formOpts)));
+router.get('/directory/:id/form', h(directoryForms.viewHandler(formOpts)));
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -446,7 +477,7 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
   const problems = await store.openSendProblems(pool, office, rows);
   // The responses the cards show without opening one: received, and the
   // patient email's outcome (read only; scheduledDate is already on the row).
-  const responses = await store.responseSignals(pool, office, rows);
+  const responses = await store.responseSignals(pool, office, rows, transitions.clock());
   const counts = withAttachmentCounts
     ? await store.attachmentCounts(pool, office, rows.map((r) => r.referral_id))
     : null;
@@ -461,6 +492,8 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
     // R6.9: the card's "Last contact" line, from the same query.
     out.lastCorrespondence = response ? response.lastCorrespondence : null;
     if (counts) out.attachmentCount = counts.get(String(r.referral_id)) ?? 0;
+    // RF-1c: sent and nothing back for 7+ days. Present only when it is.
+    if (response && response.quiet) out.quiet = response.quiet;
     return out;
   });
 }
@@ -602,6 +635,31 @@ router.get(
   })
 );
 
+/**
+ * RF-1c: the Follow-Ups page's "Referrals waiting on the specialist" bucket -
+ * this office's referrals in `sent` with nothing back for REFERRAL_QUIET_DAYS
+ * or more, quietest first. DERIVED ON READ from the history (the same rule as
+ * the chip, contract.referralQuiet); no job writes it, and nothing is sent to
+ * anyone. Dark with the rest of referrals. Takes no filter.
+ */
+router.get(
+  '/waiting',
+  h(async (req, res) => {
+    const office = req.tcOffice;
+    const { office: _office, ...rest } = req.query;
+    if (Object.keys(rest).length > 0) {
+      return res.status(400).json({ success: false, error: 'Invalid filter', code: 'INVALID_FILTER' });
+    }
+    const referrals = await tenantDb.withTenantDb(req, async (pool) => {
+      const rows = await store.listReferrals(pool, office, { status: 'sent' });
+      return (await present(pool, office, rows)).filter((r) => r.quiet);
+    });
+    referrals.sort((a, b) => a.quiet.since.localeCompare(b.quiet.since));
+    await auditTc(req, 'READ', 'tc_referral', null, { office, sourceRef: 'referral_waiting' });
+    return res.json({ success: true, office, referrals });
+  })
+);
+
 router.get(
   '/:id',
   h(async (req, res) => {
@@ -710,7 +768,14 @@ router.post(
  * them sends, queues or schedules anything.
  */
 const MARKS = [
-  { path: 'mark-sent', verb: 'mark_sent', schema: TcReferralMarkSentRequest, note: (b) => `Sent outside the app: ${b.how}` },
+  // RF-1b: how it went (a choice, a note, or both) rides on the sent event row.
+  {
+    path: 'mark-sent',
+    verb: 'mark_sent',
+    schema: TcReferralMarkSentRequest,
+    note: (b) => contract.referralMarkSentNote(b),
+    sentMethod: (b) => b.method ?? null,
+  },
   { path: 'mark-acknowledged', verb: 'mark_acknowledged', schema: TcReferralMarkRequest, note: (b) => b.note || '' },
   { path: 'mark-patient-seen', verb: 'mark_patient_seen', schema: TcReferralMarkRequest, note: (b) => b.note || '' },
   { path: 'close', verb: 'close', schema: TcReferralMarkRequest, note: (b) => b.note || '' },
@@ -723,7 +788,13 @@ for (const mark of MARKS) {
       if (!id.success) return badReferralId(res);
       const body = parseBody(res, mark.schema, req.body ?? {});
       if (!body) return undefined;
-      const out = await transitions.applyVerb(req, { referralId: id.data, verb: mark.verb, note: mark.note(body) });
+      const sentMethod = mark.sentMethod ? mark.sentMethod(body) : null;
+      const out = await transitions.applyVerb(req, {
+        referralId: id.data,
+        verb: mark.verb,
+        note: mark.note(body),
+        ...(sentMethod ? { sentMethod } : {}),
+      });
       return res.status(out.status).json(out.body);
     })
   );

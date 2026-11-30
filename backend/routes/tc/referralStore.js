@@ -283,6 +283,8 @@ const EVENT_COLS = [
   // Verbal sign-off (1795100000000): set only on a recorded verbal approve / decline / return.
   'verbal_provider_id',
   'verbal_provider_name',
+  // RF-1b (1795700000000): set only on a mark_sent row where staff said how it went.
+  'sent_method',
 ];
 
 /** jsonb teeth: pg returns the value; a fake may hold the JSON text. */
@@ -356,6 +358,8 @@ function toEvent(e) {
     ...(e.verbal_provider_id && e.verbal_provider_name
       ? { verbal: { providerId: String(e.verbal_provider_id), providerName: e.verbal_provider_name } }
       : {}),
+    // RF-1b: likewise present ONLY on a mark_sent that said how it went.
+    ...(e.verb === 'mark_sent' && e.sent_method ? { sentMethod: e.sent_method } : {}),
   };
 }
 
@@ -498,7 +502,16 @@ async function casStatus(q, { office, referralId, from, to, actor, at }) {
   return res.rows[0] || null;
 }
 
-async function insertEvent(q, { office, referralId, from, to, actor, at, note, verb = null, verbal = null }) {
+async function insertEvent(q, { office, referralId, from, to, actor, at, note, verb = null, verbal = null, sentMethod = null }) {
+  if (sentMethod) {
+    // RF-1b: a mark-sent that says how it went. Its own statement, so the
+    // ordinary insert below stays byte-for-byte what it always was.
+    await q.query(
+      'INSERT INTO tc_referral_events (event_id, office_id, referral_id, from_status, to_status, actor, at, note, verb, sent_method) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+      [randomUUID(), office, referralId, from, to, actor, at, note || '', verb, sentMethod]
+    );
+    return;
+  }
   if (verbal) {
     // Verbal sign-off: the same row, plus WHICH doctor gave the OK. `actor` is
     // the person who recorded it. A separate statement, so the ordinary insert
@@ -705,16 +718,18 @@ async function openSendProblems(q, office, rows) {
 const RESPONDED_STATUSES = Object.freeze(['sent', 'acknowledged', 'patient_seen', 'closed']);
 
 /**
- * referral id → { received, patientEmail, lastCorrespondence }:
+ * referral id → { received, patientEmail, lastCorrespondence, quiet }:
  *   - for the rows that have been sent, the specialist's receipt and the
  *     patient email's outcome since the latest send (contract.referralResponses);
  *   - (R6.9) for every row, the latest correspondence staff logged
  *     (contract.referralLastCorrespondence) — it can be logged at any status
- *     but a draft, and a referral sent back to draft keeps what was logged.
+ *     but a draft, and a referral sent back to draft keeps what was logged;
+ *   - (RF-1c) for a row in `sent`, whether it is QUIET at `now` — nothing
+ *     back for REFERRAL_QUIET_DAYS (contract.referralQuiet); null otherwise.
  * Read only, ONE query over the rows' events, for the hub's and the case /
  * checkout lists' cards.
  */
-async function responseSignals(q, office, rows) {
+async function responseSignals(q, office, rows, now = new Date()) {
   const ids = rows.map((r) => String(r.referral_id));
   if (ids.length === 0) return new Map();
   const responded = new Set(rows.filter((r) => RESPONDED_STATUSES.includes(r.status)).map((r) => String(r.referral_id)));
@@ -731,7 +746,20 @@ async function responseSignals(q, office, rows) {
   const out = new Map();
   for (const [k, events] of byId) {
     const responses = responded.has(k) ? contract.referralResponses(events) : { received: null, patientEmail: null };
-    out.set(k, { ...responses, lastCorrespondence: contract.referralLastCorrespondence(events) });
+    out.set(k, { ...responses, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
+  }
+  // RF-1c: every row in `sent`, with or without history rows (a pre-R6 row may have none).
+  for (const r of rows) {
+    if (r.status !== 'sent') continue;
+    const k = String(r.referral_id);
+    const quiet = contract.referralQuiet(
+      { status: r.status, statusChangedAt: iso(r.status_changed_at) },
+      (byId.get(k) || []).map((e) => ({ verb: e.verb, at: e.at })),
+      now
+    );
+    if (!quiet) continue;
+    const prev = out.get(k) || { received: null, patientEmail: null, lastCorrespondence: null };
+    out.set(k, { ...prev, quiet });
   }
   return out;
 }

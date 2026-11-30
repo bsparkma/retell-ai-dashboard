@@ -16,6 +16,10 @@ import {
   TcReferralSendOutcome,
   TcReferralChartMilestone,
   TcReferralDeleteResponse,
+  TcReferralDirectoryFormResponse,
+  TcReferralWaitingResponse,
+  type TcReferralDirectoryForm,
+  type TcReferralSentMethod,
   type TcReferralChartNoteRequest,
   type TcReferralCorrespondenceRequest,
   type TcReferralCreateRequest,
@@ -61,6 +65,29 @@ export async function listDirectory(office: OfficeId, includeInactive: boolean):
     }),
   );
   return res.entries;
+}
+
+// ── RF-1: a specialist's own referral form ─────────────────────────────────
+
+/**
+ * Upload (or replace — the server keeps every earlier version) a specialist's
+ * blank referral form. PDF, PNG or JPEG, ≤ 10 MB; the server sniffs the bytes.
+ */
+export async function uploadDirectoryForm(office: OfficeId, entryId: string, file: File): Promise<TcReferralDirectoryForm> {
+  return parse(TcReferralDirectoryFormResponse, await tcUpload<unknown>(`/tc/referrals/directory/${entryId}/form`, office, file))
+    .form;
+}
+
+/** The current form's bytes, as an object URL (an audited view on the server). The caller revokes it. */
+export async function openDirectoryForm(office: OfficeId, entryId: string): Promise<string> {
+  return tcFetchObjectUrl(`/tc/referrals/directory/${entryId}/form`, office);
+}
+
+// ── RF-1c: referrals waiting on the specialist ──────────────────────────────
+
+/** This office's quiet referrals (sent, nothing back 7+ days), quietest first. */
+export async function listWaitingReferrals(office: OfficeId): Promise<TcReferral[]> {
+  return parse(TcReferralWaitingResponse, await tcRequest<unknown>("/tc/referrals/waiting", { office })).referrals;
 }
 
 export async function createDirectoryEntry(
@@ -277,8 +304,11 @@ export async function markReferral(
   referralId: string,
   mark: ReferralMark,
   text: string,
+  /** RF-1b: mark sent only — how it went, when staff said. */
+  method?: TcReferralSentMethod,
 ): Promise<TcReferral> {
-  const body = mark === "mark_sent" ? { how: text } : text.trim() ? { note: text } : {};
+  const sent = { ...(method ? { method } : {}), ...(text.trim() ? { how: text } : {}) };
+  const body = mark === "mark_sent" ? (method ? sent : { how: text }) : text.trim() ? { note: text } : {};
   return parse(
     ReferralResponse,
     await tcRequest<unknown>(`/tc/referrals/${referralId}/${MARK_PATHS[mark]}`, { office, method: "POST", body }),
