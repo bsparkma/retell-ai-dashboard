@@ -370,7 +370,7 @@ The shortcut adds no Open Dental read: a session lookup reads only the tenant da
 - Both file links carry exactly `target="_blank" rel="noopener noreferrer"`.
 - **Mutation check:** with both shortcuts disabled, the repeat-verify and code-shortcut tests fail; the four guard tests still pass, as they should. Restored, all pass.
 
-No existing test was edited. The switch-OFF golden test and all 25 earlier secure-page tests pass unedited.
+No existing test was edited. **One disclosed edit outside the named files:** `backend/scripts/referral-secure-page-verify-queries.js` (the CI real-Postgres verifier from SP-1a). The first CI run of this PR failed there with `tc_referral_page_codes_expiry_check`. The cause was a latent race in the verifier, not in this change: its `codeRow`/`sessionRow` helpers called `Date.now()` twice, once for `created_at` and once for `expires_at`. The CHECKs allow at most exactly `created_at + 10 minutes` (and `+ 2 hours` / `+ 30 days` for sessions), so a millisecond tick between the two calls put the row 1 ms over the limit. Each row now takes one instant. No assertion changed, and the route is not affected, because it derives both values from one `at`. The verifier passed 3 of 3 runs on a local Postgres 16. The switch-OFF golden test and all 25 earlier secure-page tests pass unedited.
 
 **Results:**
 - Backend `node --test`: **5,307 pass, 0 fail**, 3 skipped (5,310), up from 5,301 by the six new tests.
