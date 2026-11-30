@@ -949,7 +949,8 @@ async function referralEmailByToken(q, hash) {
       WHERE unsubscribe_token_hash = $1 AND verb = ANY($2)`,
     [hash, ['send', 'send_conflict', 'patient_email_sent']]
   );
-  if (res.rows.length !== 1) return null;
+  if (res.rows.length > 1) return null;
+  if (res.rows.length === 0) return referralPageCodeEmailByToken(q, hash);
   const e = res.rows[0];
   return {
     message_id: null,
@@ -958,6 +959,24 @@ async function referralEmailByToken(q, hash) {
     channel: 'email',
     to_address: e.recipient_address,
   };
+}
+
+/**
+ * (SP-1a) The secure referral page's code email a token's hash names
+ * (services/messaging/referralPageCode.js), or null. Its unsubscribe hash sits
+ * on the code's own row, with the office and the address it went to. Same
+ * rule: the token names exactly one sent email.
+ * @param {{ query: Function }} q
+ * @param {string} hash
+ */
+async function referralPageCodeEmailByToken(q, hash) {
+  const res = await q.query(
+    'SELECT code_id, office_id, recipient_address FROM tc_referral_page_codes WHERE unsubscribe_token_hash = $1',
+    [hash]
+  );
+  if (res.rows.length !== 1) return null;
+  const c = res.rows[0];
+  return { message_id: null, referral_event_id: null, office_id: c.office_id, channel: 'email', to_address: c.recipient_address };
 }
 
 // ── consent writes ──────────────────────────────────────────────────────────

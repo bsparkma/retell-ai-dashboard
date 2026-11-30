@@ -41,6 +41,7 @@ async function bootstrap() {
   const acsSmsWebhooksRouter = require('./routes/acsSmsWebhooks');
   const emailWebhooksRouter = require('./routes/emailWebhooks');
   const referralLinkWebhooksRouter = require('./routes/referralLinkWebhooks');
+  const referralPageWebhooksRouter = require('./routes/referralPageWebhooks');
   const liveCallsRouter = require('./routes/liveCalls');
   const adminRouter = require('./routes/admin');
   const mangoRouter = require('./routes/mango');
@@ -306,6 +307,13 @@ async function bootstrap() {
   // /api/webhooks), audits every hit, and resolves its tenant from
   // TC_EMAIL_TENANT_SLUG — see the router header.
   app.use('/api/webhooks/referral-link', referralLinkWebhooksRouter);
+  // SP-1a: the secure referral page ("View referral securely"). Same placement
+  // and reasoning as the referral links: a specialist's browser carries no user
+  // identity, so no module guard; its token names its tenant (public_link_index,
+  // no legacy fallback), it emails a one-time code to the address the referral
+  // went to, carries its OWN rate limiter and session cookie, audits every hit,
+  // and answers the neutral page for every dead token or switched-off office.
+  app.use('/api/webhooks/referral-page', referralPageWebhooksRouter);
   app.use('/api/webhooks', webhooksRouter);
   app.use('/api/live-calls', voiceModule, voiceSurface, liveCallsRouter);
   // OB-1: the /admin hub's read-only "Practice setup" card. The hub's own gate

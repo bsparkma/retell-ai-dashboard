@@ -99,6 +99,27 @@
  * or printed.
  *
  * OPEN DENTAL: only those two reads (contact; insurance), never a write.
+ *
+ * SP-1a — THE SECURE PAGE (config/tcReferralSecurePage.js, per office, default
+ * OFF). OFF: everything above, byte for byte. ON, steps 1–4 and 6–8 are
+ * unchanged and step 5 composes the MINIMAL message instead
+ * (letterText.composeSecureNotice): "New referral from {office}", the patient
+ * as "{First} {Last initial}.", ONE button — "View referral securely", a
+ * secure page link minted per send (referralLetter.mintPageLink) — and two
+ * sentences on the code. No letter text, no clinical detail, NO attachments,
+ * and not the two R5b link buttons (they live on the page). The BCC copy inbox
+ * gets the same minimal message (one request, one message).
+ *   - The files are still READ in step 4 (one that cannot be read still stops
+ *     the send) but none is attached; the page serves them.
+ *   - The letter is still composed and its write-once snapshot stored in step 7
+ *     with the three Open Dental blocks withheld, as markers. The page fills
+ *     those from a live, read-only Open Dental read on each verified view.
+ *   - The two Open Dental reads at send time are SKIPPED (nothing in the email
+ *     uses them); the send history row's note says so. (audit_log has no
+ *     free-text column; the send's audit row is the same row as today.)
+ *   - The page token is stored in step 7's transaction (store.insertPageToken)
+ *     with the office, the referral and the recipient address, so a page link
+ *     exists exactly when its email is on the record — dead after a conflict.
  */
 
 const { randomUUID } = require('node:crypto');
@@ -118,6 +139,7 @@ const patientInsurance = require('../../services/tc/referralPatientInsurance');
 const tcReferralEmail = require('../../config/tcReferralEmail');
 const { sessionTenantSlug } = require('../../platform/sessionTenant');
 const tcReferralPatientEmail = require('../../config/tcReferralPatientEmail');
+const tcReferralSecurePage = require('../../config/tcReferralSecurePage');
 const acsConfig = require('../../config/acsEmail');
 const odOffices = require('../../config/odOffices');
 
@@ -286,9 +308,9 @@ function copyPhrase(bcc, outcome) {
 }
 
 /** (AT-0) What stands in the snapshot where a block read from Open Dental was. */
-const WITHHELD_DOB = '[Date of birth from Open Dental: in the letter as sent, not kept in this history]';
-const WITHHELD_CONTACT = '[Patient contact from Open Dental: in the letter as sent, not kept in this history]';
-const WITHHELD_INSURANCE = '[Dental plan details from Open Dental: in the letter as sent, not kept in this history]';
+// (SP-1a) The strings live in referralLetterText.js, because the secure page
+// (routes/referralPageWebhooks.js) finds these markers to fill them.
+const { WITHHELD_DOB, WITHHELD_CONTACT, WITHHELD_INSURANCE } = letterText;
 
 /**
  * (AT-0) The write-once record of what the specialist read: the subject and
@@ -325,6 +347,70 @@ function specialistSnapshot(composed, { contact = null, insurance = null } = {})
     swap(letterText.insuranceSection(insurance), WITHHELD_INSURANCE, 'insurance');
   }
   return { audience: 'specialist', subject: String(composed.subject), text, withheld };
+}
+
+/**
+ * (SP-1a) The letter for the SECURE PAGE, composed as today's letter is, and its
+ * write-once snapshot. Open Dental is not read at send, so the three blocks it
+ * would fill are composed as their "could not be read" fallbacks and then
+ * replaced by the same withheld markers specialistSnapshot uses; the page
+ * fills them from a live read on each verified view. The files are listed as
+ * attached (the page serves every one); the email carries none of them.
+ * @param {{ tenantSlug: string|null, office: string, row: Record<string, any>, entry: Record<string, any>,
+ *           fileNames: string[], at: Date }} input
+ */
+function securePageSnapshot({ tenantSlug, office, row, entry, fileNames, at }) {
+  const referral = { ...row, teeth: store.toReferral(row).teeth };
+  const composed = letterText.composeReferralLetter({
+    referral,
+    entry,
+    office: officeDetails(tenantSlug, office),
+    attached: fileNames,
+    onRequest: [],
+    at,
+    timeZone: officeTimeZone(),
+    withLinks: false,
+    contact: null,
+    insurance: null,
+  });
+  if (composed.text.length > contract.EMAIL_TEXT_BODY_CEILING) {
+    throw new MessagingError('SEND_FAILED', 'The referral letter is too long to send. Shorten the notes, then try again.', {
+      providerCode: 'LETTER_TOO_LONG',
+    });
+  }
+  let text = String(composed.text);
+  for (const [exact, marker] of [
+    [letterText.DOB_LINE, WITHHELD_DOB],
+    [letterText.CONTACT_UNAVAILABLE, WITHHELD_CONTACT],
+    [letterText.INSURANCE_UNAVAILABLE, WITHHELD_INSURANCE],
+  ]) {
+    text = text.split(exact).join(marker);
+  }
+  return { audience: 'specialist', subject: String(composed.subject), text, withheld: ['date_of_birth', 'patient_contact', 'insurance'] };
+}
+
+/**
+ * (SP-1a) The minimal message: no letter, no files, one link. The BCC copy
+ * inbox, when there is one, is on this same message.
+ */
+function composeSecureMessage({ tenantSlug, office, row, entry, attemptId, recipient, unsubscribeUrl, pageUrl, bcc }) {
+  const details = officeDetails(tenantSlug, office);
+  const composed = letterText.composeSecureNotice({ patientName: String(row.patient_name ?? ''), entry, office: { name: details.name } });
+  const rendered = referralLetter.render({
+    tenantSlug,
+    office,
+    subject: composed.subject,
+    text: composed.text,
+    after: composed.after,
+    unsubscribeUrl,
+    actions: [{ label: letterText.SECURE_PAGE_LINK_LABEL, href: pageUrl }],
+  });
+  return referralLetter.messageOf({ office, attemptId, toAddress: recipient, rendered, unsubscribeUrl, bccAddress: bcc });
+}
+
+/** (SP-1a) "2 files on the page" / "no files" @param {number} n */
+function securePageFilesPhrase(n) {
+  return n === 0 ? 'no files' : `${n} file${n === 1 ? '' : 's'} on the page`;
 }
 
 /**
@@ -500,6 +586,8 @@ async function sendReferral(req, { office, referralId, trigger }) {
   };
 
   let recipient;
+  /** (SP-1a) The office's secure page switch, for THIS send. */
+  let securePage = false;
   try {
     if (!entry) {
       throw new MessagingError('MESSAGE_NOT_SENDABLE', 'Choose a specialist for this referral before emailing it.');
@@ -516,6 +604,9 @@ async function sendReferral(req, { office, referralId, trigger }) {
     referralLetter.assertAvailable(sessionTenantSlug(req), office);
     await tenantDb.withTenantDb(req, (pool) => referralLetter.assertMayEmail(pool, { office, address: recipient }));
     bcc = referralLetter.bccFor(sessionTenantSlug(req), office, recipient);
+    // (SP-1a) Read once per send. A failed read stops the send (nothing goes
+    // out) rather than guessing which email to send.
+    securePage = (await tcReferralSecurePage.isEnabled(sessionTenantSlug(req), office)) === true;
   } catch (err) {
     return fail(err);
   }
@@ -555,38 +646,70 @@ async function sendReferral(req, { office, referralId, trigger }) {
   let unsubscribe;
   /** (R5b) The letter's two links; their hashes are stored with the send. */
   let links = [];
+  /** (SP-1a) The secure page link, when the switch is on; its hash is stored with the send. */
+  let pageLink = null;
   let accepted;
   // The patient's contact, for the LETTER (and, reused, the notice's address).
   // Never throws: whatever Open Dental says, the letter says it honestly.
-  const contact = await letterContact(req, { office, row });
+  // (SP-1a) Not read when the secure page is on: nothing in the email uses it.
+  const contact = securePage ? null : await letterContact(req, { office, row });
   // The patient's insurance on file, for the LETTER only (never the notice).
   // Its own audited read, after the contact's; also never throws.
-  const insurance = await letterInsurance(req, { office, row });
+  const insurance = securePage ? null : await letterInsurance(req, { office, row });
   try {
     const files = await readFiles(await tenantDb.withTenantDb(req, (pool) => attachmentRows(pool, office, referralId)));
-    unsubscribe = referralLetter.mintUnsubscribe();
-    links = referralLetter.mintLinks(['received', 'scheduled']);
-    // (MT-3) The links' tenant is on the record before the letter can leave.
-    // Inside this try: a failed write is fail(err) — the claim released, a
-    // send_failed row, nothing sent. The claim above and the ACS-accept → CAS
-    // below are untouched.
-    await referralLetter.registerLinks(req, { unsubscribe, links, at: now });
-    packed = composeAndPack({
-      tenantSlug: sessionTenantSlug(req),
-      office,
-      row,
-      entry,
-      files,
-      attemptId,
-      recipient,
-      unsubscribeUrl: unsubscribe.url,
-      at: now,
-      bcc,
-      links,
-      contact,
-      insurance,
-    });
-    accepted = await referralLetter.transport(packed.message, sessionTenantSlug(req), office);
+    if (securePage) {
+      // (SP-1a) Step 5, the minimal message. The files were read above (a file
+      // that cannot be read stopped the send); none is attached.
+      unsubscribe = referralLetter.mintUnsubscribe();
+      pageLink = referralLetter.mintPageLink();
+      await referralLetter.registerLinks(req, { unsubscribe, links: [], pageLinks: [pageLink], at: now });
+      const letterSnapshot = securePageSnapshot({
+        tenantSlug: sessionTenantSlug(req),
+        office,
+        row,
+        entry,
+        fileNames: files.map((f) => f.name),
+        at: now,
+      });
+      const message = composeSecureMessage({
+        tenantSlug: sessionTenantSlug(req),
+        office,
+        row,
+        entry,
+        attemptId,
+        recipient,
+        unsubscribeUrl: unsubscribe.url,
+        pageUrl: pageLink.url,
+        bcc,
+      });
+      packed = { message, attached: 0, onRequest: 0, pageFiles: files.length, letterSnapshot };
+      accepted = await referralLetter.transport(packed.message, sessionTenantSlug(req), office);
+    } else {
+      unsubscribe = referralLetter.mintUnsubscribe();
+      links = referralLetter.mintLinks(['received', 'scheduled']);
+      // (MT-3) The links' tenant is on the record before the letter can leave.
+      // Inside this try: a failed write is fail(err) — the claim released, a
+      // send_failed row, nothing sent. The claim above and the ACS-accept → CAS
+      // below are untouched.
+      await referralLetter.registerLinks(req, { unsubscribe, links, at: now });
+      packed = composeAndPack({
+        tenantSlug: sessionTenantSlug(req),
+        office,
+        row,
+        entry,
+        files,
+        attemptId,
+        recipient,
+        unsubscribeUrl: unsubscribe.url,
+        at: now,
+        bcc,
+        links,
+        contact,
+        insurance,
+      });
+      accepted = await referralLetter.transport(packed.message, sessionTenantSlug(req), office);
+    }
   } catch (err) {
     return fail(err);
   }
@@ -594,7 +717,9 @@ async function sendReferral(req, { office, referralId, trigger }) {
   // ACS accepted it. Only now may the referral read as sent.
   const at = transitions.clock().toISOString();
   const actor = actorEmail(req);
-  const note = `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — ${filesPhrase(packed.attached, packed.onRequest)}. The email service accepted it.${copyPhrase(bcc, 'sent')}`;
+  const note = pageLink
+    ? `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — a link to the secure referral page only: no letter and no files in the email (${securePageFilesPhrase(packed.pageFiles)}). Open Dental was not read at send; the page reads it when the specialist opens it. The email service accepted it.${copyPhrase(bcc, 'sent')}`
+    : `Emailed to ${recipient}${auto ? ' automatically on approval' : ''} — ${filesPhrase(packed.attached, packed.onRequest)}. The email service accepted it.${copyPhrase(bcc, 'sent')}`;
   let moved = null;
   let why = 'it changed while the email was going out.';
   try {
@@ -625,6 +750,17 @@ async function sendReferral(req, { office, referralId, trigger }) {
         at,
         expiresAt: linkExpiry(at),
       });
+      // (SP-1a) The secure page link, by hash only, with this email's record.
+      if (pageLink) {
+        await store.insertPageToken(client, {
+          hash: pageLink.hash,
+          office,
+          referralId,
+          recipient,
+          at,
+          expiresAt: new Date(new Date(at).getTime() + referralLetter.PAGE_TTL_MS).toISOString(),
+        });
+      }
       // The disclosure's trail, INSIDE the transaction: a failed audit write
       // throws, and the throw rolls the move and its row back.
       await auditTc(req, 'UPDATE', 'tc_referral.email_send', referralId, {
@@ -660,10 +796,16 @@ async function sendReferral(req, { office, referralId, trigger }) {
   }
 
   // (R5b) The letter is on the record; now — and only now — the patient's notice.
-  const patientEmail = await notifyPatient(req, { office, row, entry, withFiles: packed.attached > 0, contact });
+  // (SP-1a) With the secure page the files reach the specialist on the page,
+  // so the notice's "and X-rays" follows whether there are any.
+  const patientEmail = pageLink
+    ? await notifyPatient(req, { office, row, entry, withFiles: packed.pageFiles > 0, contact })
+    : await notifyPatient(req, { office, row, entry, withFiles: packed.attached > 0, contact });
 
   const practice = entry.practice_name ? `${entry.practice_name} (${recipient})` : recipient;
-  const message = `Emailed to ${practice} — ${filesPhrase(packed.attached, packed.onRequest)}.`;
+  const message = pageLink
+    ? `Emailed to ${practice} — a secure link to the referral (${securePageFilesPhrase(packed.pageFiles)}).`
+    : `Emailed to ${practice} — ${filesPhrase(packed.attached, packed.onRequest)}.`;
   const outcome = { status: 'sent', message, code: null, patientEmail };
   return {
     status: 200,
