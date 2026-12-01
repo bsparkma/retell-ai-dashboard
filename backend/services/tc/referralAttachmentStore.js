@@ -83,11 +83,13 @@ function contentTypeForKey(key) {
 }
 
 /**
- * The key segments in use: `referral` (R4's attachments) and `referral-form`
- * (RF-1: a specialist's blank referral form on the directory). Same container,
- * same rules; the segment only says what the bytes are.
+ * The key segments in use: `referral` (R4's attachments), `referral-form`
+ * (RF-1: a specialist's blank referral form on the directory) and
+ * `referral-findings` (SP-1b: files a specialist sent back from the secure
+ * page — from OUTSIDE the practice). Same container, same rules; the segment
+ * only says what the bytes are and where they came from.
  */
-const ENTITIES = Object.freeze(['referral', 'referral-form']);
+const ENTITIES = Object.freeze(['referral', 'referral-form', 'referral-findings']);
 
 function buildKey({ tenantSlug, contentType, id, entity = 'referral' }) {
   if (!ENTITIES.includes(entity)) throw new Error(`[referralAttachmentStore] unknown entity '${entity}'`);

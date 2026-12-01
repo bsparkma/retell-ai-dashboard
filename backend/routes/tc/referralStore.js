@@ -694,16 +694,23 @@ async function listHub(q, office, { status = null, directoryEntryId = null, sour
   return res.rows;
 }
 
-/** referral id → how many files it carries (one query, counted here; no GROUP BY). */
+/**
+ * referral id → how many files STAFF attached (one query, counted here; no
+ * GROUP BY). SP-1b: the specialist's files are not counted — they never fill
+ * the staff cap this number is shown against.
+ */
 async function attachmentCounts(q, office, referralIds) {
   const ids = [...new Set(referralIds.map(String))];
   if (ids.length === 0) return new Map();
   const res = await q.query(
-    'SELECT referral_id FROM tc_referral_attachments WHERE office_id = $1 AND referral_id = ANY($2)',
+    'SELECT referral_id, source FROM tc_referral_attachments WHERE office_id = $1 AND referral_id = ANY($2)',
     [office, ids]
   );
   const out = new Map();
-  for (const r of res.rows) out.set(String(r.referral_id), (out.get(String(r.referral_id)) || 0) + 1);
+  for (const r of res.rows) {
+    if (r.source === 'specialist_page') continue;
+    out.set(String(r.referral_id), (out.get(String(r.referral_id)) || 0) + 1);
+  }
   return out;
 }
 
@@ -782,7 +789,7 @@ async function openSendProblems(q, office, rows) {
 const RESPONDED_STATUSES = Object.freeze(['sent', 'acknowledged', 'patient_seen', 'closed']);
 
 /**
- * referral id → { received, patientEmail, viewed, lastCorrespondence, quiet }:
+ * referral id → { received, patientEmail, viewed, findings, lastCorrespondence, quiet }:
  *   - for the rows that have been sent, the specialist's receipt and the
  *     patient email's outcome since the latest send (contract.referralResponses);
  *   - (R6.9) for every row, the latest correspondence staff logged
@@ -812,7 +819,9 @@ async function responseSignals(q, office, rows, now = new Date()) {
     const responses = responded.has(k) ? contract.referralResponses(events) : { received: null, patientEmail: null };
     // SP-1a: the first secure-page view since the send (only a sent referral can have one).
     const viewed = responded.has(k) ? contract.referralViewed(events) : null;
-    out.set(k, { ...responses, viewed, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
+    // SP-1b: the latest findings the specialist sent from the page since the send.
+    const findings = responded.has(k) ? contract.referralFindings(events) : null;
+    out.set(k, { ...responses, viewed, findings, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
   }
   // RF-1c: every row in `sent`, with or without history rows (a pre-R6 row may have none).
   for (const r of rows) {
@@ -824,7 +833,7 @@ async function responseSignals(q, office, rows, now = new Date()) {
       now
     );
     if (!quiet) continue;
-    const prev = out.get(k) || { received: null, patientEmail: null, viewed: null, lastCorrespondence: null };
+    const prev = out.get(k) || { received: null, patientEmail: null, viewed: null, findings: null, lastCorrespondence: null };
     out.set(k, { ...prev, quiet });
   }
   return out;

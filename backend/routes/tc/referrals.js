@@ -531,6 +531,8 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
     if (response && response.quiet) out.quiet = response.quiet;
     // SP-1a: the specialist opened the secure page since the send. Present only when they did.
     if (response && response.viewed) out.viewed = response.viewed;
+    // SP-1b: findings came back through the secure page since the send. Present only when they did.
+    if (response && response.findings) out.findings = response.findings;
     return out;
   });
 }
@@ -780,8 +782,9 @@ router.post(
     })
   )
 );
-router.get('/:id/attachments', h(attachments.listHandler(tcAttachmentOpts)));
-router.get('/:id/attachments/:attachmentId', h(attachments.viewHandler(tcAttachmentOpts)));
+// SP-1b: the TC staff route alone lists and serves the specialist's files too.
+router.get('/:id/attachments', h(attachments.listHandler({ ...tcAttachmentOpts, sources: attachments.ALL_SOURCES })));
+router.get('/:id/attachments/:attachmentId', h(attachments.viewHandler({ ...tcAttachmentOpts, sources: attachments.ALL_SOURCES })));
 
 // ── R6: staff edits, reopen, and the manual marks ──────────────────────────
 

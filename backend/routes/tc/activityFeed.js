@@ -32,6 +32,7 @@ const retention = require('../../services/callRetention');
 const { normalizePhone, normalizeEmail } = require('../../services/messaging/address');
 // AT-2: the one rule for which items "Log to chart" applies to.
 const { chartEligibility } = require('./activityChartable');
+const contract = require('../../tc/contract.gen.cjs');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -995,7 +996,13 @@ function mapReferralEvent(r, referral, caseId) {
       kind: 'correspondence',
       audience: r.correspondence_party === 'patient' ? 'patient_facing' : 'external',
       direction: inbound ? 'inbound' : 'outbound',
-      title: `Referral correspondence ${dir} ${party}${r.correspondence_channel ? ` (${r.correspondence_channel})` : ''}`,
+      // SP-1b: the secure page's findings read with their label ("Secure page"),
+      // never the raw 'secure_page'; R6.9's four keep their words as they were.
+      title: `Referral correspondence ${dir} ${party}${
+        r.correspondence_channel
+          ? ` (${r.correspondence_channel === contract.TC_REFERRAL_SECURE_PAGE_CHANNEL ? contract.TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS.secure_page : r.correspondence_channel})`
+          : ''
+      }`,
       body: text(r.note),
     });
   }
@@ -1157,6 +1164,8 @@ module.exports = {
   mapObjectionRow,
   mapFollowupSkippedRow,
   mapCheckoutRow,
+  // SP-1b: exported for the findings row's label test.
+  mapReferralEvent,
   mapMessage,
   MSG_COLS,
   isoAt,

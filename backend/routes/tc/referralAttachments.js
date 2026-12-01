@@ -33,6 +33,15 @@
  * keeps no copy and every look comes back through here and is audited. A
  * cache hit would be a disclosure with no trail; there is no cache.
  *
+ * SP-1b — SOURCES. A row is 'staff' (every R4 upload, and every row before
+ * 1796300000000) or 'specialist_page' (findings a verified specialist sent
+ * from the secure page, routes/referralPageWebhooks.js). The staff cap of 5
+ * counts staff rows only. The doctor's sign-off and the hygiene routes never
+ * list or serve a specialist file (`sources` defaults to staff only); only the
+ * TC staff route opts in. A specialist file is EXTERNAL and is ALWAYS served
+ * as a download: `Content-Disposition: attachment`, `nosniff`, and
+ * `Content-Security-Policy: sandbox` — never inline.
+ *
  * No Open Dental Images. Nothing sends.
  */
 
@@ -65,7 +74,17 @@ const ATTACHMENT_COLS = [
   'blob_key',
   'uploaded_by',
   'uploaded_at',
+  // SP-1b (1796300000000): where the file came from ('staff' | 'specialist_page').
+  'source',
 ];
+
+/** A row's source; a row read without the column (an older fake) is staff. */
+function sourceOf(r) {
+  return r && r.source === 'specialist_page' ? 'specialist_page' : 'staff';
+}
+
+/** The header every EXTERNAL (specialist) file is served with, beside attachment + nosniff. */
+const EXTERNAL_FILE_CSP = 'sandbox';
 
 // `fileSize` is a cut-off busboy trips on REACHING it, so +1 lets a file of
 // exactly 10 MB through (the client's pre-check and the DB CHECK both allow
@@ -114,12 +133,15 @@ function sanitizeFilename(name, contentType) {
   return base || `attachment.${ext}`;
 }
 
-/** RFC 6266 Content-Disposition with an ASCII fallback (see routes/rcm/documents.js). */
-function contentDisposition(filename) {
+/**
+ * RFC 6266 Content-Disposition with an ASCII fallback (see routes/rcm/documents.js).
+ * `disposition` 'attachment' (SP-1b) for an external file: a download only.
+ */
+function contentDisposition(filename, disposition = 'inline') {
   // eslint-disable-next-line no-control-regex
   const ascii = filename.replace(/[^\x20-\x7e]/g, '').replace(/[\\"]/g, '').trim() || 'attachment';
   const encoded = encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `inline; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+  return `${disposition === 'attachment' ? 'attachment' : 'inline'}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 /** A row → what the client sees. The blob key never leaves the server. */
@@ -132,8 +154,14 @@ function toAttachment(r) {
     sizeBytes: Number(r.size_bytes),
     uploadedBy: r.uploaded_by,
     uploadedAt: r.uploaded_at instanceof Date ? r.uploaded_at.toISOString() : String(r.uploaded_at),
+    source: sourceOf(r),
   };
 }
+
+/** Staff files only — the default for every route but the TC staff list and view. */
+const STAFF_ONLY = Object.freeze(['staff']);
+/** What the TC staff route reads: staff files and the specialist's. */
+const ALL_SOURCES = Object.freeze(['staff', 'specialist_page']);
 
 async function listRows(q, office, referralId) {
   const res = await q.query(
@@ -210,7 +238,8 @@ function uploadHandler({
         if (!attachableStatuses.includes(ref.status)) {
           throw refusal(409, lockedMessage, 'REFERRAL_LOCKED');
         }
-        const existing = await listRows(client, office, referralId);
+        // SP-1b: the staff cap counts staff files only; a specialist's never fill it.
+        const existing = (await listRows(client, office, referralId)).filter((r) => sourceOf(r) === 'staff');
         if (existing.length >= MAX_FILES) {
           throw refusal(409, `A referral can carry at most ${MAX_FILES} files.`, 'ATTACHMENT_LIMIT');
         }
@@ -238,8 +267,8 @@ function uploadHandler({
   };
 }
 
-/** GET — a referral's files (metadata only). */
-function listHandler({ officeOf, referralIdOf, guard }) {
+/** GET — a referral's files (metadata only). `sources`: which rows this route may list (default staff only). */
+function listHandler({ officeOf, referralIdOf, guard, sources = STAFF_ONLY }) {
   return async (req, res) => {
     const office = officeOf(req);
     const referralId = referralIdOf(req);
@@ -253,7 +282,7 @@ function listHandler({ officeOf, referralIdOf, guard }) {
         const g = await guard(req, ref);
         if (g) return { refusal: g };
       }
-      return { rows: await listRows(pool, office, referralId) };
+      return { rows: (await listRows(pool, office, referralId)).filter((r) => sources.includes(sourceOf(r))) };
     });
     if (out.refusal) return refuse(res, ...out.refusal);
     // File names can carry PHI (a scan named after the patient): the list is a
@@ -263,8 +292,8 @@ function listHandler({ officeOf, referralIdOf, guard }) {
   };
 }
 
-/** GET — one file's bytes. FETCH, AUDIT, SERVE. */
-function viewHandler({ officeOf, referralIdOf, guard }) {
+/** GET — one file's bytes. FETCH, AUDIT, SERVE. `sources` as listHandler: a row outside it is a 404. */
+function viewHandler({ officeOf, referralIdOf, guard, sources = STAFF_ONLY }) {
   return async (req, res) => {
     const office = officeOf(req);
     const referralId = referralIdOf(req);
@@ -280,7 +309,9 @@ function viewHandler({ officeOf, referralIdOf, guard }) {
         const g = await guard(req, ref);
         if (g) return { refusal: g };
       }
-      const row = (await listRows(pool, office, referralId)).find((r) => String(r.attachment_id) === attachmentId);
+      const row = (await listRows(pool, office, referralId)).find(
+        (r) => String(r.attachment_id) === attachmentId && sources.includes(sourceOf(r))
+      );
       return row ? { row } : { refusal: [404, 'Attachment not found', 'NOT_FOUND'] };
     });
     if (found.refusal) return refuse(res, ...found.refusal);
@@ -309,9 +340,12 @@ function viewHandler({ officeOf, referralIdOf, guard }) {
     // The trail precedes the bytes: a failed audit throws, and nothing is served.
     await auditTc(req, 'READ', 'tc_referral_attachment', attachmentId, { office, sourceRef: `referral:${referralId}` });
 
+    const external = sourceOf(found.row) === 'specialist_page';
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', contentDisposition(found.row.file_name));
+    // SP-1b: a file from outside the practice is a download, never rendered.
+    if (external) res.setHeader('Content-Security-Policy', EXTERNAL_FILE_CSP);
+    res.setHeader('Content-Disposition', contentDisposition(found.row.file_name, external ? 'attachment' : 'inline'));
     res.setHeader('Content-Length', String(bytes.length));
     res.setHeader('Cache-Control', 'private, no-store');
     return res.end(bytes);
@@ -321,6 +355,10 @@ function viewHandler({ officeOf, referralIdOf, guard }) {
 module.exports = {
   ATTACHABLE_STATUSES,
   ATTACHMENT_COLS,
+  STAFF_ONLY,
+  ALL_SOURCES,
+  EXTERNAL_FILE_CSP,
+  sourceOf,
   receiveFile,
   sanitizeFilename,
   contentDisposition,
