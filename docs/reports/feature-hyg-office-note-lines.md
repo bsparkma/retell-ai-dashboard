@@ -1,6 +1,6 @@
 # HN-1 — Office note wording for Done-today items
 
-Branch `feature/hyg-office-note-lines`, cut from `origin/develop` at `b98bcbe` and **rebased onto `23cf671`** (the #369 merge). **Lane: RED** — a tenant
+Branch `feature/hyg-office-note-lines`, cut from `origin/develop` at `b98bcbe` and **rebased onto `a022e84`** (the #370 merge, which follows #369's `23cf671`). **Lane: RED** — a tenant
 migration, a change to the shared hyg contract, wording that reaches Open Dental inside the note a
 human approves and Sends, and an edit to `.github/workflows/build-test.yml`.
 
@@ -54,8 +54,7 @@ a human previews, stages and Sends, so review-then-send is unchanged.
 - On top of that, the contract refuses non-printable-ASCII with `HYG_NOTE_LINE_NOT_ASCII` (deviation 3).
 
 **e) Migration number and bundle.**
-- Newest tenant migration on `origin/develop`: **1795800000000** at authoring time. **At push: 1795900000000**_tc_referral_page_codes_transactional (#369, merged `23cf671`); this branch is rebased onto it.
-- No remote branch carried 17959+ when the branch was cut. At push, open PRs #369 (1795900000000) and #370 (1796100000000) were the only other tenant migrations in flight; see Follow-ups.
+- Newest tenant migration on `origin/develop`: **1795800000000** at authoring time. **At push: 1796100000000**_tc_referral_requested_items (#370, merged `a022e84`, on top of #369's 1795900000000); this branch is rebased onto it.
 - **This PR uses 1796200000000** (reassigned from 1796000000000). #370's 1796100000000 merges first, and the migrator refuses a lower number applied after a higher one.
 - After the rebase, **both** bundles were regenerated with the pinned command from `new-dashboard/` (after `pnpm install --frozen-lockfile`): `backend/tc/contract.gen.cjs` (which #369 regenerated) and `backend/hyg/contract.gen.cjs`. Both came out **byte-identical** to what is committed, so neither needed a change. Neither was edited by hand.
 
@@ -105,7 +104,8 @@ a human previews, stages and Sends, so review-then-send is unchanged.
 | --- | --- | --- |
 | `backend/routes/hyg/hygNoOdWrites.test.js` | Added `noteLines.js` to the one-mutating-file allow-list, **plus** a new companion pin (the item-35 precedent): exactly `get '/'` and `put '/:trigger'`, and no `visitStore` / `odWriter` / `odOffices` / `getOdOffice` / `resolveHygOd` / `api*Raw` | The guard's own comment says a second writer must be a deliberate, reviewed act. This is that act, and the pin is its price |
 | `backend/test/referralSecurePageMigration.test.js` | **None in the final diff.** I relaxed its "is the newest" pin before rebasing; #369 had already rewritten it ("sorts directly after" per directory), so I took develop's version on rebase | — |
-| `backend/scripts/referral-secure-page-verify-queries.js` (a CI verifier, not a unit test) | New **Part G**: when 1796200000000 is the newest and `hyg_note_lines` is empty, run its real `down()`, run Part F (and, through it, Part B) beneath it, then its real `up()`. Otherwise it SKIPs, says so, and runs F/B as before | Without this, adding HN-1 would make Parts F and B SKIP silently. This is the same nesting #369 used to keep B running under F |
+| `backend/scripts/referral-requested-items-verify-queries.js` (#370's CI verifier, not a unit test) | Added a `require.main === module` guard and `module.exports = { SELF, partB }`. Run directly, it behaves exactly as before | So HN-1's verifier can nest RF-2's down/up (and, through it, the secure-page F→B), the same pattern #370 used. Without this, RF-2's down/up would SKIP once HN-1 is the newest |
+| `backend/scripts/referral-secure-page-verify-queries.js` | **None in the final diff.** An interim "Part G" I added before #370 merged was removed; the file is develop's | — |
 | `backend/routes/hyg/hygTestUtils.js` (harness, not a test) | Taught `FakeHygDb` the three `hyg_note_lines` statements and their CHECKs | The fake throws on any SQL it hasn't been taught. The same three statements run against real Postgres in the verify script |
 
 The parity fixtures (`autonoteParity.test.js`, `hygSrpMultiQuad.test.js`) are **untouched** and pass: with no lines, every visit type renders byte-identically.
@@ -395,13 +395,13 @@ In a staged note, the medical-history line, the treatment block and the typed-na
 | Check | Result |
 | --- | --- |
 | `pnpm run check` (tsc --noEmit, strict) | **clean, 0 errors** |
-| `pnpm run test` (vitest, after rebase) | **243 files passed, 45 skipped; 3483 tests passed, 272 skipped, 0 failed** (includes both contract-bundle byte-compares) |
-| Backend `node scripts/shard-runner.mjs` (after rebase) | **5338 tests: 5335 pass, 0 fail, 3 skipped** (4 shards) |
+| `pnpm run test` (vitest, on `a022e84`) | **244 files passed, 46 skipped; 3507 tests passed, 277 skipped, 0 failed** (includes both contract-bundle byte-compares) |
+| Backend `node scripts/shard-runner.mjs` (on `a022e84`) | **5358 tests: 5355 pass, 0 fail, 3 skipped** (4 shards) |
 | `node --check server.js` | ok |
 | New backend tests — `routes/hyg/hygNoteLines.test.js` | **15 / 15** |
 | New dashboard tests — `tests/admin-hyg-note-wording.test.tsx` | **7 / 7** |
 | `hygNoOdWrites.test.js` (with the new pin) | 21 / 21 |
-| Every CI verify script, real Postgres 16, CI order (table below) | all exit 0; `hyg-note-lines-verify-queries.js`: **5 part-A checks, down/up verified** |
+| Every CI verify script, real Postgres 16, CI order (table below) | 19/19 exit 0; HN-1 down/up verified, with RF-2 → F → B nested and verified |
 
 **What the new backend tests pin:**
 - CHECK literals == `HYG_NOTE_LINE_TRIGGERS`; trigger order == DONE_TODAY_OPTIONS first-appearance; retired `polish` → none.
@@ -415,26 +415,30 @@ In a staged note, the medical-history line, the treatment block and the typed-na
 - Two offices with different lines never cross; an OFF line does not print.
 - Preview == staged `payload.text` == the GroupNote body Open Dental received. A setting changed after staging does **not** re-render the staged or sent note.
 
-### Which verify parts ran and which skipped (real Postgres, after rebase)
+### Which verify parts ran and which skipped (real Postgres, rebased onto `a022e84`)
 
 Two fresh Postgres 16 databases were prepared and migrated exactly as `build-test.yml` does (carein_app role, `migrate.js up`, `migrate-tenant.js up --tenant carein`). Then every `*-verify-queries.js` step in the workflow was run in workflow order:
 
-- **develop's state:** this branch's schema with HN-1 migrated down, **develop's** `build-test.yml` step list and **develop's** secure-page verifier — 17 scripts.
-- **this branch:** everything migrated, this branch's step list — 18 scripts.
+- **develop alone:** HN-1 migrated down, so the newest is 1796100000000. Develop's `build-test.yml` step list — 18 scripts.
+- **this branch:** everything migrated, so the newest is 1796200000000. This branch's step list — 19 scripts.
 
 Every script exited 0 in both runs.
 
-| Script — down/up part | develop's state | this branch |
+| down/up part | develop alone | this branch |
 | --- | --- | --- |
-| referral-secure-page — **Part B** (1795800000000 down/up) | **ran** (nested in F) | **ran** (nested in F, nested in G) |
-| referral-secure-page — **Part F** (1795900000000 down/up) | **ran** | **ran** (nested in G) |
-| referral-secure-page — **Part G** (HN-1 peel) | n/a | **ran**: HN-1 down, F and B beneath it, HN-1 up |
-| referral-secure-page — **Part D** (control 1789900000000 down/up) | **ran** | **ran** |
-| **hyg-note-lines** — down/up (1796200000000) | n/a | **ran** |
-| at0-note-history, checkout-questions, ref-templates-hyg-rx, hyg-priority-holding, office-format-checks, hyg-visit-addendum, tc-email-library, tc-nurture-library, tc-nurture-approve, referral-forms-nudge — each one's down/up | SKIPPED (not the newest) | SKIPPED (not the newest) |
-| rcm, fees, checkout-anchor, od-sync, at1-activity, office-settings (no down/up part, or not migration-gated) | ran | ran |
+| **HN-1** `1796200000000` (hyg-note-lines part B) | n/a | **ran** |
+| **RF-2** `1796100000000` (requested-items part B) | **ran** (standalone) | **ran**, nested inside HN-1 (its standalone run SKIPs, as designed) |
+| secure-page **Part F** `1795900000000` | **ran**, nested inside RF-2 (standalone SKIP) | **ran**, nested inside RF-2 inside HN-1 (standalone SKIP) |
+| secure-page **Part B** `1795800000000` | **ran**, nested inside F (standalone SKIP) | **ran**, nested inside F inside RF-2 inside HN-1 (standalone SKIP) |
+| secure-page **Part D** control `1789900000000` | **ran** | **ran** |
+| at0-note-history, checkout-questions, ref-templates-hyg-rx, hyg-priority-holding, office-format-checks, hyg-visit-addendum, tc-email-library, tc-nurture-library, tc-nurture-approve, referral-forms-nudge | SKIPPED (not the newest) | SKIPPED (not the newest) |
+| rcm, fees, checkout-anchor, od-sync, at1-activity, office-settings (no migration-gated down/up) | ran | ran |
 
-**Conclusion.** Adding 1796200000000 causes **no** verify part to skip that ran before. The ten SKIPs in the second-to-last row were already skipping on develop, long before this PR, because each gates on its own migration being the newest. Re-gating those is outside HN-1; I've left them as found and flagged them below.
+What each branch-run summary line said:
+- `hyg note lines verification passed: 5 part-A checks; down/up verified; nested requested items (1796100000000) verified; nested secure page part F (1795900000000) verified; nested part B (1795800000000) verified`
+- `referral secure page verification passed: 11 checks; tenant down/up SKIPPED; fix-3 tenant down/up SKIPPED; control down/up verified`. These SKIPs are the standalone runs; both parts are verified nested, as in develop.
+
+**Conclusion.** Every down/up part that ran on develop also runs on this branch: HN-1 nests RF-2, which nests F, which nests B. Adding 1796200000000 makes **no** part go unproven. The ten SKIPs in the second-to-last row were already skipping on develop, long before this PR, because each gates on its own migration being the newest. Re-gating those is outside HN-1; I've left them as found and flagged them below.
 
 ---
 
@@ -468,18 +472,6 @@ Staging only. Real chart write: **roland test patient Stedi Test 2, PatNum 12827
 
 ## Not done / follow-ups
 
-- **Ten verifiers' down/up parts already SKIP on develop** (AT-0, CO-6/CO-7, ref-templates + hyg Rx, priority holding, office format, addendum, email library, nurture library, nurture approve, referral forms + nudge). Each gates on "my migration is the newest". Only the secure-page parts were being kept alive by nesting. A general fix (one shared "peel the newer, empty migrations" helper) would be its own PR.
-- **REBASE PENDING on #370 (1796100000000), which merges first and sits directly below HN-1.** #370 exports the secure-page Parts B/F and nests them under its own down/up. After it merges, this branch will:
-  - drop Part G from the secure-page verifier;
-  - nest #370's requested-items down/up (and through it F→B) under HN-1's own down/up in `hyg-note-lines-verify-queries.js`, so none of them SKIPs;
-  - regenerate both bundles with the pinned script;
-  - re-run every verifier on real Postgres and update the ran/skipped table.
-
+- **Ten verifiers' down/up parts already SKIP on develop** (AT-0, CO-6/CO-7, ref-templates + hyg Rx, priority holding, office format, addendum, email library, nurture library, nurture approve, referral forms + nudge). Each gates on "my migration is the newest". Only the secure-page and RF-2 parts are kept alive by nesting. A shared helper for this would be its own PR.
+- **The next tenant migration above 1796200000000** must nest HN-1's part B the same way. `hyg-note-lines-verify-queries.js` is not yet exported for that; add a `require.main` guard and `module.exports = { SELF, partB }` when it is needed.
 - The stale, empty `.git/packed-refs.lock` dated **2026-11-19** in the shared clone is still there. git warns on every ref update, but commits and pushes succeed. It isn't this PR's, so I left it alone.
-- **Open PRs that touch the same files (checked at push time):**
-  - **#369** `fix/referral-code-email-transactional` holds 1795900000000.
-  - **#370** `feature/referral-requested-items` holds **1796100000000**, directly below this PR's 1796200000000, and merges first.
-  - Neither touches `shared/hyg` or `backend/hyg/contract.gen.cjs`; they regenerate the *tc* bundle, so no hyg bundle conflict is expected.
-  - #370's edit to `referralSecurePageMigration.test.js` is now moot against develop (#369 rewrote that test); this PR no longer touches it.
-  - #370 also inserts its CI step after the same `referral-secure-page-verify-queries.js` anchor in `build-test.yml`.
-  - So whichever of #370 and this PR merges second has a small textual conflict in both files. Keep both CI steps; either version of the test is fine.
