@@ -382,7 +382,12 @@ test('exactly ONE file registers non-GET hyg routes, and it is the named one', (
   // writer, and the test BELOW this one holds it to that: exactly one route,
   // `POST /token`, and a file that names no store, no writer and no OD client.
   // visit.js's line in this list is unchanged.
-  const ALLOWED = ['visit.js', 'voice.js'];
+  //
+  // HN-1 adds ONE more name, the same deliberate act: routes/hyg/noteLines.js
+  // registers `PUT /:trigger`, an office's Done-today note wording. It writes
+  // the practice's own settings row (hyg_note_lines), never the visit store and
+  // never Open Dental; the test BELOW the voice one holds it to exactly that.
+  const ALLOWED = ['visit.js', 'voice.js', 'noteLines.js'];
   const offenders = [];
   for (const file of hygSources()) {
     if (file.endsWith('.test.js') || file.endsWith('hygTestUtils.js')) continue;
@@ -420,6 +425,30 @@ test('item 35: voice.js registers exactly ONE non-GET route, POST /token, and ca
     /apiGetRaw|apiWriteRaw|apiDeleteRaw/,
   ]) {
     assert.ok(!forbidden.test(code), 'routes/hyg/voice.js names ' + forbidden);
+  }
+});
+
+test('HN-1: noteLines.js registers exactly GET / and PUT /:trigger, and can reach no visit store, writer or OD client', () => {
+  // The price of noteLines.js's line in the allow-list above.
+  const src = fs.readFileSync(path.join(__dirname, 'noteLines.js'), 'utf8');
+  const code = stripComments(src);
+  const verbs = [...code.matchAll(/router\.(get|post|put|patch|delete|all|use)\s*\(\s*(['"`][^'"`]*['"`])?/g)].map(
+    (m) => m[1] + ' ' + (m[2] || '(no path)')
+  );
+  assert.deepEqual(verbs, ["get '/'", "put '/:trigger'"]);
+  for (const forbidden of [
+    /visitStore/,
+    /perioSendStore/,
+    /odWriter/,
+    /odPerioWriter/,
+    /stagedWriteComposer/,
+    /sendVisit/,
+    /getOdOffice/,
+    /resolveHygOd/,
+    /odOffices/,
+    /apiGetRaw|apiWriteRaw|apiDeleteRaw/,
+  ]) {
+    assert.ok(!forbidden.test(code), 'routes/hyg/noteLines.js names ' + forbidden);
   }
 });
 
