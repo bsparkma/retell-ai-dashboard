@@ -283,6 +283,8 @@ const EVENT_COLS = [
   // Verbal sign-off (1795100000000): set only on a recorded verbal approve / decline / return.
   'verbal_provider_id',
   'verbal_provider_name',
+  // RF-1b (1795700000000): set only on a mark_sent row where staff said how it went.
+  'sent_method',
 ];
 
 /** jsonb teeth: pg returns the value; a fake may hold the JSON text. */
@@ -356,6 +358,8 @@ function toEvent(e) {
     ...(e.verbal_provider_id && e.verbal_provider_name
       ? { verbal: { providerId: String(e.verbal_provider_id), providerName: e.verbal_provider_name } }
       : {}),
+    // RF-1b: likewise present ONLY on a mark_sent that said how it went.
+    ...(e.verb === 'mark_sent' && e.sent_method ? { sentMethod: e.sent_method } : {}),
   };
 }
 
@@ -498,7 +502,16 @@ async function casStatus(q, { office, referralId, from, to, actor, at }) {
   return res.rows[0] || null;
 }
 
-async function insertEvent(q, { office, referralId, from, to, actor, at, note, verb = null, verbal = null }) {
+async function insertEvent(q, { office, referralId, from, to, actor, at, note, verb = null, verbal = null, sentMethod = null }) {
+  if (sentMethod) {
+    // RF-1b: a mark-sent that says how it went. Its own statement, so the
+    // ordinary insert below stays byte-for-byte what it always was.
+    await q.query(
+      'INSERT INTO tc_referral_events (event_id, office_id, referral_id, from_status, to_status, actor, at, note, verb, sent_method) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+      [randomUUID(), office, referralId, from, to, actor, at, note || '', verb, sentMethod]
+    );
+    return;
+  }
   if (verbal) {
     // Verbal sign-off: the same row, plus WHICH doctor gave the OK. `actor` is
     // the person who recorded it. A separate statement, so the ordinary insert
@@ -705,16 +718,18 @@ async function openSendProblems(q, office, rows) {
 const RESPONDED_STATUSES = Object.freeze(['sent', 'acknowledged', 'patient_seen', 'closed']);
 
 /**
- * referral id → { received, patientEmail, lastCorrespondence }:
+ * referral id → { received, patientEmail, viewed, lastCorrespondence, quiet }:
  *   - for the rows that have been sent, the specialist's receipt and the
  *     patient email's outcome since the latest send (contract.referralResponses);
  *   - (R6.9) for every row, the latest correspondence staff logged
  *     (contract.referralLastCorrespondence) — it can be logged at any status
- *     but a draft, and a referral sent back to draft keeps what was logged.
+ *     but a draft, and a referral sent back to draft keeps what was logged;
+ *   - (RF-1c) for a row in `sent`, whether it is QUIET at `now` — nothing
+ *     back for REFERRAL_QUIET_DAYS (contract.referralQuiet); null otherwise.
  * Read only, ONE query over the rows' events, for the hub's and the case /
  * checkout lists' cards.
  */
-async function responseSignals(q, office, rows) {
+async function responseSignals(q, office, rows, now = new Date()) {
   const ids = rows.map((r) => String(r.referral_id));
   if (ids.length === 0) return new Map();
   const responded = new Set(rows.filter((r) => RESPONDED_STATUSES.includes(r.status)).map((r) => String(r.referral_id)));
@@ -731,7 +746,22 @@ async function responseSignals(q, office, rows) {
   const out = new Map();
   for (const [k, events] of byId) {
     const responses = responded.has(k) ? contract.referralResponses(events) : { received: null, patientEmail: null };
-    out.set(k, { ...responses, lastCorrespondence: contract.referralLastCorrespondence(events) });
+    // SP-1a: the first secure-page view since the send (only a sent referral can have one).
+    const viewed = responded.has(k) ? contract.referralViewed(events) : null;
+    out.set(k, { ...responses, viewed, lastCorrespondence: contract.referralLastCorrespondence(events), quiet: null });
+  }
+  // RF-1c: every row in `sent`, with or without history rows (a pre-R6 row may have none).
+  for (const r of rows) {
+    if (r.status !== 'sent') continue;
+    const k = String(r.referral_id);
+    const quiet = contract.referralQuiet(
+      { status: r.status, statusChangedAt: iso(r.status_changed_at) },
+      (byId.get(k) || []).map((e) => ({ verb: e.verb, at: e.at })),
+      now
+    );
+    if (!quiet) continue;
+    const prev = out.get(k) || { received: null, patientEmail: null, viewed: null, lastCorrespondence: null };
+    out.set(k, { ...prev, quiet });
   }
   return out;
 }
@@ -958,10 +988,46 @@ async function deleteDraftReferral(q, office, referralId) {
     [office, referralId, 'draft']
   );
   if (res.rows.length !== 1) return false;
+  // (SP-1a) A draft never had a secure page link (only a send mints one), but
+  // a draft can be one again after a reopen, so it goes the same way.
+  await deletePageTokens(q, office, referralId);
   for (const table of ['tc_referral_events', 'tc_referral_attachments', 'tc_referral_link_tokens']) {
     await q.query(`DELETE FROM ${table} WHERE office_id = $1 AND referral_id = $2`, [office, referralId]);
   }
   return true;
+}
+
+/**
+ * (SP-1a) Forget every secure page link of a referral (cancel): an emailed
+ * "View referral securely" link then opens the neutral page. Its codes go with
+ * it (ON DELETE CASCADE in Postgres; deleted explicitly too, for the in-memory
+ * store). Sessions are not tied to a referral and stay; they open nothing that
+ * is not a live token.
+ */
+async function deletePageTokens(q, office, referralId) {
+  const res = await q.query('SELECT token_hash FROM tc_referral_page_tokens WHERE office_id = $1 AND referral_id = $2', [
+    office,
+    referralId,
+  ]);
+  for (const r of res.rows) {
+    await q.query('DELETE FROM tc_referral_page_codes WHERE token_hash = $1', [r.token_hash]);
+  }
+  const del = await q.query('DELETE FROM tc_referral_page_tokens WHERE office_id = $1 AND referral_id = $2', [office, referralId]);
+  return del.rowCount || 0;
+}
+
+/**
+ * (SP-1a) Store the secure page link of ONE sent email, by hash only, with
+ * the address it went to (lowercased). Called inside the transaction that
+ * records the email.
+ * @param {{ query: Function }} q
+ * @param {{ hash: string, office: string, referralId: string, recipient: string, at: string, expiresAt: string }} input
+ */
+async function insertPageToken(q, { hash, office, referralId, recipient, at, expiresAt }) {
+  await q.query(
+    'INSERT INTO tc_referral_page_tokens (token_hash, office_id, referral_id, recipient_address, created_at, expires_at, first_viewed_at, locked_until) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [hash, office, referralId, String(recipient).toLowerCase(), at, expiresAt, null, null]
+  );
 }
 
 module.exports = {
@@ -971,6 +1037,8 @@ module.exports = {
   lockSendClaim,
   casStatusUnclaimed,
   deleteLinkTokens,
+  deletePageTokens,
+  insertPageToken,
   eventVerbs,
   attachmentBlobKeys,
   deleteDraftReferral,

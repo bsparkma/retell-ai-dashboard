@@ -9,6 +9,10 @@
  * if a case has several. Behaviour lives in the feature components so tests
  * can drive them with props. On "All Offices" each is handed every office in
  * scope and fans out.
+ *
+ * RF-1c: above the tabs, "Referrals waiting on the specialist" — sent
+ * referrals with nothing back for 7+ days, in this scope's office(s). Derived
+ * on read; it draws nothing when nothing is waiting or referrals is off.
  */
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +20,7 @@ import { TcOfficeGate, TcPageHeader } from "@/features/tc/components/TcShell";
 import { officeScopeKey, useTcOfficeScope } from "@/features/tc/officeScope";
 import { FollowupQueue } from "@/features/tc/followups/FollowupQueue";
 import { NextTouchView } from "@/features/tc/followups/NextTouchView";
+import { ReferralsWaitingBucket } from "@/features/tc/followups/ReferralsWaitingBucket";
 
 export default function TcFollowups() {
   const scope = useTcOfficeScope();
@@ -38,6 +43,7 @@ export default function TcFollowups() {
             : "Every open case's next touch: work top to bottom, and leave none without a next step"
         }
       />
+      <ReferralsWaitingBucket key={`waiting:${officeScopeKey(scope.offices)}`} office={scope.offices} />
       <Tabs value={tab} onValueChange={(v) => setTab(v as "next" | "due")}>
         <TabsList className="mb-4">
           <TabsTrigger value="next">Next touch</TabsTrigger>

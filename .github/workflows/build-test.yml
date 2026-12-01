@@ -278,6 +278,78 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/hyg-visit-addendum-verify-queries.js
 
+      # Tenant migration 1795400000000 (EL-1): the email library profile. The
+      # store's upsert + read-back against real jsonb, every CHECK (format office,
+      # no office_name / office_phone, object-only answers) and the app role's
+      # SELECT/INSERT/UPDATE-without-DELETE, in one rolled-back transaction — then
+      # the REAL down() and up() when it is the newest migration and no profile
+      # exists. Leaves the schema as it found it.
+      - name: tc email library profile verification (real CHECKs, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/tc-email-library-verify-queries.js
+
+      # Tenant migration 1795500000000 (EL-2): library procedure + tone on
+      # tc_nurture_enrollments. The both-or-neither CHECK (a procedure with a
+      # NULL tone must be REFUSED — a CHECK that evaluates to NULL passes, which
+      # is why the literal carries `library_variant IS NOT NULL`), the store's
+      # insert, ONE real generator pass drafting a library email (its own
+      # transaction mapped onto a savepoint), all rolled back — then the REAL
+      # down() and up() when it is the newest migration and no library
+      # enrollment exists. Leaves the schema as it found it.
+      - name: tc nurture library verification (real CHECK, generator pass, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/tc-nurture-library-verify-queries.js
+
+      # Tenant migration 1795600000000 (EL-2c, approve up front): 'scheduled' on
+      # tc_messages and its NULL-safe CHECK (a 'scheduled' row needs approved_by,
+      # approved_at, scheduled_for AND enrollment_id — each hole inserted on its
+      # own and refused), the skip_reason CHECK, then the REAL routes over the
+      # real schema: Start writes every step as a planned draft in one
+      # transaction, a render failure writes nothing, approve / unapprove /
+      # approve-all / reschedule / stop write rows the CHECKs accept — with
+      # sendMessage replaced by a thrower (nothing sends). All rolled back; then
+      # the REAL down() and up() when it is the newest migration.
+      - name: tc nurture approve-up-front verification (real CHECKs, enroll pass, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/tc-nurture-approve-verify-queries.js
+
+      # Tenant migration 1795700000000 (referral forms + nudge): the specialist
+      # forms table's CHECKs (PDF/PNG/JPEG, ≤ 10 MB, format office), its per-entry
+      # version UNIQUE, the FK to the directory pair, and the app role's SELECT +
+      # INSERT with UPDATE and DELETE REFUSED (versioned, never deleted); the
+      # NULL-safe sent_method CHECK (a NULL verb carrying a method is refused);
+      # the quiet rule over the real events table — through the real stores, in
+      # one rolled-back transaction. Then the REAL down() (refused while a form
+      # is on file; on an empty table, it drops it) and up(), when it is the
+      # newest migration. Leaves the schema as it found it.
+      - name: referral forms + nudge verification (real CHECKs, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/referral-forms-nudge-verify-queries.js
+
+      # SP-1a, the secure referral page: tenant migration 1795800000000 (page
+      # tokens, codes, sessions; the page_viewed verb) and control migration
+      # 1789900000000 (the tc_referral_secure_page_enabled key; the
+      # referral_page link kind). Through the real stores, in rolled-back
+      # transactions: every CHECK, both FKs and their cascades, the code-
+      # unsubscribe lookup, and the app role's SELECT/INSERT/DELETE with UPDATE
+      # of only the named columns. Then each migration's REAL down() (refused
+      # while a page_viewed row / a referral_page link / an ON switch exists)
+      # and up(), when it is the newest. Leaves both schemas as it found them.
+      - name: referral secure page verification (real CHECKs, grants, cascades, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/referral-secure-page-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:

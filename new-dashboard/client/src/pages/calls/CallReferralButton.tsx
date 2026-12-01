@@ -27,6 +27,7 @@ import {
   getReferralTemplates,
   listDirectory,
   listReferrals,
+  openDirectoryForm,
   referralVerb,
   uploadReferralAttachment,
 } from "@/features/tc/referrals/referralsApi";
@@ -136,6 +137,7 @@ export function CallReferralButton({ call }: { call: CallReferralCall }) {
         saving={saving}
         sourceLabel="this call's matched patient"
         loadDirectory={() => listDirectory(office, false)}
+        loadSpecialistForm={(entryId) => openDirectoryForm(office, entryId)}
         loadProviders={() => listActiveProviders(office)}
         loadTemplates={() => getReferralTemplates(office).then((r) => r.templates)}
         onClose={() => setOpen(false)}

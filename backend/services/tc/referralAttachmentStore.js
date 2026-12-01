@@ -82,12 +82,20 @@ function contentTypeForKey(key) {
   return (m && CONTENT_TYPE_BY_EXT[m[1]]) || null;
 }
 
-function buildKey({ tenantSlug, contentType, id }) {
+/**
+ * The key segments in use: `referral` (R4's attachments) and `referral-form`
+ * (RF-1: a specialist's blank referral form on the directory). Same container,
+ * same rules; the segment only says what the bytes are.
+ */
+const ENTITIES = Object.freeze(['referral', 'referral-form']);
+
+function buildKey({ tenantSlug, contentType, id, entity = 'referral' }) {
+  if (!ENTITIES.includes(entity)) throw new Error(`[referralAttachmentStore] unknown entity '${entity}'`);
   const { buildBlobKey } = require('../blobStore');
   return buildBlobKey({
     tenantSlug,
     module: 'tc',
-    entity: 'referral',
+    entity,
     ext: EXT_BY_CONTENT_TYPE[contentType],
     id: id || crypto.randomUUID(),
   });
@@ -130,8 +138,8 @@ function isMissingContainer(err) {
  *
  * @returns {Promise<{ key: string, bytes: number }>}
  */
-async function putAttachment({ tenantSlug, data, contentType }) {
-  const key = buildKey({ tenantSlug, contentType });
+async function putAttachment({ tenantSlug, data, contentType, entity = 'referral' }) {
+  const key = buildKey({ tenantSlug, contentType, entity });
   try {
     await getContainerClient()
       .getBlockBlobClient(key)
@@ -173,6 +181,7 @@ function _resetForTests() {
 
 module.exports = {
   CONTENT_TYPE_BY_EXT,
+  ENTITIES,
   isConfigured,
   containerName,
   sniffContentType,

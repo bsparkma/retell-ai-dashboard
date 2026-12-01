@@ -237,10 +237,18 @@ test('the closed vocabulary: the CHECK literal, the backfill and officeSettingKe
     },
   };
   schemaMigration.up(pgm);
+  // SP-1a (disclosed edit): 1789600000000's literal is the MT-2a TEN; the live
+  // vocabulary is the newest migration that sets the CHECK (1789900000000),
+  // which adds tc_referral_secure_page_enabled. The frozen backfill names the
+  // ten: the eleventh key was born in office_setting and never had a map.
   const literal = [...constraints.office_setting_key_vocabulary.check.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...literal].sort(), [...keys.OFFICE_SETTING_KEYS].sort());
-  assert.deepEqual([...backfillMigration.ALL_KEYS].sort(), [...keys.OFFICE_SETTING_KEYS].sort());
-  assert.equal(keys.OFFICE_SETTING_KEYS.length, 10);
+  const ADDED_AFTER_MT2A = ['tc_referral_secure_page_enabled'];
+  const mt2a = keys.OFFICE_SETTING_KEYS.filter((k) => !ADDED_AFTER_MT2A.includes(k));
+  assert.deepEqual([...literal].sort(), [...mt2a].sort());
+  assert.deepEqual([...backfillMigration.ALL_KEYS].sort(), [...mt2a].sort());
+  const latest = [...require('../migrations/1789900000000_referral_secure_page_control').KEY_CHECK.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...latest].sort(), [...keys.OFFICE_SETTING_KEYS].sort());
+  assert.equal(keys.OFFICE_SETTING_KEYS.length, 11);
   for (const stays of ['tc_email_enabled', 'tc_sms_enabled', 'call_retention_days']) {
     assert.equal(keys.isOfficeSettingKey(stays), false, `${stays} stays global`);
   }

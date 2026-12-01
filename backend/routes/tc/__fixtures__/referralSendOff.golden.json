@@ -1,0 +1,51 @@
+{
+  "url": "https://acs-carein-test.communication.azure.com/emails:send?api-version=2023-03-31",
+  "headers": {
+    "Authorization": "Bearer fake-entra-token",
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "Operation-Id": "<uuid>"
+  },
+  "body": {
+    "senderAddress": "donotreply@roland.example.test",
+    "recipients": {
+      "to": [
+        {
+          "address": "referrals@endo.example.test"
+        }
+      ],
+      "bcc": [
+        {
+          "address": "referral-copies@roland.example.test"
+        }
+      ]
+    },
+    "content": {
+      "subject": "Referral from Roland Family Dental — Stedi T., Possible cracked tooth, needs endo eval",
+      "plainText": "Dear Dr. Example,\n\nPlease find our referral letter for Stedi T. below.\n\nRoland Family Dental\n(918) 555-0100\n\nOctober 22, 2026\n\nPatient: Stedi Test 2\nDate of birth: January 1, 1980\n\nPatient contact:\nPhone: (918) 555-0142\nEmail: stedi.test2@example.test\n\nInsurance on file: none.\n\nWe are referring Stedi for possible cracked tooth, needs endo eval.\n\nClinical summary:\nSensitive to biting on #3 for two weeks.\n\nTeeth: #3\nUrgency: Soon\n\nDoctor's note:\nPlease assess #3 for a crack.\n\nAttached: bitewing #3.png, periapical.pdf\n\nPlease send your findings and treatment summary to our office. If the patient has not scheduled within two weeks, we would appreciate a quick note — we track every referral to completion.\n\nSincerely,\nDr. DOC1\nRoland Family Dental\n(918) 555-0100\nReply to: front@roland.example.test\n\nOne click lets us know where things stand: use the buttons below to tell us you received this referral, and again once the patient is scheduled. No sign-in is needed.\n\nWe received this referral: https://dashboard.example.test/api/webhooks/referral-link/r?t=<token>\nThe patient is scheduled: https://dashboard.example.test/api/webhooks/referral-link/r?t=<token>\n\nYou are receiving this email because Roland Family Dental sent your office a patient referral.\n(918) 555-0100\nUnsubscribe: https://dashboard.example.test/api/webhooks/email/unsubscribe?t=<token>",
+      "html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Referral from Roland Family Dental — Stedi T., Possible cracked tooth, needs endo eval</title></head><body style=\"margin:0;padding:0;background-color:#f1f5f9\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#f1f5f9\"><tr><td align=\"center\" style=\"padding:24px 12px\"><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:600px;max-width:100%;background-color:#ffffff;border-radius:6px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif\"><tr><td style=\"background-color:#ffffff;padding:24px 32px;\"><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Dear Dr. Example,</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Please find our referral letter for Stedi T. below.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Roland Family Dental<br>(918) 555-0100</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">October 22, 2026</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Patient: Stedi Test 2<br>Date of birth: January 1, 1980</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Patient contact:<br>Phone: (918) 555-0142<br>Email: stedi.test2@example.test</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Insurance on file: none.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">We are referring Stedi for possible cracked tooth, needs endo eval.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Clinical summary:<br>Sensitive to biting on #3 for two weeks.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Teeth: #3<br>Urgency: Soon</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Doctor&#39;s note:<br>Please assess #3 for a crack.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Attached: bitewing #3.png, periapical.pdf</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Please send your findings and treatment summary to our office. If the patient has not scheduled within two weeks, we would appreciate a quick note — we track every referral to completion.</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">Sincerely,<br>Dr. DOC1<br>Roland Family Dental<br>(918) 555-0100<br>Reply to: front@roland.example.test</p><p style=\"margin:0 0 12px 0;color:#0f172a;font-size:15px;line-height:1.6\">One click lets us know where things stand: use the buttons below to tell us you received this referral, and again once the patient is scheduled. No sign-in is needed.</p></td></tr><tr><td style=\"background-color:#ffffff;padding:8px 32px;text-align:left\"><a href=\"https://dashboard.example.test/api/webhooks/referral-link/r?t=<token>\" style=\"display:inline-block;background-color:#0f172a;color:#ffffff;padding:12px 28px;border-radius:8px;font-size:15px;font-weight:600;text-align:center;text-decoration:none\">We received this referral</a></td></tr><tr><td style=\"background-color:#ffffff;padding:8px 32px;text-align:left\"><a href=\"https://dashboard.example.test/api/webhooks/referral-link/r?t=<token>\" style=\"display:inline-block;background-color:#0f172a;color:#ffffff;padding:12px 28px;border-radius:8px;font-size:15px;font-weight:600;text-align:center;text-decoration:none\">The patient is scheduled</a></td></tr><tr><td style=\"padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif\"><div>You are receiving this email because Roland Family Dental sent your office a patient referral.</div><div>(918) 555-0100</div><div style=\"margin-top:8px\"><a href=\"https://dashboard.example.test/api/webhooks/email/unsubscribe?t=<token>\" style=\"color:#475569;text-decoration:underline\">Unsubscribe from these emails</a></div></td></tr></table></td></tr></table></body></html>"
+    },
+    "replyTo": [
+      {
+        "address": "front@roland.example.test"
+      }
+    ],
+    "headers": {
+      "List-Unsubscribe": "<https://dashboard.example.test/api/webhooks/email/unsubscribe?t=<token>>",
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+    },
+    "attachments": [
+      {
+        "name": "bitewing #3.png",
+        "contentType": "image/png",
+        "contentInBase64": "ZmFrZS1wbmctYnl0ZXMtb25l"
+      },
+      {
+        "name": "periapical.pdf",
+        "contentType": "application/pdf",
+        "contentInBase64": "JVBERi1mYWtlLXR3bw=="
+      }
+    ],
+    "userEngagementTrackingDisabled": true
+  }
+}

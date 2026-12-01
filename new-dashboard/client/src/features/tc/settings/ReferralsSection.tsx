@@ -5,6 +5,9 @@
  *  - the SPECIALIST DIRECTORY: the 15–20 offices this practice refers to. Add,
  *    edit, mark inactive, delete one nobody has referred to yet. A simple
  *    form; the email is checked before it is sent and again by the server.
+ *    RF-1: each specialist may carry their own BLANK referral form or card
+ *    (PDF, PNG, JPEG, ≤ 10 MB). Replacing it keeps the old version on the
+ *    server; View opens it in a side panel.
  *  - the two REFERRAL POLICIES for this office: Dr. sign-off required, and
  *    auto-send on approval. A practice admin changes them; everyone else sees
  *    what is in force and why.
@@ -17,9 +20,9 @@
  * The section only appears when referrals is switched on for the office
  * (TcSettings asks /status first).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { FileText, Loader2, LogOut, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,16 +49,22 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { tcErrorMessage } from "@/features/tc/api";
 import { ReferralTemplatesCard } from "@/features/tc/settings/ReferralTemplatesCard";
+import { SpecialistFormPanel } from "@/features/tc/referrals/SpecialistFormPanel";
 import {
   createDirectoryEntry,
   deleteDirectoryEntry,
   getReferralSettings,
   listDirectory,
+  openDirectoryForm,
+  signOutDirectoryDevices,
   updateDirectoryEntry,
   updateReferralSettings,
+  uploadDirectoryForm,
 } from "@/features/tc/referrals/referralsApi";
 import type { OfficeId } from "@shared/tc/contract";
 import {
+  TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
+  TC_REFERRAL_DIRECTORY_FORM_TYPES,
   TcReferralDirectoryInput,
   type TcReferralDirectoryEntry,
   type TcReferralPolicy,
@@ -326,6 +335,93 @@ function SignoffHowRow({
 
 // ── The section ─────────────────────────────────────────────────────────────
 
+// ── RF-1: the specialist's own referral form ────────────────────────────────
+
+const FORM_ACCEPT = TC_REFERRAL_DIRECTORY_FORM_TYPES.join(",");
+
+/** Why a chosen file cannot be a specialist's form, before it is sent; null when it can. The server checks the bytes again. */
+export function directoryFormProblem(file: { type: string; size: number }): string | null {
+  if (!(TC_REFERRAL_DIRECTORY_FORM_TYPES as readonly string[]).includes(file.type)) return "A specialist's form can be a PDF, PNG or JPEG.";
+  if (file.size === 0) return "That file is empty.";
+  if (file.size > TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES) {
+    return `That file is larger than the ${Math.round(TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES / 1024 / 1024)} MB limit.`;
+  }
+  return null;
+}
+
+/** One directory row's form: Upload, or View + Replace. Says what the server stored; never "uploaded" for a refusal. */
+function DirectoryFormCell({ office, entry, onChanged }: { office: OfficeId; entry: TcReferralDirectoryEntry; onChanged: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState(false);
+
+  async function chosen(file: File | undefined) {
+    if (!file) return;
+    const problem = directoryFormProblem(file);
+    if (problem) {
+      toast.error(problem);
+      return;
+    }
+    setBusy(true);
+    try {
+      const form = await uploadDirectoryForm(office, entry.entryId, file);
+      toast.success(form.version > 1 ? `Referral form replaced (version ${form.version}; the old one is kept)` : "Referral form saved");
+      onChanged();
+    } catch (e) {
+      toast.error(tcErrorMessage(e));
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-1" data-testid="tc-referral-entry-form">
+      <input
+        ref={input}
+        type="file"
+        accept={FORM_ACCEPT}
+        className="hidden"
+        aria-label={`Referral form for ${entry.practiceName}`}
+        onChange={(e) => void chosen(e.target.files?.[0])}
+        data-testid="tc-referral-entry-form-input"
+      />
+      {entry.form && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1 px-2 text-xs"
+          onClick={() => setViewing(true)}
+          aria-label={`View ${entry.practiceName}'s referral form`}
+          data-testid="tc-referral-entry-form-view"
+        >
+          <FileText className="w-3.5 h-3.5" /> View
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-7 gap-1 px-2 text-xs"
+        disabled={busy}
+        onClick={() => input.current?.click()}
+        aria-label={`${entry.form ? "Replace" : "Upload"} ${entry.practiceName}'s referral form`}
+        data-testid="tc-referral-entry-form-upload"
+      >
+        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />} {entry.form ? "Replace" : "Upload"}
+      </Button>
+      {entry.form && (
+        <SpecialistFormPanel
+          open={viewing}
+          onOpenChange={setViewing}
+          practiceName={entry.practiceName}
+          form={entry.form}
+          load={() => openDirectoryForm(office, entry.entryId)}
+        />
+      )}
+    </div>
+  );
+}
+
 export function ReferralsSection({ office }: { office: OfficeId }) {
   const [entries, setEntries] = useState<TcReferralDirectoryEntry[] | null>(null);
   const [settings, setSettings] = useState<TcReferralSettingsResponse | null>(null);
@@ -335,6 +431,8 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
   const [editing, setEditing] = useState<TcReferralDirectoryEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<TcReferralDirectoryEntry | null>(null);
+  // SP-1a: whose secure-page browsers are about to be signed out.
+  const [signingOut, setSigningOut] = useState<TcReferralDirectoryEntry | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -364,6 +462,20 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
       setDialogOpen(false);
       setEditing(null);
       load();
+    } catch (e) {
+      toast.error(tcErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmSignOut() {
+    if (!signingOut) return;
+    setSaving(true);
+    try {
+      const n = await signOutDirectoryDevices(office, signingOut.entryId);
+      toast.success(n === 0 ? "No devices were signed in" : `Signed out ${n} device${n === 1 ? "" : "s"}`);
+      setSigningOut(null);
     } catch (e) {
       toast.error(tcErrorMessage(e));
     } finally {
@@ -498,6 +610,7 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
                   <TableHead>Specialty</TableHead>
                   <TableHead>Contact</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead>Referral form</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -507,7 +620,7 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
                     <TableCell className="font-medium">{e.practiceName}</TableCell>
                     <TableCell>{e.specialistName || "—"}</TableCell>
                     <TableCell>{e.specialty || "—"}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell className="max-w-[16rem] whitespace-normal break-words text-xs text-muted-foreground">
                       {[e.contactPerson, e.phone, e.email].filter(Boolean).join(" · ") || "—"}
                     </TableCell>
                     <TableCell>
@@ -518,6 +631,9 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
                       ) : (
                         <Badge variant="outline">Inactive</Badge>
                       )}
+                    </TableCell>
+                    <TableCell>
+                      <DirectoryFormCell office={office} entry={e} onChanged={load} />
                     </TableCell>
                     <TableCell className="text-right whitespace-nowrap">
                       <Button
@@ -531,6 +647,18 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </Button>
+                      {e.email && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Sign out their devices: ${e.practiceName}`}
+                          title="Sign out their devices"
+                          onClick={() => setSigningOut(e)}
+                          data-testid="tc-referral-sign-out-devices"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -559,13 +687,33 @@ export function ReferralsSection({ office }: { office: OfficeId }) {
         onSave={(input) => void save(input)}
       />
 
+      <Dialog open={signingOut !== null} onOpenChange={(o) => (!o ? setSigningOut(null) : undefined)}>
+        <DialogContent data-testid="tc-referral-sign-out-dialog">
+          <DialogHeader>
+            <DialogTitle>Sign out {signingOut?.practiceName}'s devices?</DialogTitle>
+            <DialogDescription>
+              Every computer that opened a secure referral page for {signingOut?.email} from this office will need a
+              new emailed code, including ones they chose to trust for 30 days. Links already sent keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSigningOut(null)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button onClick={() => void confirmSignOut()} disabled={saving} data-testid="tc-referral-sign-out-confirm">
+              Sign out their devices
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={deleting !== null} onOpenChange={(o) => (!o ? setDeleting(null) : undefined)}>
         <DialogContent data-testid="tc-referral-delete-dialog">
           <DialogHeader>
             <DialogTitle>Delete {deleting?.practiceName}?</DialogTitle>
             <DialogDescription>
-              This removes the specialist from the directory. If a referral already names them, it
-              can't be deleted. Mark them inactive instead.
+              This removes the specialist from the directory. If a referral already names them, or their
+              referral form is on file, it can't be deleted. Mark them inactive instead.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

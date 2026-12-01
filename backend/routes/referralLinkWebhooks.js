@@ -572,3 +572,12 @@ module.exports.AUDIENCE_ACTOR = AUDIENCE_ACTOR;
 module.exports.readDate = readDate;
 module.exports.PER_CLIENT_MAX = PER_CLIENT_MAX;
 module.exports.ALL_CLIENTS_MAX = ALL_CLIENTS_MAX;
+// (SP-1a) Shared, unchanged, with the secure referral page
+// (routes/referralPageWebhooks.js): the same page shell, escaping, busy and
+// unavailable pages, and date rules, so the two public surfaces cannot drift.
+module.exports.page = page;
+module.exports.esc = esc;
+module.exports.UNAVAILABLE_PAGE = UNAVAILABLE_PAGE;
+module.exports.BUSY_PAGE = BUSY_PAGE;
+module.exports.dateWindow = dateWindow;
+module.exports.longDate = longDate;

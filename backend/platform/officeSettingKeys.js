@@ -1,12 +1,15 @@
 'use strict';
 
 /**
- * The ten per-office settings that MT-2 moves from platform_setting to
- * office_setting, and how each one's per-office entries are judged.
+ * The per-office settings in office_setting, and how each one's per-office
+ * entries are judged: the ten MT-2 moved from platform_setting, then (SP-1a)
+ * tc_referral_secure_page_enabled, which was born in office_setting and never
+ * had a platform_setting map (so the MT-2a backfill does not name it).
  *
- * The CLOSED vocabulary is enforced twice: here, and by the CHECK in
- * migrations/1789600000000_office_setting.js. officeSettingKeys.test.js pins
- * that the two lists are the same.
+ * The CLOSED vocabulary is enforced twice: here, and by the CHECK in the
+ * newest control migration that sets it (migrations/1789900000000_referral_
+ * secure_page_control.js). officeSettingsSeed.test.js pins that the two lists
+ * are the same.
  *
  * NOT HERE, DELIBERATELY: tc_email_enabled, tc_sms_enabled and
  * call_retention_days. They are process-wide and stay in platform_setting.
@@ -57,6 +60,9 @@ const KIND = Object.freeze({
   tc_nurture_enabled: 'on',
   tc_opportunities_sync: 'on',
   tc_email_identity: 'identity',
+  // SP-1a: the secure referral page, per office. Same factory and rules as
+  // tc_referral_patient_email_enabled (config/tcOfficeSwitch.js).
+  tc_referral_secure_page_enabled: 'switch',
 });
 
 const OFFICE_SETTING_KEYS = Object.freeze(Object.keys(KIND));

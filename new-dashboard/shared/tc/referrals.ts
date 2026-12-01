@@ -69,6 +69,44 @@ export const TC_REFERRAL_ATTACHMENT_TYPES = [
 export const TC_REFERRAL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const TC_REFERRAL_ATTACHMENT_MAX_FILES = 5;
 
+// ── RF-1: a specialist's own referral form, on the directory ────────────────
+
+/**
+ * The types a specialist's BLANK referral form (or card) may be: PDF, PNG or
+ * JPEG — decided by the bytes, never the filename. Narrower than R4's
+ * attachments on purpose (no WebP / GIF). The DB CHECK on
+ * tc_referral_directory_forms.content_type (1795700000000) carries exactly
+ * these three, inline; that migration's test pins them equal.
+ */
+export const TC_REFERRAL_DIRECTORY_FORM_TYPES = ["application/pdf", "image/png", "image/jpeg"] as const;
+export const TcReferralDirectoryFormType = z.enum(TC_REFERRAL_DIRECTORY_FORM_TYPES);
+export type TcReferralDirectoryFormType = z.infer<typeof TcReferralDirectoryFormType>;
+/** R4's cap, ≤ 10 MB (exactly 10 MB is allowed); the DB CHECK carries the same number. */
+export const TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
+
+/**
+ * The CURRENT version of a specialist's form, as the API describes it. Every
+ * upload is a new version; a replaced one is kept (never deleted), only no
+ * longer current. The blob key never leaves the server.
+ */
+export const TcReferralDirectoryForm = z.object({
+  formId: z.string().uuid(),
+  version: z.number().int().positive(),
+  fileName: z.string(),
+  contentType: TcReferralDirectoryFormType,
+  sizeBytes: z.number().int().positive(),
+  uploadedBy: z.string(),
+  uploadedAt: z.string(),
+});
+export type TcReferralDirectoryForm = z.infer<typeof TcReferralDirectoryForm>;
+
+/** POST /api/tc/referrals/directory/:id/form — what was stored. */
+export const TcReferralDirectoryFormResponse = z.object({
+  success: z.literal(true),
+  form: TcReferralDirectoryForm,
+});
+export type TcReferralDirectoryFormResponse = z.infer<typeof TcReferralDirectoryFormResponse>;
+
 // ── The directory ───────────────────────────────────────────────────────────
 
 /**
@@ -118,6 +156,12 @@ export const TcReferralDirectoryEntry = z.object({
   createdAt: z.string(),
   updatedBy: z.string(),
   updatedAt: z.string(),
+  /**
+   * RF-1: the specialist's own blank referral form, current version. Present
+   * only when one is on file (absent = none) — on the TC and hygiene directory
+   * reads; the sign-off directory does not carry it.
+   */
+  form: TcReferralDirectoryForm.optional(),
 });
 export type TcReferralDirectoryEntry = z.infer<typeof TcReferralDirectoryEntry>;
 
@@ -426,8 +470,29 @@ export const TC_REFERRAL_R69_EVENT_VERBS = [...TC_REFERRAL_R5B_EVENT_VERBS, ...T
  */
 export const TC_REFERRAL_CHART_NOTE_EVENT_VERBS = ["chart_note_written"] as const;
 
+/**
+ * The verbs R6.10's CHECK (1793200000000) was written with: R6.9's, then
+ * `chart_note_written`. Frozen, because that migration is history and its test
+ * pins THIS list; the live vocabulary is TC_REFERRAL_ALL_EVENT_VERBS below.
+ */
+export const TC_REFERRAL_R610_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS] as const;
+
+/**
+ * SP-1a (secure referral page): the specialist opened the referral on the
+ * secure page, after the emailed code. ONE row per send — the first verified
+ * view of that send's page; later views are audit-only. It never moves the
+ * status (from = to) and is NOT a reply (REFERRAL_QUIET_IGNORED_VERBS). The
+ * CHECK on tc_referral_events.verb (1795800000000) carries
+ * TC_REFERRAL_R610_EVENT_VERBS followed by exactly this one; that migration's
+ * test pins the equality.
+ */
+export const TC_REFERRAL_PAGE_EVENT_VERBS = ["page_viewed"] as const;
+
 /** Every event verb, in CHECK order: what tc_referral_events.verb may hold today. */
-export const TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS] as const;
+export const TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R610_EVENT_VERBS, ...TC_REFERRAL_PAGE_EVENT_VERBS] as const;
+
+/** SP-1a: who a secure-page action is attributed to on the history row — never a person. */
+export const REFERRAL_PAGE_ACTOR = "system:specialist-page";
 
 export const TcReferralEventVerb = z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
 export type TcReferralEventVerb = z.infer<typeof TcReferralEventVerb>;
@@ -477,6 +542,27 @@ export const TcReferralLastCorrespondence = TcReferralCorrespondenceKind.extend(
   at: z.string(),
 });
 export type TcReferralLastCorrespondence = z.infer<typeof TcReferralLastCorrespondence>;
+
+// ── RF-1b: how a referral marked sent went out ──────────────────────────────
+
+/**
+ * HOW a referral marked sent by hand went out, when staff say. The CHECK on
+ * tc_referral_events.sent_method (1795700000000) carries exactly these, inline,
+ * and only on a `mark_sent` row; that migration's test pins them equal. An
+ * emailed referral is the app's own `send` and never carries one. No new verb
+ * and no new status: tracking and follow-up read `mark_sent` as before.
+ */
+export const TC_REFERRAL_SENT_METHODS = ["their_website", "fax", "phone", "hand_delivered", "other"] as const;
+export const TcReferralSentMethod = z.enum(TC_REFERRAL_SENT_METHODS);
+export type TcReferralSentMethod = z.infer<typeof TcReferralSentMethod>;
+
+export const TC_REFERRAL_SENT_METHOD_LABELS: Record<TcReferralSentMethod, string> = {
+  their_website: "Their website",
+  fax: "Fax",
+  phone: "Phone",
+  hand_delivered: "Hand delivered",
+  other: "Other",
+};
 
 // ── R6.10: chart notes' vocabulary ──────────────────────────────────────────
 
@@ -560,6 +646,8 @@ export const TcReferralEvent = z.object({
    * then). `actor` is the recorder. Absent on every other row.
    */
   verbal: z.object({ providerId: z.string().uuid(), providerName: z.string() }).optional(),
+  /** RF-1b: on a `mark_sent` row where staff said how it went. Absent on every other row. */
+  sentMethod: TcReferralSentMethod.optional(),
 });
 export type TcReferralEvent = z.infer<typeof TcReferralEvent>;
 
@@ -578,6 +666,10 @@ export const TcReferralPatientEmailRecord = z.object({
   at: z.string(),
 });
 export type TcReferralPatientEmailRecord = z.infer<typeof TcReferralPatientEmailRecord>;
+
+/** SP-1a: the specialist's first view of the secure page since the last send (see TcReferral.viewed). */
+export const TcReferralViewed = z.object({ at: z.string() });
+export type TcReferralViewed = z.infer<typeof TcReferralViewed>;
 
 /** A referral, as the API returns it. */
 export const TcReferral = z.object({
@@ -653,6 +745,12 @@ export const TcReferral = z.object({
    */
   patientEmail: TcReferralPatientEmailRecord.nullable().optional(),
   /**
+   * SP-1a: the specialist opened the secure referral page (after the emailed
+   * code) since the referral was last sent — the first such view. null when
+   * nobody has. On list reads.
+   */
+  viewed: TcReferralViewed.nullable().optional(),
+  /**
    * R6.9: the latest correspondence staff logged (whatever the status since).
    * null when none was logged. On list reads.
    */
@@ -664,8 +762,71 @@ export const TcReferral = z.object({
   specialistName: z.string().nullable().optional(),
   /** R6.10: can this office's charts take a referral note right now? Detail read only. */
   chartNotes: TcReferralChartNoteAvailability.optional(),
+  /**
+   * RF-1c: sent, and nothing has come back for REFERRAL_QUIET_DAYS or more
+   * (see referralQuiet). Derived on every list read; nothing stores it and
+   * nothing is sent because of it. Absent = not quiet.
+   */
+  quiet: z.object({ since: z.string(), days: z.number().int().nonnegative() }).optional(),
 });
 export type TcReferral = z.infer<typeof TcReferral>;
+
+// ── RF-1c: the quiet-referral nudge (derived on read; no job, nothing sends) ─
+
+/** How many whole days a sent referral may sit with nothing back before it is "quiet". */
+export const REFERRAL_QUIET_DAYS = 7;
+
+/** The chip's words. */
+export const REFERRAL_QUIET_CHIP = "No reply 7+ days";
+
+/**
+ * Events that are NOT a sign of life from anyone: the patient email that rides
+ * along with a send (written in the same moment) and a chart note we filed
+ * ourselves. Anything else after the referral went out — a correspondence
+ * logged, the patient scheduled from a link, an acknowledgement — clears it.
+ */
+export const REFERRAL_QUIET_IGNORED_VERBS = [
+  "patient_email_sent",
+  "patient_email_skipped",
+  "patient_email_failed",
+  "chart_note_written",
+  // SP-1a: a view of the secure page is not a reply.
+  "page_viewed",
+] as const satisfies readonly TcReferralEventVerb[];
+
+/**
+ * Is this referral quiet? Only a referral whose status is `sent` can be (an
+ * acknowledgement or any later status moves it out). The clock starts at the
+ * later of the move into `sent` (`statusChangedAt`; an emailed send and a
+ * mark-sent alike) and the newest event since that is not ignored above, so
+ * any such event clears it, and it comes back only after another
+ * REFERRAL_QUIET_DAYS of silence. `days` is whole days. Pure.
+ */
+export function referralQuiet(
+  r: { status: TcReferralStatus; statusChangedAt: string },
+  events: readonly Pick<TcReferralEvent, "verb" | "at">[] | undefined,
+  now: Date,
+): { since: string; days: number } | null {
+  if (r.status !== "sent") return null;
+  let since = Date.parse(r.statusChangedAt);
+  if (Number.isNaN(since)) return null;
+  const ignored: readonly string[] = REFERRAL_QUIET_IGNORED_VERBS;
+  for (const e of events ?? []) {
+    if (e.verb && ignored.includes(e.verb)) continue;
+    const t = Date.parse(e.at);
+    if (!Number.isNaN(t) && t > since) since = t;
+  }
+  const days = Math.floor((now.getTime() - since) / 86_400_000);
+  return days >= REFERRAL_QUIET_DAYS ? { since: new Date(since).toISOString(), days } : null;
+}
+
+/** GET /api/tc/referrals/waiting — this office's quiet referrals, quietest first. */
+export const TcReferralWaitingResponse = z.object({
+  success: z.literal(true),
+  office: OfficeKeySchema,
+  referrals: z.array(TcReferral),
+});
+export type TcReferralWaitingResponse = z.infer<typeof TcReferralWaitingResponse>;
 
 /**
  * The verbs that move a referral, and who may say them:
@@ -753,6 +914,8 @@ export const REFERRAL_DELETE_BLOCKING_EVENT_VERBS = [
   "patient_email_failed",
   "correspondence",
   "chart_note_written",
+  // SP-1a: `page_viewed` is not listed because it cannot be the reason — a view
+  // exists only after a `send`, which is listed above.
 ] as const satisfies readonly TcReferralEventVerb[];
 
 /** Why a referral cannot be deleted, or null when it can. The server applies the same rule. */
@@ -922,11 +1085,35 @@ export function verbalDoctorLabel(providerName: string): string {
   return /^dr\.?\s/i.test(n) ? n : `Dr. ${n}`;
 }
 
-/** POST /api/tc/referrals/:id/mark-sent — how / where it went, in a few words. */
+/** The mark-sent note's cap (unchanged since R6). */
+export const TC_REFERRAL_MARK_SENT_NOTE_MAX = 300;
+
+/**
+ * POST /api/tc/referrals/:id/mark-sent — how it went: the choice (RF-1b), a
+ * few words, or both. Each is optional, but not both: "it went" with no word
+ * on how is refused, as it always was. Strict: an office, a date or any other
+ * field is a 400.
+ */
 export const TcReferralMarkSentRequest = z
-  .object({ how: z.string().trim().min(1, "Say how it was sent").max(300) })
-  .strict();
+  .object({
+    method: TcReferralSentMethod.optional(),
+    how: z.string().trim().max(TC_REFERRAL_MARK_SENT_NOTE_MAX).optional(),
+  })
+  .strict()
+  .refine((v) => v.method !== undefined || (v.how ?? "") !== "", { message: "Say how it was sent", path: ["how"] });
 export type TcReferralMarkSentRequest = z.infer<typeof TcReferralMarkSentRequest>;
+
+/**
+ * The history line a mark-sent writes. Without a choice it is exactly what it
+ * always was ("Sent outside the app: <how>"); with one, the label rides in
+ * brackets. Pure; the server writes it, so the timeline needs no new reader.
+ */
+export function referralMarkSentNote(body: { method?: TcReferralSentMethod; how?: string }): string {
+  const how = (body.how ?? "").trim();
+  if (!body.method) return `Sent outside the app: ${how}`;
+  const label = TC_REFERRAL_SENT_METHOD_LABELS[body.method];
+  return how ? `Sent outside the app (${label}): ${how}` : `Sent outside the app (${label})`;
+}
 
 /** POST mark-acknowledged / mark-patient-seen / close — an optional note. */
 export const TcReferralMarkRequest = z.object({ note: z.string().trim().max(300).optional() }).strict();
@@ -1017,6 +1204,8 @@ const NON_MOVE_VERBS: readonly TcReferralEventVerb[] = [
   ...TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   // R6.10: a chart note written; the status stays where it is.
   ...TC_REFERRAL_CHART_NOTE_EVENT_VERBS,
+  // SP-1a: the specialist viewed the secure page; the status stays where it is.
+  ...TC_REFERRAL_PAGE_EVENT_VERBS,
 ];
 
 /** Did this history row move the status? (Pre-R6 rows carry no verb and always did.) */
@@ -1082,6 +1271,22 @@ export function referralResponses(events: readonly TcReferralEvent[] | undefined
         }
       : null,
   };
+}
+
+/**
+ * SP-1a: the specialist's FIRST view of the secure page since the referral was
+ * last sent (one page_viewed row per send), or null. Events are oldest first.
+ * Pure; the server derives the list field with it.
+ */
+export function referralViewed(events: readonly TcReferralEvent[] | undefined): TcReferralViewed | null {
+  const list = events ?? [];
+  let start = 0;
+  list.forEach((e, i) => {
+    const intoSent = e.verb ? SENT_VERBS.includes(e.verb) : e.toStatus === "sent" && e.fromStatus !== "sent";
+    if (intoSent) start = i;
+  });
+  const view = list.slice(start).find((e) => e.verb === "page_viewed");
+  return view ? { at: view.at } : null;
 }
 
 // ── R6.9: correspondence ────────────────────────────────────────────────────
@@ -1286,13 +1491,24 @@ export function referralChartNoteDraft(
 }
 
 /**
+ * SP-1a: the day the specialist viewed the secure page ("Nov 30"), in the
+ * offices' time zone (both are Central), so a late-evening view is not shown
+ * as the next day. The ISO instant back when it does not parse. Pure.
+ */
+export function referralViewedDate(at: string): string {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return at;
+  return new Date(t).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" });
+}
+
+/**
  * What a referral's card says about the responses, without opening it — two
  * badges and one quiet line, each null when there is nothing to say:
  *   received       "Received": the specialist confirmed (link or staff)
  *   scheduled      "Patient scheduled <date>": a scheduled_date exists,
  *                  whoever gave it
  *   patientEmail   the patient email's outcome, in the history's own words
- * Pure.
+ * Pure. (SP-1a's "Viewed <date>" badge is referralViewedBadge, beside it.)
  */
 export function referralResponseBadges(r: {
   received?: TcReferralReceived | null;
@@ -1311,6 +1527,11 @@ export function referralResponseBadges(r: {
     scheduled: r.scheduledDate ? `Patient scheduled ${referralDateLabel(r.scheduledDate)}` : null,
     patientEmail: mail ? (mail.status === "sent" ? "Patient emailed." : mail.note) : null,
   };
+}
+
+/** SP-1a: the card's "Viewed <date>" badge, or null when the secure page was not opened since the send. Pure. */
+export function referralViewedBadge(r: { viewed?: TcReferralViewed | null }): string | null {
+  return r.viewed ? `Viewed ${referralViewedDate(r.viewed.at)}` : null;
 }
 
 /** The submitter's line for a referral the doctor sent back. Pure. */

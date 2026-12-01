@@ -9,7 +9,8 @@
  *                      (sections of the TC settings page), Print templates,
  *                      Users & roles
  *   Module settings    Treatment Coordinator (the TC settings page, moved to
- *                      /admin/tc/settings), Voice (Agent Builder, Scheduling,
+ *                      /admin/tc/settings), Patient emails (the TC email
+ *                      library's wording, EL-1), Voice (Agent Builder, Scheduling,
  *                      and the call-notification toggles), RCM (the posting
  *                      switch and its shadow comparison)
  *

@@ -30,7 +30,7 @@
  * itself without `rcm.settings`.
  */
 import type { LucideIcon } from "lucide-react";
-import { Bot, BookOpen, Building2, CalendarClock, MapPin, Printer, Send, Stethoscope, Users } from "lucide-react";
+import { Bot, BookOpen, Building2, CalendarClock, Mail, MapPin, Printer, Send, Stethoscope, Users } from "lucide-react";
 import { canVisit } from "@/lib/permissions";
 import { hasModule, type ModuleId } from "@/lib/modules";
 import { tcSettingsHref } from "@/features/tc/settings/paths";
@@ -123,6 +123,21 @@ export const HUB_CARDS: readonly HubCard[] = [
     icon: BookOpen,
     title: "Treatment Coordinator settings",
     detail: "Pricing, financing, stages, the library, notifications and more",
+    module: "tc",
+    checkRoute: true,
+  },
+  {
+    // EL-1: the patient email library's wording + preview. EL-2 moved it into
+    // the Treatment Coordinator block: the library is doctor-reviewed and
+    // nurture campaigns draft from it, so it is TC configuration like the rest.
+    // tc.full route, checked like the TC cards.
+    id: "patient-emails",
+    group: "module",
+    subgroup: "Treatment Coordinator",
+    href: "/admin/patient-emails",
+    icon: Mail,
+    title: "Patient email library",
+    detail: "The wording of treatment follow-up emails, per office, with a live preview. Nurture campaigns can draft from it",
     module: "tc",
     checkRoute: true,
   },

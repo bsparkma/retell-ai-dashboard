@@ -59,6 +59,7 @@ import { CHART_NOTES_UNKNOWN_COPY, chartNoteFinalText } from "@/features/tc/refe
 import { TcApiError } from "@/features/tc/api";
 import {
   TC_REFERRAL_ALL_EVENT_VERBS,
+  TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_CHART_MILESTONES,
   TC_REFERRAL_R69_EVENT_VERBS,
   TcReferral as TcReferralSchema,
@@ -208,7 +209,10 @@ describe("1: the shared pieces", () => {
   });
 
   it("the verb is the last event verb and never a move: it hides no return and clears no failed send", () => {
-    expect([...TC_REFERRAL_ALL_EVENT_VERBS]).toEqual([...TC_REFERRAL_R69_EVENT_VERBS, "chart_note_written"]);
+    // SP-1a (disclosed edit): chart_note_written is the last verb of R6.10's
+    // frozen list; the live list now ends with page_viewed.
+    expect([...TC_REFERRAL_R610_EVENT_VERBS]).toEqual([...TC_REFERRAL_R69_EVENT_VERBS, "chart_note_written"]);
+    expect([...TC_REFERRAL_ALL_EVENT_VERBS]).toEqual([...TC_REFERRAL_R610_EVENT_VERBS, "page_viewed"]);
     const ret = [ev({ verb: "return", fromStatus: "pending_signoff", toStatus: "draft", note: "Which tooth?" })];
     const chart = ev({ verb: "chart_note_written", chartNote: { milestone: "sent", commLogNum: 1, commType: 491 } });
     expect(referralLastReturn([...ret, chart])).toEqual(referralLastReturn(ret));

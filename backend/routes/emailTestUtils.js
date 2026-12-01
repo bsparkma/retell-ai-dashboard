@@ -6,7 +6,8 @@
  * Boots, over one ephemeral HTTP server and one FakeTenantDb, exactly what
  * server.js mounts for email: the body parsers (raw capture on both), the
  * PUBLIC unsubscribe router at /api/webhooks/email, (R5b) the PUBLIC referral
- * link router at /api/webhooks/referral-link, then the signed-in /api/tc
+ * link router at /api/webhooks/referral-link, (SP-1a) the PUBLIC secure
+ * referral page at /api/webhooks/referral-page, then the signed-in /api/tc
  * stack (tenantContext + requireModule('tc')). The registry is stubbed and ACS
  * is a FAKE transport that records every request; nothing reaches a network.
  *
@@ -79,9 +80,10 @@ function applyEnv(env) {
  *           acsStatus?: string, acsPolls?: Array<object|Error>, now?: Date,
  *           linkLimits?: { perClientMax?: number, allClientsMax?: number } }} [opts]
  *   `linkLimits` (R5b): the referral link router's rate limits; a fresh router
- *   (fresh buckets) per boot either way.
+ *   (fresh buckets) per boot either way. `pageLimits` (SP-1a): the same for
+ *   the secure referral page.
  */
-async function bootEmailApp({ env = {}, modules = ['tc'], tenant, acsStatus = 'Succeeded', acsPolls = [], now = DAY, linkLimits = {} } = {}) {
+async function bootEmailApp({ env = {}, modules = ['tc'], tenant, acsStatus = 'Succeeded', acsPolls = [], now = DAY, linkLimits = {}, pageLimits = {} } = {}) {
   applyEnv(env);
 
   const db = new FakeTenantDb();
@@ -149,6 +151,7 @@ async function bootEmailApp({ env = {}, modules = ['tc'], tenant, acsStatus = 'S
   app.use(express.urlencoded({ extended: true, verify: (req, _res, buf) => { if (buf && buf.length) req.rawBody = buf.toString('utf8'); } }));
   app.use('/api/webhooks/email', require('./emailWebhooks'));
   app.use('/api/webhooks/referral-link', require('./referralLinkWebhooks').createReferralLinkRouter(linkLimits));
+  app.use('/api/webhooks/referral-page', require('./referralPageWebhooks').createReferralPageRouter(pageLimits));
   app.use('/api', (req, _res, next) => {
     req.user = { email: 'tc@carein.ai', name: 'TC User', tenantId: 'x' };
     next();

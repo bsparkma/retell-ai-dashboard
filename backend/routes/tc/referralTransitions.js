@@ -116,8 +116,10 @@ function refusal(row, verb) {
  *        TC (the hygiene visit, a call) passes the office IT derived.
  * @returns {Promise<{ status: number, body: object }>}
  */
-async function applyVerb(req, { referralId, verb, note = '', office = req.tcOffice, verbal = null }) {
-  const outcome = await withTenantTx(req, (client) => moveInTx(req, client, { office, referralId, verb, note, verbal }));
+async function applyVerb(req, { referralId, verb, note = '', office = req.tcOffice, verbal = null, sentMethod = null }) {
+  const outcome = await withTenantTx(req, (client) =>
+    moveInTx(req, client, { office, referralId, verb, note, verbal, sentMethod })
+  );
   return answer(req, outcome, { referralId, verb, office });
 }
 
@@ -129,11 +131,13 @@ const VERBAL_VERBS = Object.freeze(['approve', 'decline', 'return']);
  * create and submit atomically (item 54). Returns { missing } | { refused: row }
  * | { moved: true }; the caller decides what a refusal does to its transaction.
  */
-async function moveInTx(req, client, { office, referralId, verb, note = '', verbal = null }) {
+async function moveInTx(req, client, { office, referralId, verb, note = '', verbal = null, sentMethod = null }) {
   // R5: a send is recorded only by referralSend.js, after ACS accepted the
   // email. Nothing may claim one through a generic move.
   if (verb === 'send') throw new Error('referralTransitions: `send` moves only through referralSend.js');
   if (verbal && !VERBAL_VERBS.includes(verb)) throw new Error(`referralTransitions: \`${verb}\` cannot be a verbal sign-off`);
+  // RF-1b: how it went is said only on a mark-sent (the DB CHECK agrees).
+  if (sentMethod && verb !== 'mark_sent') throw new Error(`referralTransitions: \`${verb}\` cannot carry a sent method`);
   const actor = actorEmail(req);
   const at = clock().toISOString();
   const row = await store.findReferral(client, office, referralId);
@@ -184,6 +188,9 @@ async function moveInTx(req, client, { office, referralId, verb, note = '', verb
     // page (the public routes are unchanged; their token simply no longer
     // exists). The patient's unsubscribe link is not a link token and stays.
     await store.deleteLinkTokens(client, office, referralId);
+    // (SP-1a) And the secure page link: the same neutral page from now on
+    // (its codes go with it, ON DELETE CASCADE).
+    await store.deletePageTokens(client, office, referralId);
   }
   const autoApproved = verb === 'submit' && to === 'approved';
   await store.insertEvent(client, {
@@ -196,6 +203,7 @@ async function moveInTx(req, client, { office, referralId, verb, note = '', verb
     note: autoApproved ? "Sign-off isn't required for this office" : note,
     verb,
     ...(doctor ? { verbal: doctor } : {}),
+    ...(sentMethod ? { sentMethod } : {}),
   });
   // Inside the transaction ON PURPOSE: a failed audit write throws, and the
   // throw rolls the status change and its event back. A verbal OK's row

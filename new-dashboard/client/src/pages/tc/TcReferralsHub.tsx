@@ -155,6 +155,7 @@ import {
   referralSendBlocker,
   referralStatusAge,
   type TcReferral,
+  type TcReferralSentMethod,
   type TcReferralAttachment,
   type TcReferralDirectoryEntry,
   type TcReferralHubQuery,
@@ -575,10 +576,21 @@ async function runSend(office: OfficeId, referralId: string): Promise<void> {
  * route (with the note only when there is one). Reopen is not a move here —
  * it opens the edit form.
  */
-export function runHubMove(office: OfficeId, referralId: string, action: HubAction, note: string): Promise<TcReferral> {
+export function runHubMove(
+  office: OfficeId,
+  referralId: string,
+  action: HubAction,
+  note: string,
+  /** RF-1b: mark sent only — how it went, when staff said. */
+  sentMethod?: TcReferralSentMethod,
+): Promise<TcReferral> {
   const verb = action.verb;
   if (verb === "reopen") return Promise.reject(new Error("reopen opens the edit form; it is not a move"));
-  if (isMarkVerb(verb)) return markReferral(office, referralId, verb, note);
+  if (isMarkVerb(verb)) {
+    return verb === "mark_sent" && sentMethod
+      ? markReferral(office, referralId, verb, note, sentMethod)
+      : markReferral(office, referralId, verb, note);
+  }
   return note ? referralVerb(office, referralId, verb, note) : referralVerb(office, referralId, verb);
 }
 
@@ -622,11 +634,11 @@ export function CardMove({
   const plan = hubActionPlan(r.status, viewer, signoffRequired);
   if (plan.actions.length === 0) return null;
 
-  async function move(action: HubAction, note: string) {
+  async function move(action: HubAction, note: string, sentMethod?: TcReferralSentMethod) {
     setBusy(true);
     setError(null);
     try {
-      const next = await runHubMove(office, r.referralId, action, note);
+      const next = await runHubMove(office, r.referralId, action, note, sentMethod);
       toast.success(hubMoveDoneLine(action, next));
       onDone();
     } catch (e) {
@@ -644,7 +656,7 @@ export function CardMove({
         status={r.status}
         actions={plan.actions}
         busy={busy}
-        onMove={(a, n) => void move(a, n)}
+        onMove={(a, n, m) => void move(a, n, m)}
         onReopen={onReopen}
         placement="card"
       />
@@ -964,11 +976,11 @@ export function HubDetail({
    * through their mark routes, submit / withdraw / cancel through theirs.
    * Reopen never comes here — it is the edit form.
    */
-  function move(action: HubAction, note: string) {
+  function move(action: HubAction, note: string, sentMethod?: TcReferralSentMethod) {
     if (!r) return;
     if (action.verb === "reopen") return;
     // The same call the cards make (runHubMove): one mapping from a choice to its route.
-    void act(() => runHubMove(office, r.referralId, action, note), (next) => hubMoveDoneLine(action, next));
+    void act(() => runHubMove(office, r.referralId, action, note, sentMethod), (next) => hubMoveDoneLine(action, next));
   }
 
   /** Delete a never-sent draft. The panel closes only on the server's yes. */
