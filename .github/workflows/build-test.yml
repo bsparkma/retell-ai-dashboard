@@ -350,6 +350,20 @@ jobs:
           CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
         run: node scripts/referral-secure-page-verify-queries.js
 
+      # RF-2, what a specialist asks for: tenant migration 1796100000000
+      # (tc_referral_directory.requested_items, tc_referrals.requested_items_confirmed).
+      # Through the real stores, in one rolled-back transaction: text[] round-
+      # trips in the fixed order, the office-scoped display read, the route's
+      # subset rule over real rows, both CHECKs (unknown key, NULL element, 2-D
+      # array refused; NOT NULL), and the app role reading and writing both
+      # columns. Then the REAL down() and up(), when it is the newest and no
+      # row holds a list. Leaves the schema as it found it.
+      - name: referral requested items verification (real CHECKs, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/referral-requested-items-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:

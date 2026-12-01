@@ -77,6 +77,46 @@ async function directoryProblem(q, office, entryId) {
 }
 
 /**
+ * RF-2: the confirmed checklist a save sends, against the CHOSEN directory
+ * entry as it stands now (read with `q`, so inside the caller's transaction,
+ * office-scoped). Every key must be one that entry asks for; with no entry
+ * chosen the list must be empty. null when fine, else [400, message, code].
+ * Never a reason to refuse a SUBMIT: an unticked item is the client's warning,
+ * not the server's refusal — this only checks what is ticked.
+ *
+ * @param {object} q
+ * @param {string} office
+ * @param {string|null} entryId
+ * @param {string[]} confirmed
+ */
+async function confirmedItemsProblem(q, office, entryId, confirmed) {
+  if (!confirmed || confirmed.length === 0) return null;
+  if (!entryId) {
+    return [400, 'Pick a specialist before ticking what they ask for', 'REQUESTED_ITEMS_WITHOUT_SPECIALIST'];
+  }
+  const entry = await store.findEntry(q, office, entryId);
+  if (!entry) return [404, "That specialist is not in this office's directory", 'DIRECTORY_ENTRY_NOT_FOUND'];
+  const asked = new Set(store.itemsOf(entry.requested_items));
+  const stray = confirmed.filter((k) => !asked.has(k));
+  if (stray.length > 0) {
+    return [400, 'That specialist does not ask for one of the ticked items', 'REQUESTED_ITEM_NOT_ASKED'];
+  }
+  return null;
+}
+
+/**
+ * RF-2: what a save KEEPS when it does not send a checklist (an older client,
+ * or a specialist change through the field edit): the stored confirmations
+ * the (new) entry still asks for. Read with `q`, office-scoped.
+ */
+async function keptConfirmedItems(q, office, entryId, stored) {
+  if (!entryId) return [];
+  const entry = await store.findEntry(q, office, entryId);
+  if (!entry) return [];
+  return store.itemsOf(stored).filter((k) => store.itemsOf(entry.requested_items).includes(k));
+}
+
+/**
  * Inside a transaction: the draft, its event, its audit row.
  *
  * @param {import('express').Request} req
@@ -89,7 +129,16 @@ async function createDraft(req, client, { office, patient, input, at }) {
   const actor = actorEmail(req);
   const problem = await directoryProblem(client, office, input.directoryEntryId);
   if (problem) return { refusal: problem };
-  const row = await store.insertReferral(client, { office, ...patient, input, actor, at });
+  const confirmed = store.itemsOf(input.requestedItemsConfirmed ?? []);
+  const itemsProblem = await confirmedItemsProblem(client, office, input.directoryEntryId, input.requestedItemsConfirmed ?? []);
+  if (itemsProblem) return { refusal: itemsProblem };
+  const row = await store.insertReferral(client, {
+    office,
+    ...patient,
+    input: { ...input, requestedItemsConfirmed: confirmed },
+    actor,
+    at,
+  });
   if (!row) throw new Error('referral was not stored');
   const referralId = String(row.referral_id);
   await store.insertEvent(client, { office, referralId, from: null, to: 'draft', actor, at, note: '', verb: 'create' });
@@ -120,4 +169,12 @@ async function startReferral(req, { office, patient, input, submit }) {
   return { status: 201, body: { success: true, referral: await transitions.readBack(req, created.referralId, office) } };
 }
 
-module.exports = { entitlementGate, referralsGate, directoryProblem, createDraft, startReferral };
+module.exports = {
+  entitlementGate,
+  referralsGate,
+  directoryProblem,
+  confirmedItemsProblem,
+  keptConfirmedItems,
+  createDraft,
+  startReferral,
+};

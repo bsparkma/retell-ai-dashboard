@@ -119,8 +119,8 @@ router.get(
     const office = req.tcOffice;
     const referrals = await tenantDb.withTenantDb(req, async (pool) => {
       const rows = await store.listReferrals(pool, office, { status: 'pending_signoff', oldestFirst: true });
-      const names = await store.practiceNames(pool, office, rows);
-      return rows.map((r) => store.toReferral(r, names.get(String(r.directory_entry_id)) ?? null));
+      const display = await store.directoryDisplay(pool, office, rows);
+      return rows.map((r) => store.toReferralWithDirectory(r, display));
     });
     await auditTc(req, 'READ', 'tc_referral', null, { office, sourceRef: 'signoff_queue' });
     return res.json({ success: true, referrals });

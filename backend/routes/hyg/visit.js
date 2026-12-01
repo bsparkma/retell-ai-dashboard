@@ -3179,11 +3179,12 @@ router.get(
         sourceKind: 'hyg_visit',
         sourceRef: String(ctx.visit.visitId),
       });
-      const names = await referralStore.practiceNames(pool, office, rows);
+      // The practice name and (RF-2) what the specialist asks for, one query.
+      const display = await referralStore.directoryDisplay(pool, office, rows);
       // R6: a draft the doctor sent back carries the question, for the hygienist.
       const returns = await referralStore.openReturns(pool, office, rows);
       return rows.map((r) => ({
-        ...referralStore.toReferral(r, names.get(String(r.directory_entry_id)) ?? null),
+        ...referralStore.toReferralWithDirectory(r, display),
         returned: returns.get(String(r.referral_id)) ?? null,
       }));
     });
