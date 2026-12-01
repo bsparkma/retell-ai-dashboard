@@ -420,12 +420,13 @@ test('S: the letter, the secure-page notice and the patient notice are identical
 });
 
 test('S: the email send, the letter, and the secure referral page files are byte-untouched and never name the checklist', () => {
-  // sha256 of each file on origin/develop at b98bcbe, before this slice.
+  // sha256 of each file on origin/develop at 23cf671 (after #369, which changed
+  // the two secure-page files), before this slice. This slice touches none of them.
   const PINS = {
     'routes/tc/referralSend.js': 'b8452541e6b2761bfe02498e1f5f6b7ae10482f5a06cdeb79ac20da0aa226773',
     'routes/tc/referralLetterText.js': '0f329e2dc90777a204e28d0fbb7fb06bc1bfe6d9082a95fd6e1f1b74fb81468c',
-    'routes/referralPageWebhooks.js': '5cd6501c82b3b701e2bd99f39b91bf68a293c1cf771b2cb8d27eab196a78ab10',
-    'routes/tc/referralPageStore.js': '9e37bc8d0a83ee313535e62ce8c797e377bb31c029a88a637b9a6e11b08638fd',
+    'routes/referralPageWebhooks.js': 'dfc84a18efd892be80af49886eabb91d1a69de3d28f34f5eca4cad56dbf634c6',
+    'routes/tc/referralPageStore.js': 'ed6acf780df1272282b8013a3f412c193cd3d003e4c37b8d1c41c7cbe40f7731',
   };
   for (const [rel, sha] of Object.entries(PINS)) {
     const bytes = fs.readFileSync(path.join(__dirname, '..', '..', rel));

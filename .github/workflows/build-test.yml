@@ -357,7 +357,10 @@ jobs:
       # subset rule over real rows, both CHECKs (unknown key, NULL element, 2-D
       # array refused; NOT NULL), and the app role reading and writing both
       # columns. Then the REAL down() and up(), when it is the newest and no
-      # row holds a list. Leaves the schema as it found it.
+      # row holds a list — and, while it is down, the secure page verifier's
+      # part F (1795900000000) with part B (1795800000000) nested inside, so
+      # those keep running now that they are no longer the newest. Leaves the
+      # schema as it found it (every migration applied, in file order).
       - name: referral requested items verification (real CHECKs, grants, down/up)
         working-directory: backend
         env:

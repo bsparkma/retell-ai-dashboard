@@ -28,6 +28,14 @@
  *   data). down() drops both columns and CHECKs; up() restores them, their
  *   defaults and their CHECKs.
  *
+ *   NESTED, the way #369's part F nests part B: while this migration is DOWN,
+ *   1795900000000 is the newest again, so the secure page verifier's part F
+ *   (1795900000000 down → up) runs, and inside it part B (1795800000000 down →
+ *   up). Without this, adding 1796100000000 would make both of them SKIP. Each
+ *   reports ran / skipped below; a refusal to run (their own data guards) is
+ *   reported, never hidden. If anything throws part-way, every pending
+ *   migration is re-applied before the error propagates.
+ *
  * NO OPEN DENTAL, NO BLOB, NO EMAIL. Every value is a synthetic literal; PatNum
  * 12827 is the roland test fixture.
  *
@@ -41,6 +49,10 @@ const { randomUUID } = require('node:crypto');
 const { Client } = require('pg');
 
 const store = require('../routes/tc/referralStore');
+// The secure page verifier's own down/up parts (1795900000000's part F, which
+// nests 1795800000000's part B). Run while THIS migration is down, they stay
+// proven instead of SKIPping because a newer migration landed (see part B).
+const securePage = require('./referral-secure-page-verify-queries');
 const { confirmedItemsProblem, keptConfirmedItems } = require('../routes/tc/referralCreate');
 
 const SELF = '1796100000000_tc_referral_requested_items';
@@ -246,16 +258,21 @@ function runner() {
   return typeof mod === 'function' ? mod : mod.default;
 }
 
-async function migrate(databaseUrl, direction) {
+async function migrate(databaseUrl, direction, count = 1) {
   await runner()({
     databaseUrl,
     dir: path.join(__dirname, '..', 'migrations-tenant'),
     migrationsTable: 'pgmigrations',
     direction,
-    count: 1,
+    count,
     singleTransaction: true,
     log: () => {},
   });
+}
+
+/** Re-apply every pending tenant migration (the failure path's restore). */
+async function upAll(databaseUrl) {
+  await migrate(databaseUrl, 'up', Infinity);
 }
 
 async function columns(client) {
@@ -290,10 +307,27 @@ async function partB(client, databaseUrl) {
     return false;
   }
 
-  await migrate(databaseUrl, 'down');
-  assert.deepEqual(await columns(client), [], 'down() drops both columns');
-  assert.deepEqual(await checks(client), [], 'down() drops both CHECKs');
-  console.log('  ok  down() drops both columns and both CHECKs');
+  const nested = { f: false, b: false };
+  try {
+    await migrate(databaseUrl, 'down');
+    assert.deepEqual(await columns(client), [], 'down() drops both columns');
+    assert.deepEqual(await checks(client), [], 'down() drops both CHECKs');
+    console.log('  ok  down() drops both columns and both CHECKs');
+
+    // Nested: the older migrations' own down/up, while this one is down.
+    assert.equal(await securePage.newest(client), securePage.TENANT_FIX3, `with ${SELF} down, ${securePage.TENANT_FIX3} is the newest`);
+    const runB = async () => {
+      console.log(`  nested, secure page part B (${securePage.TENANT_SELF} down → up):`);
+      nested.b = await securePage.partB(client, databaseUrl);
+    };
+    console.log(`  nested, secure page part F (${securePage.TENANT_FIX3} down → up):`);
+    nested.f = await securePage.partF(client, databaseUrl, runB);
+    if (!nested.f) await runB();
+    assert.equal(await securePage.newest(client), securePage.TENANT_FIX3, 'the nested parts left 1795900000000 applied and newest');
+  } catch (err) {
+    await upAll(databaseUrl).catch(() => {});
+    throw err;
+  }
 
   await migrate(databaseUrl, 'up');
   const cols = await columns(client);
@@ -313,7 +347,7 @@ async function partB(client, databaseUrl) {
     await client.query('ROLLBACK');
   }
   console.log('  ok  up() again restored both columns (NOT NULL, default {}) and both CHECKs');
-  return true;
+  return nested;
 }
 
 async function main() {
@@ -329,7 +363,11 @@ async function main() {
     const a = await partA(client);
     console.log(`Part B (${SELF} down → up):`);
     const b = await partB(client, databaseUrl);
-    console.log(`referral requested items verification passed: ${a.length} part-A checks; down/up ${b ? 'verified' : 'SKIPPED'}`);
+    const word = (ran) => (ran ? 'verified' : 'SKIPPED');
+    console.log(
+      `referral requested items verification passed: ${a.length} part-A checks; down/up ${word(b)}` +
+        `; nested secure page part F (1795900000000) ${word(b && b.f)}; nested part B (1795800000000) ${word(b && b.b)}`
+    );
   } finally {
     await client.end();
   }
