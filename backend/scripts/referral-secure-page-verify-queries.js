@@ -44,12 +44,6 @@
  *   a COMMITTED synthetic NULL-hash code row, down() REFUSES and changes
  *   nothing; without it, down() restores NOT NULL and the original CHECK;
  *   part B runs while it is down; up() makes the column nullable again.
- * TENANT, PART G (HN-1) — when 1796200000000_hyg_note_lines is the newest
- *   applied tenant migration and hyg_note_lines is EMPTY: its REAL down()
- *   (the table goes), then part F (and through it part B) runs against
- *   1795900000000 as the newest, then its REAL up() (the table is back). So a
- *   newer, unrelated migration cannot make F and B SKIP. A database that holds
- *   any office note line is never migrated down: G SKIPs, and says so.
  * CONTROL, PART C — one transaction, rolled back: office_setting accepts the
  *   new key (a boolean) and still refuses an unknown one; public_link_index
  *   accepts a referral_page row WITH an expiry, refuses one without, and stays
@@ -77,11 +71,6 @@ const TENANT_SELF = '1795800000000_tc_referral_secure_page';
 const CONTROL_SELF = '1789900000000_referral_secure_page_control';
 /** (fix round 3) The transactional code email's migration: unsubscribe_token_hash nullable. */
 const TENANT_FIX3 = '1795900000000_tc_referral_page_codes_transactional';
-/**
- * (HN-1) The next tenant migration above FIX3: hyg_note_lines. While it is the
- * newest, part G takes it down so parts F and B still run, then brings it up.
- */
-const TENANT_HN1 = '1796200000000_hyg_note_lines';
 const ACTOR = 'verify@fixture.invalid';
 const ADDRESS = 'referrals@verify-endo.example.test';
 const APP_ROLE = (process.env.AUDIT_APP_ROLE || 'carein_app').trim();
@@ -520,41 +509,6 @@ async function nullableAndCheck(client) {
 }
 
 /**
- * PART G (HN-1) — peel 1796200000000_hyg_note_lines off the top so the parts
- * below it still prove their own migrations, the nesting fix round 3 used for
- * part B. `inner` runs while HN-1 is down. Only when HN-1 is the newest applied
- * tenant migration and its table is empty — otherwise it SKIPs, changing
- * nothing, and `inner` runs as it would have without it.
- * @returns {Promise<boolean>} whether HN-1 was taken down and brought back
- */
-async function partG(client, databaseUrl, inner) {
-  if ((await newest(client)) !== TENANT_HN1) {
-    console.log(`  SKIP: the newest applied tenant migration is not ${TENANT_HN1}; nothing to peel`);
-    await inner();
-    return false;
-  }
-  const busy = await client.query('SELECT count(*)::int AS n FROM hyg_note_lines');
-  if (busy.rows[0].n > 0) {
-    console.log('  SKIP: this database holds office note lines; refusing to migrate it down (parts F and B will SKIP too)');
-    await inner();
-    return false;
-  }
-  await migrate(databaseUrl, 'migrations-tenant', 'down');
-  assert.equal(await tableExists(client, 'hyg_note_lines'), false, 'HN-1 down() removed its table');
-  assert.equal(await newest(client), TENANT_FIX3, 'with HN-1 down, fix round 3 is the newest');
-  console.log(`  ok  ${TENANT_HN1} down(): parts F and B run beneath it`);
-  try {
-    await inner();
-  } finally {
-    await migrate(databaseUrl, 'migrations-tenant', 'up');
-  }
-  assert.equal(await tableExists(client, 'hyg_note_lines'), true, 'HN-1 up() restored its table');
-  assert.equal(await newest(client), TENANT_HN1);
-  console.log(`  ok  ${TENANT_HN1} up() again: the schema is as it was found`);
-  return true;
-}
-
-/**
  * PART F (fix round 3) — 1795900000000's REAL down() and up(), only when it is
  * the newest applied tenant migration and no NULL-hash code row exists:
  *   - with a COMMITTED synthetic NULL-hash code row, down() REFUSES and the
@@ -741,16 +695,9 @@ async function main() {
       console.log(`Tenant, part B (${TENANT_SELF} down → up):`);
       b = await partB(tenant, tenantUrl);
     };
-    // (HN-1) Part G takes 1796200000000 down first, so part F (and through it
-    // part B) runs against 1795900000000 as the newest.
-    let f = false;
-    const runF = async () => {
-      console.log(`Tenant, part F (${TENANT_FIX3} down → up):`);
-      f = await partF(tenant, tenantUrl, runB);
-      if (!f) await runB();
-    };
-    console.log(`Tenant, part G (${TENANT_HN1} peeled off the top):`);
-    const g = await partG(tenant, tenantUrl, runF);
+    console.log(`Tenant, part F (${TENANT_FIX3} down → up):`);
+    const f = await partF(tenant, tenantUrl, runB);
+    if (!f) await runB();
     console.log('Tenant, part E (the wrong-try limit under real concurrency):');
     const e = await partE(tenant, tenantUrl);
     console.log('Control, part C (one transaction, rolled back):');
@@ -758,7 +705,7 @@ async function main() {
     console.log(`Control, part D (${CONTROL_SELF} down → up):`);
     const d = await partD(control, controlUrl);
     console.log(
-      `referral secure page verification passed: ${a.length + c.length + e} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; fix-3 tenant down/up ${f ? 'verified' : 'SKIPPED'}; HN-1 peel ${g ? 'done' : 'not needed or SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
+      `referral secure page verification passed: ${a.length + c.length + e} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; fix-3 tenant down/up ${f ? 'verified' : 'SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
     );
   } finally {
     await tenant.end();

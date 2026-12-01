@@ -16,9 +16,12 @@
  *       DEL; the PK refuses a second row for the same office + trigger
  *     · the CHECK's trigger literals equal the contract's HYG_NOTE_LINE_TRIGGERS
  *     · carein_app: SELECT / INSERT / UPDATE work, DELETE is refused
- *   Part B — when 1796200000000 is the newest applied migration: the REAL
- *     down() (table gone) and up() (table back, takes a row). Leaves the schema
- *     as it found it.
+ *   Part B — when 1796200000000 is the newest applied migration and the table
+ *     is empty: the REAL down() (table gone); then, NESTED while it is down,
+ *     the requested-items verifier's part B (1796100000000 down → up), which
+ *     itself nests the secure page parts F (1795900000000) and B
+ *     (1795800000000) — so adding HN-1 makes none of them SKIP; then the REAL
+ *     up() (table back, takes a row). Leaves the schema as it found it.
  *
  * Synthetic wording only; no patient data is involved anywhere.
  */
@@ -29,6 +32,10 @@ const { Client } = require('pg');
 
 const contract = require('../hyg/contract.gen.cjs');
 const store = require('../services/hyg/noteLineStore');
+// The migration directly below this one. Its verifier's down/up (which itself
+// nests the secure page parts F and B) runs NESTED inside this one's, so none
+// of them SKIPs now that HN-1 is the newest.
+const requestedItems = require('./referral-requested-items-verify-queries');
 
 const SELF = '1796200000000_hyg_note_lines';
 const ACTOR = 'verify@fixture.invalid';
@@ -175,9 +182,28 @@ async function partB(client, databaseUrl) {
     console.log('  SKIP down/up: this database already holds office note lines; refusing to migrate it down');
     return false;
   }
-  await migrate(databaseUrl, 'down');
-  assert.equal(await tableExists(client), false);
-  console.log('  ok  down(): the table is removed');
+  let nested = { r: false, f: false, b: false };
+  try {
+    await migrate(databaseUrl, 'down');
+    assert.equal(await tableExists(client), false);
+    console.log('  ok  down(): the table is removed');
+
+    // Nested: the older migrations' own down/up, while this one is down.
+    const below = await client.query('SELECT name FROM pgmigrations ORDER BY run_on DESC, id DESC LIMIT 1');
+    assert.equal(below.rows[0].name, requestedItems.SELF, `with ${SELF} down, ${requestedItems.SELF} is the newest`);
+    console.log(`  nested, requested items part B (${requestedItems.SELF} down → up, with secure page F → B inside):`);
+    const r = await requestedItems.partB(client, databaseUrl);
+    nested = { r: Boolean(r), f: Boolean(r && r.f), b: Boolean(r && r.b) };
+    const after = await client.query('SELECT name FROM pgmigrations ORDER BY run_on DESC, id DESC LIMIT 1');
+    assert.equal(after.rows[0].name, requestedItems.SELF, `the nested parts left ${requestedItems.SELF} applied and newest`);
+  } catch (err) {
+    // Never leave the schema half-migrated: bring everything back up.
+    await runner()({
+      databaseUrl, dir: path.join(__dirname, '..', 'migrations-tenant'), migrationsTable: 'pgmigrations',
+      direction: 'up', singleTransaction: true, log: () => {},
+    }).catch(() => {});
+    throw err;
+  }
   await migrate(databaseUrl, 'up');
   assert.equal(await tableExists(client), true);
   await client.query('BEGIN');
@@ -187,7 +213,7 @@ async function partB(client, databaseUrl) {
     await client.query('ROLLBACK');
   }
   console.log('  ok  up() again: the table is back and takes a row');
-  return true;
+  return nested;
 }
 
 async function main() {
@@ -203,7 +229,12 @@ async function main() {
     const a = await partA(client);
     console.log(`Part B (${SELF} down → up):`);
     const b = await partB(client, databaseUrl);
-    console.log(`hyg note lines verification passed: ${a.length} part-A checks; down/up ${b ? 'verified' : 'SKIPPED'}`);
+    const word = (ran) => (ran ? 'verified' : 'SKIPPED');
+    console.log(
+      `hyg note lines verification passed: ${a.length} part-A checks; down/up ${word(b)}` +
+        `; nested requested items (1796100000000) ${word(b && b.r)}` +
+        `; nested secure page part F (1795900000000) ${word(b && b.f)}; nested part B (1795800000000) ${word(b && b.b)}`
+    );
   } finally {
     await client.end();
   }
