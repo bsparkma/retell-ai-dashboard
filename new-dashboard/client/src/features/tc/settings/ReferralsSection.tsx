@@ -8,6 +8,8 @@
  *    RF-1: each specialist may carry their own BLANK referral form or card
  *    (PDF, PNG, JPEG, ≤ 10 MB). Replacing it keeps the old version on the
  *    server; View opens it in a side panel.
+ *    RF-2: and what they ASK FOR with a referral, ticked from a fixed list of
+ *    ten; the referral form then shows the same items as a checklist.
  *  - the two REFERRAL POLICIES for this office: Dr. sign-off required, and
  *    auto-send on approval. A practice admin changes them; everyone else sees
  *    what is in force and why.
@@ -50,6 +52,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { tcErrorMessage } from "@/features/tc/api";
 import { ReferralTemplatesCard } from "@/features/tc/settings/ReferralTemplatesCard";
 import { SpecialistFormPanel } from "@/features/tc/referrals/SpecialistFormPanel";
+import { RequestedItemsChecklist } from "@/features/tc/referrals/RequestedItems";
 import {
   createDirectoryEntry,
   deleteDirectoryEntry,
@@ -65,7 +68,9 @@ import type { OfficeId } from "@shared/tc/contract";
 import {
   TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
   TC_REFERRAL_DIRECTORY_FORM_TYPES,
+  TC_REFERRAL_REQUESTED_ITEMS,
   TcReferralDirectoryInput,
+  type TcReferralRequestedItem,
   type TcReferralDirectoryEntry,
   type TcReferralPolicy,
   type TcReferralSettingsResponse,
@@ -85,6 +90,7 @@ interface Draft {
   notes: string;
   preferredFormatNotes: string;
   active: boolean;
+  requestedItems: TcReferralRequestedItem[];
 }
 
 const EMPTY: Draft = {
@@ -98,6 +104,7 @@ const EMPTY: Draft = {
   notes: "",
   preferredFormatNotes: "",
   active: true,
+  requestedItems: [],
 };
 
 function draftOf(e: TcReferralDirectoryEntry): Draft {
@@ -112,6 +119,8 @@ function draftOf(e: TcReferralDirectoryEntry): Draft {
     notes: e.notes,
     preferredFormatNotes: e.preferredFormatNotes,
     active: e.active,
+    // `?? []`: an object built without the contract's default reads as none.
+    requestedItems: [...(e.requestedItems ?? [])],
   };
 }
 
@@ -131,7 +140,7 @@ function validate(d: Draft): { ok: true; input: TcReferralDirectoryInput } | { o
   return { ok: false, errors };
 }
 
-const TEXT_FIELDS: { key: Exclude<keyof Draft, "active" | "notes" | "preferredFormatNotes">; label: string; type?: string; required?: boolean }[] = [
+const TEXT_FIELDS: { key: Exclude<keyof Draft, "active" | "notes" | "preferredFormatNotes" | "requestedItems">; label: string; type?: string; required?: boolean }[] = [
   { key: "practiceName", label: "Practice name", required: true },
   { key: "specialistName", label: "Specialist" },
   { key: "specialty", label: "Specialty" },
@@ -180,7 +189,7 @@ function EntryDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => (!o ? onCancel() : undefined)}>
-      <DialogContent className="max-w-xl" data-testid="tc-referral-entry-dialog">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto" data-testid="tc-referral-entry-dialog">
         <DialogHeader>
           <DialogTitle>{editing ? "Edit specialist" : "Add a specialist"}</DialogTitle>
           <DialogDescription>Only the practice name is required. Fill in what you know.</DialogDescription>
@@ -210,6 +219,17 @@ function EntryDialog({
               placeholder="e.g. PDF with the periapical X-ray"
               value={draft.preferredFormatNotes}
               onChange={(e) => set("preferredFormatNotes", e.target.value)}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <RequestedItemsChecklist
+              idPrefix="ref-asks"
+              legend="What they ask for"
+              items={TC_REFERRAL_REQUESTED_ITEMS}
+              checked={draft.requestedItems}
+              onChange={(v) => set("requestedItems", v)}
+              disabled={saving}
+              testId="tc-referral-entry-asks"
             />
           </div>
           <div className="sm:col-span-2 space-y-1">

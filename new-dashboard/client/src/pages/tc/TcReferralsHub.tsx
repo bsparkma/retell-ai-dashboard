@@ -132,6 +132,7 @@ import {
 import { AddAttachments } from "@/features/tc/referrals/AddAttachments";
 import { NewHubReferral } from "@/features/tc/referrals/NewHubReferral";
 import { ReferralFieldsForm, type ReferralFieldsChange } from "@/features/tc/referrals/ReferralFieldsForm";
+import { RequestedItemsLine } from "@/features/tc/referrals/RequestedItems";
 import { ReferralTimeline } from "@/features/tc/referrals/ReferralTimeline";
 import { listActiveProviders } from "@/features/tc/providers/providersApi";
 import { OfficeId as OfficeIdSchema, type OfficeId } from "@shared/tc/contract";
@@ -1061,6 +1062,8 @@ export function HubDetail({
               <dd>{TC_REFERRAL_URGENCY_LABELS[r.urgency]}</dd>
               <dt className="text-muted-foreground">Referring</dt>
               <dd>{r.referringProvider || "—"}</dd>
+              {/* RF-2: what the specialist asks for (live), and what was confirmed. Read only. */}
+              <RequestedItemsLine requested={r.requestedItems ?? []} confirmed={r.requestedItemsConfirmed ?? []} />
               <dt className="text-muted-foreground">Notes</dt>
               <dd className="whitespace-pre-wrap">{r.narrative || "—"}</dd>
               {r.doctorNote && (

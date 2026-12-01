@@ -48,7 +48,8 @@ import {
   uploadReferralAttachment,
 } from "@/features/tc/referrals/referralsApi";
 import { AttachmentZone } from "@/features/tc/referrals/AttachmentZone";
-import { SpecialistFormLink } from "@/features/tc/referrals/SpecialistFormPanel";
+import { SpecialistFormLink, SpecialistFormPane } from "@/features/tc/referrals/SpecialistFormPanel";
+import { RequestedItemsChecklist } from "@/features/tc/referrals/RequestedItems";
 import {
   REFERRAL_DIALOG_BODY_CLASS,
   REFERRAL_DIALOG_CONTENT_CLASS,
@@ -66,14 +67,18 @@ import {
   TC_REFERRAL_URGENCY_LABELS,
   TcReferralInput,
   TcReferralUrgency,
+  keepAskedFor,
   referralChipTop,
   referralLastContactLine,
   referralResponseBadges,
   referralViewedBadge,
   referralReturnedLine,
+  uncheckedAskedFor,
+  uncheckedConfirmText,
   type TcReferral,
   type TcReferralAttachment,
   type TcReferralDirectoryEntry,
+  type TcReferralRequestedItem,
   type TcReferralStatus,
   type TcReferralTeeth,
 } from "@shared/tc/referrals";
@@ -293,6 +298,8 @@ interface Draft {
   wholeMouth: boolean;
   urgency: TcReferralUrgency;
   narrative: string;
+  /** RF-2: the picked specialist's asked-for items that are ticked. */
+  requestedItemsConfirmed: TcReferralRequestedItem[];
 }
 
 function draftOf(r: TcReferral | null): Draft {
@@ -305,6 +312,8 @@ function draftOf(r: TcReferral | null): Draft {
     wholeMouth: r?.teeth === "mouth",
     urgency: r?.urgency ?? "routine",
     narrative: r?.narrative ?? "",
+    // `?? []`: an object built without the contract's defaults reads as none.
+    requestedItemsConfirmed: [...(r?.requestedItemsConfirmed ?? [])],
   };
 }
 
@@ -350,15 +359,22 @@ export interface ReferralDialogProps {
   /**
    * RF-1: open the picked specialist's own blank referral form (an object URL
    * over the audited route this surface may read). When the picked entry has a
-   * form on file, "View <practice>'s referral form" opens it in a side panel.
-   * Absent: no link.
+   * form on file, "View <practice>'s referral form" opens it — RF-2: in a pane
+   * BESIDE the fields (below them on a narrow screen), inside this dialog, so
+   * the fields stay typeable. Absent: no link.
    */
   loadSpecialistForm?: (entryId: string) => Promise<string>;
 }
 
 /**
- * The referral form, shared by TC (case + checkout), the hygiene visit and the
- * call detail (items 53/54). It never asks for the patient.
+ * The referral form, shared by TC (case + checkout), the hub's New referral,
+ * the hygiene visit and the call detail (items 53/54). It never asks for the
+ * patient.
+ *
+ * RF-2: when the picked specialist asks for things, "What <practice> asks
+ * for" lists them, ticked = confirmed; switching specialist drops ticks the
+ * new one does not ask for. Submitting with any unticked asks "Send anyway?"
+ * first — a warning, never a block (Save draft never asks).
  */
 export function ReferralDialog({
   open,
@@ -385,12 +401,18 @@ export function ReferralDialog({
   // Once someone types in the notes field (or the referral already had notes),
   // the template stops filling it: a prefill is a starting point, never an overwrite.
   const [notesOwned, setNotesOwned] = useState(false);
+  // RF-2: the specialist's form, shown beside the fields; and the pending
+  // "Send anyway?" (the unticked items), or null.
+  const [formShown, setFormShown] = useState(false);
+  const [confirming, setConfirming] = useState<TcReferralRequestedItem[] | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setD(draftOf(editing));
     setFiles([]);
     setError(null);
+    setFormShown(false);
+    setConfirming(null);
     setTemplate("");
     setNotesOwned((editing?.narrative ?? "").trim() !== "");
     loadDirectory()
@@ -437,14 +459,29 @@ export function ReferralDialog({
   function set<K extends keyof Draft>(k: K, v: Draft[K]) {
     setD((x) => ({ ...x, [k]: v }));
     setError(null);
+    setConfirming(null);
   }
 
   function pickEntry(id: string) {
     const e = entries.find((x) => x.entryId === id);
-    setD((x) => ({ ...x, directoryEntryId: id, specialty: x.specialty || e?.specialty || "" }));
+    setD((x) => ({
+      ...x,
+      directoryEntryId: id,
+      specialty: x.specialty || e?.specialty || "",
+      // RF-2: only ticks the new specialist also asks for survive the switch.
+      requestedItemsConfirmed: keepAskedFor(x.requestedItemsConfirmed, e?.requestedItems ?? []),
+    }));
+    setConfirming(null);
+    // The pane follows the pick: the new specialist's form, or closed when none.
+    if (!e?.form) setFormShown(false);
   }
 
-  function save(submit: boolean) {
+  // RF-2: what the picked specialist asks for (live from the directory).
+  const askedFor: TcReferralRequestedItem[] = chosenEntry?.requestedItems ?? [];
+  const confirmedNow = keepAskedFor(d.requestedItemsConfirmed, askedFor);
+  const paneShown = formShown && !!chosenEntry?.form && !!loadSpecialistForm;
+
+  function save(submit: boolean, sendAnyway = false) {
     const teeth: TcReferralTeeth | null = d.wholeMouth ? "mouth" : parseTeeth(d.teeth);
     if (teeth === null) {
       setError("Teeth are numbers 1–32, separated by commas");
@@ -458,18 +495,136 @@ export function ReferralDialog({
       teeth,
       urgency: d.urgency,
       narrative: d.narrative,
+      // RF-2: only what the picked specialist asks for. While the directory is
+      // still loading (an entry chosen, its list unknown) say nothing, and the
+      // server keeps what it stored that this specialist still asks for.
+      requestedItemsConfirmed: !d.directoryEntryId ? [] : chosenEntry ? confirmedNow : undefined,
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the form");
       return;
     }
+    // RF-2: submitting with asked-for items unticked asks first. A warning,
+    // never a block: "Send anyway" goes ahead; Save draft never asks.
+    const unchecked = uncheckedAskedFor(askedFor, confirmedNow);
+    if (submit && !sendAnyway && unchecked.length > 0) {
+      setConfirming(unchecked);
+      return;
+    }
+    setConfirming(null);
     onSave(parsed.data, submit, files);
   }
+
+  const fields = (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="sm:col-span-2 space-y-1">
+        <Label htmlFor="rf-entry">Specialist</Label>
+        <select
+          id="rf-entry"
+          className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
+          value={d.directoryEntryId}
+          onChange={(e) => pickEntry(e.target.value)}
+        >
+          <option value="">Choose later</option>
+          {entries.map((e) => (
+            <option key={e.entryId} value={e.entryId}>
+              {e.practiceName}
+              {e.specialty ? ` — ${e.specialty}` : ""}
+            </option>
+          ))}
+        </select>
+        <SpecialistFormLink entry={chosenEntry} canLoad={!!loadSpecialistForm} onOpen={() => setFormShown(true)} />
+      </div>
+      {chosenEntry && askedFor.length > 0 && (
+        <div className="sm:col-span-2 rounded-md border border-border p-3">
+          <RequestedItemsChecklist
+            idPrefix="rf-asks"
+            legend={`What ${chosenEntry.practiceName} asks for`}
+            items={askedFor}
+            checked={confirmedNow}
+            onChange={(v) => set("requestedItemsConfirmed", v)}
+            disabled={saving}
+            testId="tc-referral-asks"
+          />
+        </div>
+      )}
+      <div className="space-y-1">
+        <Label htmlFor="rf-specialty">Specialty</Label>
+        <Input id="rf-specialty" value={d.specialty} onChange={(e) => set("specialty", e.target.value)} />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="rf-urgency">How soon</Label>
+        <select
+          id="rf-urgency"
+          className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
+          value={d.urgency}
+          onChange={(e) => set("urgency", e.target.value as TcReferralUrgency)}
+        >
+          {TcReferralUrgency.options.map((u) => (
+            <option key={u} value={u}>
+              {TC_REFERRAL_URGENCY_LABELS[u]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="sm:col-span-2 space-y-1">
+        <Label htmlFor="rf-reason">Reason *</Label>
+        <Input id="rf-reason" value={d.reason} onChange={(e) => set("reason", e.target.value)} placeholder="e.g. Possible cracked tooth, endo evaluation" />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="rf-teeth">Teeth</Label>
+        <Input id="rf-teeth" value={d.teeth} disabled={d.wholeMouth} onChange={(e) => set("teeth", e.target.value)} placeholder="3, 14" />
+      </div>
+      <div className="flex items-end gap-2 pb-2">
+        <input
+          id="rf-mouth"
+          type="checkbox"
+          checked={d.wholeMouth}
+          onChange={(e) => set("wholeMouth", e.target.checked)}
+        />
+        <Label htmlFor="rf-mouth">Whole mouth</Label>
+      </div>
+      <div className="sm:col-span-2 space-y-1">
+        <Label htmlFor="rf-provider">Referring provider</Label>
+        <ProviderPicker
+          id="rf-provider"
+          value={d.referringProvider}
+          onChange={(v) => set("referringProvider", v)}
+          providers={providers}
+        />
+      </div>
+      <div className="sm:col-span-2 space-y-1">
+        <Label htmlFor="rf-narrative">Notes for the specialist</Label>
+        <Textarea
+          id="rf-narrative"
+          rows={3}
+          className={REFERRAL_LONG_TEXT_CLASS}
+          value={d.narrative}
+          onChange={(e) => {
+            setNotesOwned(true);
+            set("narrative", e.target.value);
+          }}
+        />
+        {prefill !== null && !notesOwned && (
+          <p className="text-[11px] text-muted-foreground" data-testid="tc-referral-notes-prefilled">
+            Started from this office&apos;s template. Edit it freely; what you save is what is sent.
+          </p>
+        )}
+      </div>
+      <div className="sm:col-span-2 space-y-1">
+        <Label>X-rays and files</Label>
+        <AttachmentZone files={files} onChange={setFiles} alreadyAttached={alreadyAttached} disabled={saving} />
+      </div>
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={(o) => (!o ? onClose() : undefined)}>
       {/* Header / scrolling body / action row: a long note scrolls the body, never pushes the buttons off screen. */}
-      <DialogContent className={`${REFERRAL_DIALOG_CONTENT_CLASS} sm:max-w-xl`} data-testid="tc-referral-dialog">
+      <DialogContent
+        className={`${REFERRAL_DIALOG_CONTENT_CLASS} sm:max-w-xl${paneShown ? " lg:max-w-6xl" : ""}`}
+        data-testid="tc-referral-dialog"
+      >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4 pr-12">
           <DialogTitle>{editing ? "Edit referral" : "New referral"}</DialogTitle>
           <DialogDescription>
@@ -477,111 +632,71 @@ export function ReferralDialog({
             is sent to the specialist from here.
           </DialogDescription>
         </DialogHeader>
-        <div className={REFERRAL_DIALOG_BODY_CLASS} data-testid="tc-referral-dialog-body">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2 space-y-1">
-              <Label htmlFor="rf-entry">Specialist</Label>
-              <select
-                id="rf-entry"
-                className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
-                value={d.directoryEntryId}
-                onChange={(e) => pickEntry(e.target.value)}
-              >
-                <option value="">Choose later</option>
-                {entries.map((e) => (
-                  <option key={e.entryId} value={e.entryId}>
-                    {e.practiceName}
-                    {e.specialty ? ` — ${e.specialty}` : ""}
-                  </option>
-                ))}
-              </select>
-              <SpecialistFormLink entry={chosenEntry} load={loadSpecialistForm} />
+        {paneShown && chosenEntry?.form && loadSpecialistForm ? (
+          // RF-2: the form BESIDE the fields on a wide screen (two columns, each
+          // scrolling on its own), BELOW them on a narrow one (one scroll). Both
+          // are in this one dialog, so the fields stay typeable.
+          <div
+            className="min-h-0 flex-1 overflow-y-auto lg:grid lg:h-[calc(100dvh-12rem)] lg:grid-cols-2 lg:grid-rows-1 lg:overflow-hidden"
+            data-testid="tc-referral-dialog-split"
+          >
+            <div className="px-6 pb-4 lg:min-h-0 lg:overflow-y-auto" data-testid="tc-referral-dialog-body">
+              {fields}
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="rf-specialty">Specialty</Label>
-              <Input id="rf-specialty" value={d.specialty} onChange={(e) => set("specialty", e.target.value)} />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="rf-urgency">How soon</Label>
-              <select
-                id="rf-urgency"
-                className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
-                value={d.urgency}
-                onChange={(e) => set("urgency", e.target.value as TcReferralUrgency)}
-              >
-                {TcReferralUrgency.options.map((u) => (
-                  <option key={u} value={u}>
-                    {TC_REFERRAL_URGENCY_LABELS[u]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="sm:col-span-2 space-y-1">
-              <Label htmlFor="rf-reason">Reason *</Label>
-              <Input id="rf-reason" value={d.reason} onChange={(e) => set("reason", e.target.value)} placeholder="e.g. Possible cracked tooth, endo evaluation" />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="rf-teeth">Teeth</Label>
-              <Input id="rf-teeth" value={d.teeth} disabled={d.wholeMouth} onChange={(e) => set("teeth", e.target.value)} placeholder="3, 14" />
-            </div>
-            <div className="flex items-end gap-2 pb-2">
-              <input
-                id="rf-mouth"
-                type="checkbox"
-                checked={d.wholeMouth}
-                onChange={(e) => set("wholeMouth", e.target.checked)}
+            <div className="px-6 pb-4 lg:min-h-0 lg:pl-0">
+              <SpecialistFormPane
+                practiceName={chosenEntry.practiceName}
+                form={chosenEntry.form}
+                load={() => loadSpecialistForm(chosenEntry.entryId)}
+                onHide={() => setFormShown(false)}
               />
-              <Label htmlFor="rf-mouth">Whole mouth</Label>
-            </div>
-            <div className="sm:col-span-2 space-y-1">
-              <Label htmlFor="rf-provider">Referring provider</Label>
-              <ProviderPicker
-                id="rf-provider"
-                value={d.referringProvider}
-                onChange={(v) => set("referringProvider", v)}
-                providers={providers}
-              />
-            </div>
-            <div className="sm:col-span-2 space-y-1">
-              <Label htmlFor="rf-narrative">Notes for the specialist</Label>
-              <Textarea
-                id="rf-narrative"
-                rows={3}
-                className={REFERRAL_LONG_TEXT_CLASS}
-                value={d.narrative}
-                onChange={(e) => {
-                  setNotesOwned(true);
-                  set("narrative", e.target.value);
-                }}
-              />
-              {prefill !== null && !notesOwned && (
-                <p className="text-[11px] text-muted-foreground" data-testid="tc-referral-notes-prefilled">
-                  Started from this office&apos;s template. Edit it freely; what you save is what is sent.
-                </p>
-              )}
-            </div>
-            <div className="sm:col-span-2 space-y-1">
-              <Label>X-rays and files</Label>
-              <AttachmentZone files={files} onChange={setFiles} alreadyAttached={alreadyAttached} disabled={saving} />
             </div>
           </div>
-        </div>
+        ) : (
+          <div className={REFERRAL_DIALOG_BODY_CLASS} data-testid="tc-referral-dialog-body">
+            {fields}
+          </div>
+        )}
         {/* Outside the scroll region, so a refusal is seen next to the buttons. */}
         {error && <p className="shrink-0 px-6 pb-2 text-sm text-destructive">{error}</p>}
-        <DialogFooter className="shrink-0 gap-2 border-t px-6 py-4" data-testid="tc-referral-dialog-actions">
-          <Button variant="outline" onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
-          {!submitOnly && (
-            <Button variant="outline" onClick={() => save(false)} disabled={saving}>
-              Save draft
+        {confirming ? (
+          // RF-2: the "Send anyway?" confirm, in place of the action row — not a
+          // second modal over this one. Cancel returns to the form.
+          <div
+            role="alertdialog"
+            aria-labelledby="rf-asks-confirm-text"
+            className="shrink-0 space-y-3 border-t bg-amber-50 px-6 py-4 dark:bg-amber-950/40"
+            data-testid="tc-referral-asks-confirm"
+          >
+            <p id="rf-asks-confirm-text" className="text-sm text-amber-900 dark:text-amber-200">
+              {uncheckedConfirmText(confirming)}
+            </p>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button variant="outline" onClick={() => setConfirming(null)} disabled={saving} data-testid="tc-referral-asks-cancel">
+                Cancel
+              </Button>
+              <Button onClick={() => save(true, true)} disabled={saving} autoFocus data-testid="tc-referral-asks-send-anyway">
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                Send anyway
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <DialogFooter className="shrink-0 gap-2 border-t px-6 py-4" data-testid="tc-referral-dialog-actions">
+            <Button variant="outline" onClick={onClose} disabled={saving}>
+              Cancel
             </Button>
-          )}
-          <Button onClick={() => save(true)} disabled={saving}>
-            {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-            {submitOnly ? "Send for Dr. sign-off" : "Save & submit"}
-          </Button>
-        </DialogFooter>
+            {!submitOnly && (
+              <Button variant="outline" onClick={() => save(false)} disabled={saving}>
+                Save draft
+              </Button>
+            )}
+            <Button onClick={() => save(true)} disabled={saving}>
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {submitOnly ? "Send for Dr. sign-off" : "Save & submit"}
+            </Button>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );
