@@ -68,6 +68,7 @@ const EXTRA_ENV = [
   'TC_REFERRAL_SECURE_PAGE_ENABLED_VALLEY',
   'TC_EMAIL_PRACTICE_NAME_ROLAND',
   'TC_EMAIL_PRACTICE_PHONE_ROLAND',
+  'TC_EMAIL_PRACTICE_ADDRESS_ROLAND',
   'TC_BLOB_ACCOUNT_URL',
   'OPENDENTAL_CUSTOMER_KEY',
   'OPENDENTAL_CUSTOMER_KEY_VALLEY',
@@ -330,9 +331,19 @@ ${c.plainText.replace(/([?&]t=)[A-Za-z0-9_-]{43}/g, '$1<token>')}`);
   assert.ok(!email.body.attachments || email.body.attachments.length === 0, 'no attachments');
 
   // Exactly ONE link besides the transport's mandatory unsubscribe link.
+  // (Fix round 3, disclosed edit — STRICTER, not looser: the referral email
+  // must still carry exactly one working unsubscribe link, in the body, the
+  // plain text and the List-Unsubscribe headers, registered in the index.)
   const links = hrefsOf(c.html);
   const nonUnsub = links.filter((l) => !/\/api\/webhooks\/email\/unsubscribe/.test(l.href));
   assert.deepEqual(nonUnsub.map((l) => l.label), [letterText.SECURE_PAGE_LINK_LABEL]);
+  const unsubLinks = links.filter((l) => /\/api\/webhooks\/email\/unsubscribe\?t=[A-Za-z0-9_-]{43}$/.test(l.href));
+  assert.deepEqual(unsubLinks.map((l) => l.label), ['Unsubscribe from these emails'], 'exactly one unsubscribe link');
+  assert.equal(links.length, 2, 'the page link and the unsubscribe link, nothing else');
+  assert.ok(c.plainText.includes(`Unsubscribe: ${unsubLinks[0].href}`), 'the plain text carries it too');
+  assert.equal(email.body.headers['List-Unsubscribe'], `<${unsubLinks[0].href}>`);
+  assert.equal(email.body.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  assert.equal(app.linkIndex.rows.get(hashOf(tokenOf(unsubLinks[0].href))).kind, 'unsubscribe');
   assert.match(link, /\/api\/webhooks\/referral-page\/p\?t=[A-Za-z0-9_-]{43}$/);
   assert.ok(!links.some((l) => l.label === letterText.SPECIALIST_LINK_LABELS.received), 'no emailed received button');
 
@@ -447,12 +458,16 @@ test('C: the code email goes only to the token row\'s address and says nothing e
   assert.deepEqual(odCalls, [], 'no Open Dental read before a code is verified');
 
   // A body that tries to name another address is ignored.
+  // (Fix round 3) The footer's postal address, so its presence is asserted below.
+  process.env.TC_EMAIL_PRACTICE_ADDRESS_ROLAND = '1 Example Street, Testville, OK 00000';
+  const indexBefore = app.linkIndex.rows.size;
   const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token, to: 'attacker@evil.example.test', email: 'attacker@evil.example.test' } });
   assert.equal(r.status, 200);
   const mail = posts(app.acsCalls).pop();
   shot('code-email.txt', `Subject: ${mail.body.content.subject}
 
 ${mail.body.content.plainText.replace(/[?&]t=[A-Za-z0-9_-]{43}/g, '?t=<token>')}`);
+  shot('tcsecpage-02-code-email.html', mail.body.content.html.replace(/\b\d{6}\b/g, '123456'));
   assert.equal(toOf(mail), SPECIALIST);
   assert.equal(mail.body.recipients.to.length, 1);
   assert.ok(!mail.body.recipients.bcc, 'the code never goes to the copy inbox');
@@ -463,13 +478,29 @@ ${mail.body.content.plainText.replace(/[?&]t=[A-Za-z0-9_-]{43}/g, '?t=<token>')}
     assert.ok(!mail.body.content.plainText.includes(absent), absent);
     assert.ok(!mail.body.content.html.includes(absent), absent);
   }
-  // Only the transport's unsubscribe link, nothing else.
-  assert.deepEqual(
-    hrefsOf(mail.body.content.html).filter((l) => !/\/api\/webhooks\/email\/unsubscribe/.test(l.href)),
-    []
+  // (Fix round 3, disclosed edit) TRANSACTIONAL: no link of any kind — not
+  // even an unsubscribe link — and no unsubscribe text, URL or header, in
+  // the parsed request AND in the exact bytes ACS received.
+  assert.deepEqual(hrefsOf(mail.body.content.html), [], 'no link of any kind');
+  assert.ok(!/<a\b/i.test(mail.body.content.html), 'no anchor at all');
+  for (const part of [mail.body.content.html, mail.body.content.plainText, mail.raw]) {
+    assert.doesNotMatch(part, /unsubscribe/i);
+    assert.doesNotMatch(part, /https?:\/\//i, 'no URL');
+  }
+  assert.equal(mail.body.headers, undefined, 'no headers object at all');
+  assert.doesNotMatch(mail.raw, /List-Unsubscribe/);
+  // The footer: the office's name, postal address and phone, and the transactional line.
+  const reason = 'You are receiving this because a code was requested to open a referral from Roland Family Dental. If that was not you, you can ignore this email.';
+  assert.match(
+    mail.body.content.plainText,
+    /^Your code is \d{6}\.\n\nIt expires in 10 minutes\.\n\nYou are receiving this because a code was requested to open a referral from Roland Family Dental\. If that was not you, you can ignore this email\.\n1 Example Street, Testville, OK 00000\n\(918\) 555-0100$/
   );
+  for (const present of [reason, '1 Example Street, Testville, OK 00000', '(918) 555-0100']) assert.ok(mail.body.content.html.includes(present), present);
+  // Nothing minted, nothing registered.
+  assert.equal(app.linkIndex.rows.size, indexBefore, 'a code request registers nothing in public_link_index');
   // Stored as a salted hash only.
   const [code] = app.db.table('tc_referral_page_codes');
+  assert.equal(code.unsubscribe_token_hash, null, 'no unsubscribe hash on the code row');
   const plain = lastCode(app.acsCalls, SPECIALIST);
   assert.ok(!JSON.stringify(code).includes(plain));
   assert.match(code.salt, /^[0-9a-f]{32}$/);
@@ -593,7 +624,12 @@ test('L (fix 2): a wrong verify counts toward the all-clients ceiling; a success
   assert.equal((await verify(wrongGuess(right))).status, 429, 'the ceiling is reached by misses');
 });
 
-test('C: an address that unsubscribed gets no code; a code the transport refused does not count', async (t) => {
+// (Fix round 3, disclosed edit) This test used to pin that an unsubscribed
+// address gets NO code. By PM ruling the code is transactional, so the
+// unsubscribed half now pins the opposite — the address still receives a code
+// and can verify — while a NEW referral send to that address is still refused
+// with the existing named reason. The transport-refused half is unchanged.
+test('C: a code the transport refused does not count', async (t) => {
   const app = await boot(t);
   const token = tokenOf((await sent(app)).link);
   // The transport refusing the email: the code row is removed (never delivered).
@@ -602,7 +638,12 @@ test('C: an address that unsubscribed gets no code; a code the transport refused
   assert.equal(refused.status, 502);
   assert.match(refused.html, /could not send a code/);
   assert.equal(app.db.table('tc_referral_page_codes').length, 0, 'a refused code does not count');
+});
 
+test('C: an address that unsubscribed from referral email still receives a code and can verify; a NEW referral send to it is still refused', async (t) => {
+  const app = await boot(t);
+  const { link, entry } = await sent(app);
+  const token = tokenOf(link);
   app.db.table('tc_contact_consent').push({
     consent_id: randomUUID(),
     office_id: 'roland',
@@ -614,10 +655,31 @@ test('C: an address that unsubscribed gets no code; a code the transport refused
     updated_at: NOW.toISOString(),
     updated_by: 'system:unsubscribe_link',
   });
-  const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
-  assert.equal(r.status, 409);
-  assert.match(r.html, /unsubscribed/);
-  assert.equal(app.db.table('tc_referral_page_codes').length, 0);
+  const before = posts(app.acsCalls).length;
+  const audited = auditRows(app.db).length;
+
+  // The code still goes, and the code page says so.
+  const { cookie } = await signIn(app, token);
+  assert.equal(posts(app.acsCalls).length, before + 1, 'one code email went out');
+  const mail = posts(app.acsCalls).pop();
+  assert.equal(toOf(mail), SPECIALIST);
+  assert.doesNotMatch(mail.raw, /unsubscribe/i);
+  assert.match((await view(app.baseUrl, token, cookie)).html, /Referral letter/, 'verified: the page opens');
+  // The request is still on the record.
+  const requests = auditRows(app.db)
+    .slice(audited)
+    .filter((a) => a.resource_type === 'tc_referral.page_code_request');
+  assert.deepEqual(requests.map((a) => a.result), ['SUCCESS']);
+  // The opt-out itself is untouched.
+  assert.equal(app.db.table('tc_contact_consent').find((c) => c.address === SPECIALIST).state, 'opted_out');
+
+  // A NEW referral email to that address is refused exactly as before.
+  const sentBefore = posts(app.acsCalls).length;
+  const next = await approved(app, { entry, withFiles: false });
+  const refused = await apiJson(app.baseUrl, 'POST', REF(`/${next.id}/send-email`), {});
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'CONSENT_OPTED_OUT');
+  assert.equal(posts(app.acsCalls).length, sentBefore, 'nothing sent');
 });
 
 // ── S: sessions ─────────────────────────────────────────────────────────────
@@ -951,15 +1013,33 @@ test('O: "Sign out their devices" ends that office\'s sessions for the entry\'s 
   assert.equal(auditRows(app.db).filter((a) => a.resource_type === 'tc_referral.page_sessions' && a.action === 'DELETE').length, 1);
 });
 
-test('O: the code email\'s own unsubscribe link records the opt-out for that office and address', async (t) => {
+// (Fix round 3, disclosed edit) A code email sent NOW carries no unsubscribe
+// link, so this test no longer clicks one. It pins instead that a link from a
+// code email sent BEFORE the fix — a code row WITH a hash, registered in the
+// index as 'unsubscribe' exactly as SP-1a registered it — still resolves and
+// records the opt-out for that office and address.
+test('O: an OLD code email\'s unsubscribe link (sent before fix round 3) still records the opt-out for that office and address', async (t) => {
   const app = await boot(t);
   const token = tokenOf((await sent(app)).link);
-  await hit(app.baseUrl, 'POST', `${PAGE}/p/code`, { form: { t: token } });
-  const mail = posts(app.acsCalls).pop();
-  const unsub = hrefsOf(mail.body.content.html).find((l) => /\/api\/webhooks\/email\/unsubscribe/.test(l.href));
-  assert.ok(unsub);
-  const u = new URL(unsub.href);
-  const r = await hit(app.baseUrl, 'POST', `${u.pathname}`, { form: { t: u.searchParams.get('t') } });
+  const tenantId = app.linkIndex.rows.get(hashOf(token)).tenant_id;
+  // The pre-fix row, as SP-1a wrote it.
+  const oldToken = require('node:crypto').randomBytes(32).toString('base64url');
+  app.db.table('tc_referral_page_codes').push({
+    code_id: randomUUID(),
+    token_hash: hashOf(token),
+    office_id: 'roland',
+    recipient_address: SPECIALIST,
+    salt: 'c'.repeat(32),
+    code_hash: hashOf('old-code'),
+    unsubscribe_token_hash: hashOf(oldToken),
+    created_at: new Date(NOW.getTime() - DAY).toISOString(),
+    expires_at: new Date(NOW.getTime() - DAY + 10 * MIN).toISOString(),
+    attempts: 0,
+    killed_at: null,
+    used_at: null,
+  });
+  app.linkIndex.rows.set(hashOf(oldToken), { tenant_id: tenantId, kind: 'unsubscribe', expires_at: null, created_at: new Date(NOW.getTime() - DAY).toISOString() });
+  const r = await hit(app.baseUrl, 'POST', '/api/webhooks/email/unsubscribe', { form: { t: oldToken } });
   assert.equal(r.status, 200);
   const consent = app.db.table('tc_contact_consent').find((c) => c.address === SPECIALIST);
   assert.ok(consent, 'an opt-out row');

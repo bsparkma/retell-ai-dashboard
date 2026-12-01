@@ -184,6 +184,29 @@ function renderReferralPatientNotice({ tenantSlug, office, subject, text, after 
   });
 }
 
+/**
+ * (SP-1a fix round 3) The secure referral page's one-time CODE email: the same
+ * renderer and the same practice name, address and phone in the footer, with
+ * the `code_request` audience. That is a TRANSACTIONAL footer: it says a code
+ * was requested to open a referral from the office, and draws NO unsubscribe
+ * line, because this email carries no unsubscribe link (the recipient just
+ * asked for it on the page; see the transactional path in
+ * adapters/emailAdapter.js). No link of any kind, no action, no merge
+ * token. The only caller is services/messaging/referralPageCode.js.
+ * @param {{ tenantSlug: string|null, office: string, subject: string, text: string }} input
+ * @returns {{ subject: string, html: string, text: string }}
+ */
+function renderReferralPageCode({ tenantSlug, office, subject, text }) {
+  const footer = footerFor(tenantSlug, office, null);
+  return contract.renderEmail({
+    subject,
+    preheader: '',
+    content: { kind: 'text', body: text, literal: true, actions: [] },
+    values: {},
+    footer: { ...footer, audience: 'code_request' },
+  });
+}
+
 module.exports = {
   mergeValues,
   practiceValues,
@@ -193,4 +216,5 @@ module.exports = {
   renderRow,
   renderReferralLetter,
   renderReferralPatientNotice,
+  renderReferralPageCode,
 };

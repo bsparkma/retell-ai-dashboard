@@ -469,14 +469,22 @@ export interface EmailSystemFooter {
   practiceName: string;
   practiceAddress?: string | null;
   practicePhone?: string | null;
-  /** The one-click unsubscribe link. Null only in a preview. */
+  /**
+   * The one-click unsubscribe link. Null in a preview, and for a
+   * `code_request` email, which carries none.
+   */
   unsubscribeUrl: string | null;
   /**
    * Who the email is to, for the footer's "why you got this" line. Absent =
    * a patient (every email before R5). `referral` = a specialist's office
    * receiving a referral letter, who is not the practice's patient.
+   * `code_request` (SP-1a fix round 3) = the secure referral page's one-time
+   * code, which the recipient just asked for on the page: a TRANSACTIONAL
+   * message. Its footer keeps the practice's name, address and phone, says
+   * why it was sent, and draws NO unsubscribe line at all (not even the
+   * preview's placeholder), whatever `unsubscribeUrl` holds.
    */
-  audience?: "patient" | "referral";
+  audience?: "patient" | "referral" | "code_request";
 }
 
 /** The longest text body a render will carry when the caller asks for no limit of its own. */
@@ -550,6 +558,9 @@ export interface RenderedEmail {
 /** The footer's "why you got this" sentence, or "" without a practice name. */
 function footerReason(f: EmailSystemFooter, name: string): string {
   if (!name) return "";
+  if (f.audience === "code_request") {
+    return `You are receiving this because a code was requested to open a referral from ${name}. If that was not you, you can ignore this email.`;
+  }
   return f.audience === "referral"
     ? `You are receiving this email because ${name} sent your office a patient referral.`
     : `You are receiving this email because you are a patient of ${name}.`;
@@ -567,7 +578,7 @@ function systemFooterHtml(f: EmailSystemFooter): string {
     `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` +
     (reason ? `<div>${escapeHtml(reason)}</div>` : "") +
     contact.map((c) => `<div>${lines(c)}</div>`).join("") +
-    `<div style="margin-top:8px">${unsub}</div>` +
+    (f.audience === "code_request" ? "" : `<div style="margin-top:8px">${unsub}</div>`) +
     `</td></tr>`
   );
 }
@@ -578,7 +589,11 @@ function systemFooterText(f: EmailSystemFooter): string {
     footerReason(f, name),
     str(f.practiceAddress, "", 400).trim(),
     str(f.practicePhone, "", 60).trim(),
-    f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)",
+    f.audience === "code_request"
+      ? ""
+      : f.unsubscribeUrl
+        ? `Unsubscribe: ${f.unsubscribeUrl}`
+        : "Unsubscribe: (link added when sent)",
   ];
   return parts.filter(Boolean).join("\n");
 }
