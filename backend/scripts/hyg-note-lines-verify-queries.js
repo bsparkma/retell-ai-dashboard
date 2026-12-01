@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * hyg_note_lines (HN-1, tenant migration 1796000000000) against REAL Postgres.
+ * hyg_note_lines (HN-1, tenant migration 1796200000000) against REAL Postgres.
  *
  * The unit suite's database is a statement-dispatch fake (hygTestUtils.js
  * FakeHygDb). This runs the SAME three statements services/hyg/noteLineStore.js
@@ -16,7 +16,7 @@
  *       DEL; the PK refuses a second row for the same office + trigger
  *     · the CHECK's trigger literals equal the contract's HYG_NOTE_LINE_TRIGGERS
  *     · carein_app: SELECT / INSERT / UPDATE work, DELETE is refused
- *   Part B — when 1796000000000 is the newest applied migration: the REAL
+ *   Part B — when 1796200000000 is the newest applied migration: the REAL
  *     down() (table gone) and up() (table back, takes a row). Leaves the schema
  *     as it found it.
  *
@@ -30,7 +30,7 @@ const { Client } = require('pg');
 const contract = require('../hyg/contract.gen.cjs');
 const store = require('../services/hyg/noteLineStore');
 
-const SELF = '1796000000000_hyg_note_lines';
+const SELF = '1796200000000_hyg_note_lines';
 const ACTOR = 'verify@fixture.invalid';
 const APP_ROLE = (process.env.AUDIT_APP_ROLE || 'carein_app').trim();
 

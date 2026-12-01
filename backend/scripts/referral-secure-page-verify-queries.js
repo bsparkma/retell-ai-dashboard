@@ -44,7 +44,7 @@
  *   a COMMITTED synthetic NULL-hash code row, down() REFUSES and changes
  *   nothing; without it, down() restores NOT NULL and the original CHECK;
  *   part B runs while it is down; up() makes the column nullable again.
- * TENANT, PART G (HN-1) — when 1796000000000_hyg_note_lines is the newest
+ * TENANT, PART G (HN-1) — when 1796200000000_hyg_note_lines is the newest
  *   applied tenant migration and hyg_note_lines is EMPTY: its REAL down()
  *   (the table goes), then part F (and through it part B) runs against
  *   1795900000000 as the newest, then its REAL up() (the table is back). So a
@@ -81,7 +81,7 @@ const TENANT_FIX3 = '1795900000000_tc_referral_page_codes_transactional';
  * (HN-1) The next tenant migration above FIX3: hyg_note_lines. While it is the
  * newest, part G takes it down so parts F and B still run, then brings it up.
  */
-const TENANT_HN1 = '1796000000000_hyg_note_lines';
+const TENANT_HN1 = '1796200000000_hyg_note_lines';
 const ACTOR = 'verify@fixture.invalid';
 const ADDRESS = 'referrals@verify-endo.example.test';
 const APP_ROLE = (process.env.AUDIT_APP_ROLE || 'carein_app').trim();
@@ -520,7 +520,7 @@ async function nullableAndCheck(client) {
 }
 
 /**
- * PART G (HN-1) — peel 1796000000000_hyg_note_lines off the top so the parts
+ * PART G (HN-1) — peel 1796200000000_hyg_note_lines off the top so the parts
  * below it still prove their own migrations, the nesting fix round 3 used for
  * part B. `inner` runs while HN-1 is down. Only when HN-1 is the newest applied
  * tenant migration and its table is empty — otherwise it SKIPs, changing
@@ -741,7 +741,7 @@ async function main() {
       console.log(`Tenant, part B (${TENANT_SELF} down → up):`);
       b = await partB(tenant, tenantUrl);
     };
-    // (HN-1) Part G takes 1796000000000 down first, so part F (and through it
+    // (HN-1) Part G takes 1796200000000 down first, so part F (and through it
     // part B) runs against 1795900000000 as the newest.
     let f = false;
     const runF = async () => {

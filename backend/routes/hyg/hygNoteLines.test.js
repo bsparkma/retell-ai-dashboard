@@ -23,7 +23,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const contract = require('../../hyg/contract.gen.cjs');
-const migration = require('../../migrations-tenant/1796000000000_hyg_note_lines');
+const migration = require('../../migrations-tenant/1796200000000_hyg_note_lines');
 const { FakeOd, FakeHygDb, bootHygApp, api, apptRow, patientRow, operatoryRow } = require('./hygTestUtils');
 
 const { useSyntheticStaff } = require('../../config/hygStaff.fixture');

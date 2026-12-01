@@ -407,7 +407,7 @@ class FakeHygDb extends FakeAuditDb {
   }
 
   /**
-   * hyg_note_lines, as 1796000000000_hyg_note_lines.js defines it: the trigger
+   * hyg_note_lines, as 1796200000000_hyg_note_lines.js defines it: the trigger
    * list, the text CHECK and the office format, and the THREE statements
    * noteLineStore.js runs — nothing else (no DELETE exists). An unknown
    * statement throws. scripts/hyg-note-lines-verify-queries.js runs the same

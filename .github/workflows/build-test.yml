@@ -367,7 +367,7 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/referral-requested-items-verify-queries.js
 
-      # HN-1, office note wording: tenant migration 1796000000000
+      # HN-1, office note wording: tenant migration 1796200000000
       # (hyg_note_lines). Through the real store (services/hyg/noteLineStore.js)
       # in one rolled-back transaction: save / read back / update, ON-only and
       # per-office reads, every CHECK (office format, the closed trigger list,

@@ -17,7 +17,7 @@
  * THE TRIGGERS ARE A CLOSED LIST
  * ═════════════════════════════════════════════════════════════════════════════
  * `HYG_NOTE_LINE_TRIGGERS` is the vocabulary the tenant migration's CHECK spells
- * inline (1796000000000_hyg_note_lines.js); a test pins the two equal. A chip
+ * inline (1796200000000_hyg_note_lines.js); a test pins the two equal. A chip
  * maps to a trigger through ONE function, `doneTodayTrigger`: every `srp-*`
  * chip is `srp`, every `laser-*` chip is `laser`, the retired `polish` chip is
  * none. The list is in DONE_TODAY_OPTIONS order, which is the order the lines

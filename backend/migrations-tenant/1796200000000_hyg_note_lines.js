@@ -28,9 +28,10 @@
  * column it reads is NOT NULL, so none can evaluate to NULL and slip through
  * (RCM_POSTING §15).
  *
- * NUMBERING: newest tenant migration on origin/develop at authoring time was
- * 1795800000000_tc_referral_secure_page.js; 1795900000000 is reserved for
- * fix/referral-code-email-transactional. This is 1796000000000.
+ * NUMBERING (assigned): 1795900000000 is #369 (merged); 1796100000000 is
+ * feature/referral-requested-items (#370), which merges first. This sorts
+ * strictly above both: 1796200000000. The migrator refuses a lower number
+ * applied after a higher one.
  *
  * Proven against real Postgres by scripts/hyg-note-lines-verify-queries.js
  * (CI runs it after migrate).
