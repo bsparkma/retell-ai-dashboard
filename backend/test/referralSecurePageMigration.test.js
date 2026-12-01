@@ -130,13 +130,25 @@ test('control: the office_setting key CHECK names officeSettingKeys; the index k
   assert.deepEqual(inList(checks(down, 'public_link_index_kind_check')[0]), ['referral_link', 'unsubscribe']);
 });
 
+// (SP-1a fix round 3, disclosed edit) This asserted that each file was the
+// NEWEST on disk, which every later migration breaks (1795900000000 here;
+// 1796000000000 / 1796100000000 are reserved by other branches). It now
+// asserts what its title says — each sorts after develop's newest at
+// authoring time — plus unique numbers in filename order, the same form as
+// referralFormsNudgeMigration.test.js.
 test('numbering: each sorts after develop\'s newest at authoring time', () => {
-  const tenant = fs.readdirSync(path.join(__dirname, '..', 'migrations-tenant')).filter((f) => /^\d+_.*\.js$/.test(f)).sort();
-  assert.equal(tenant[tenant.length - 1], '1795800000000_tc_referral_secure_page.js');
-  assert.ok(tenant.includes('1795700000000_tc_referral_forms_nudge.js'));
-  const control = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d+_.*\.js$/.test(f)).sort();
-  assert.equal(control[control.length - 1], '1789900000000_referral_secure_page_control.js');
-  assert.ok(control.includes('1789800000000_public_link_index.js'));
+  for (const [dir, self, before] of [
+    ['migrations-tenant', '1795800000000_tc_referral_secure_page.js', '1795700000000_tc_referral_forms_nudge.js'],
+    ['migrations', '1789900000000_referral_secure_page_control.js', '1789800000000_public_link_index.js'],
+  ]) {
+    const files = fs.readdirSync(path.join(__dirname, '..', dir)).filter((f) => /^\d+_.*\.js$/.test(f)).sort();
+    assert.ok(files.includes(self), self);
+    assert.ok(files.includes(before), before);
+    assert.equal(files.indexOf(self), files.indexOf(before) + 1, `${self} sorts directly after ${before}`);
+    const nums = files.map((f) => Number(f.split('_')[0]));
+    assert.equal(new Set(nums).size, nums.length, `${dir}: unique numbers`);
+    assert.deepEqual([...nums].sort((a, b) => a - b), nums, `${dir}: filename order = numeric order`);
+  }
 });
 
 test('register(): a referral_page link must expire; the memory index refuses an unknown kind like the CHECK', async () => {
