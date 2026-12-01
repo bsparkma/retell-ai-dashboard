@@ -377,3 +377,159 @@ No existing test was edited. **One disclosed edit outside the named files:** `ba
 - Secure-page tests: **31** (was 25).
 - `node --check server.js`: clean.
 - The dashboard and the TypeScript sources were not touched in this round.
+
+## 14. Fix round 3 — transactional code email (branch `fix/referral-code-email-transactional`)
+
+**Why.** The page's one-time code email (`services/messaging/referralPageCode.js`) carried the standard unsubscribe link because the email adapter refuses any email without one. A specialist who clicked it was then refused every later code ("This address unsubscribed…") and locked out of the page. Each code email also minted a permanent `unsubscribe` row in the control-plane `public_link_index`.
+
+**PM ruling.** A one-time security code the recipient just requested on the page is a TRANSACTIONAL message. It carries no unsubscribe link and is sent whatever the address's unsubscribe state. Every other email is unchanged.
+
+### 14.1 Step 0 answers
+
+**a) Where "no email without an unsubscribe link" is enforced.**
+- `backend/services/messaging/adapters/emailAdapter.js` `send()` refuses a message missing `html`, `unsubscribeUrl` or `subject` (`SEND_FAILED` / `EMAIL_CONTENT_MISSING`).
+- `payloadFor()` (shared by `send()` and `requestBytes()`) always added `List-Unsubscribe` and `List-Unsubscribe-Post`.
+
+Callers of the email adapter:
+- `services/messaging/index.js` (`adapters.getAdapter(channel).send`): patient email, TC messages and nurture.
+- `services/messaging/referralLetter.js` `transport()` (and `emailAdapter.requestBytes`). `transport()` is called by `routes/tc/referralSend.js` (letter and patient notice) and by `services/messaging/referralPageCode.js` `sendCode` (the code email).
+- `routes/tc/nurture.js` only reads readiness (`isChannelEnabled` / `channelUnavailableReason`).
+
+**b) `tc_referral_page_codes.unsubscribe_token_hash`.**
+- It was `NOT NULL UNIQUE`. Its CHECK (`~ '^[0-9a-f]{64}$'`) would pass a NULL, but the `NOT NULL` would not, so a migration was needed.
+- I stopped and asked. The migration was approved, with **1795900000000 reserved** for this branch.
+- `UNIQUE` allows many NULLs.
+- The old-link lookup `referralPageCodeEmailByToken` (`= $1`) never matches a NULL, and still resolves rows that carry a hash.
+
+**c) Pinned tests touching this.**
+- `emailAdapter.test.js` "send refuses an email without html, subject or unsubscribe link". Kept unedited, and re-asserted.
+- Four tests in `tcReferralSecurePage.test.js` (edits disclosed in 14.4).
+- The real-Postgres verifier `scripts/referral-secure-page-verify-queries.js`.
+- No existing test listed adapter callers by source.
+
+### 14.2 What changed
+
+| # | Change |
+| --- | --- |
+| 1 | **One named transactional path in the adapter.** `emailAdapter.js` exports `TRANSACTIONAL_REFERRAL_PAGE_CODE`, a plain `Symbol()` (not `Symbol.for`), so nothing built from a request, a DB row or JSON can equal it. A message opts in only when `message.transactional` is that exact Symbol. Then: no unsubscribe link is required, and `payloadFor()` builds the request **without** a `headers` object, so there is no `List-Unsubscribe` / `List-Unsubscribe-Post`. Any other `transactional` value (a string, `true`, a lookalike Symbol, `Symbol.for(...)`, `null`) is refused `EMAIL_TRANSACTIONAL_INVALID`, and so is the constant together with an unsubscribe link. Every other email is refused without an unsubscribe link exactly as before (`EMAIL_CONTENT_MISSING`). |
+| 2 | **Source pin.** The only non-test backend module outside `emailAdapter.js` that names the constant is `services/messaging/referralPageCode.js`. `referralSend.js`, `referralLetter.js`, `messaging/index.js` and `nurture.js` never mention "transactional". |
+| 3 | **The code email.** `referralPageCode.codeMessage` renders through the new `emailContent.renderReferralPageCode`, which is the shared renderer with a new footer audience `code_request`. The footer keeps the office's name, postal address and phone, replaces the unsubscribe line with the ruling's sentence, and draws no unsubscribe line at all (not even the preview placeholder). The message carries `unsubscribeUrl: null` and the constant. No unsubscribe token is minted, nothing is registered in `public_link_index`, and `unsubscribe_token_hash` is stored NULL. It still has no patient, no referral detail and no link of any kind. It still goes out the same way: the ACS adapter under the BAA, `referralLetter.transport` → `assertAvailable` (the office's own sender and reply-to, and the kill switch). |
+| 4 | **`POST /p/code` no longer refuses an unsubscribed address.** The `opted_out` branch (409 "This address unsubscribed…") is removed on the code path only. `codeMaySend` now checks only the transport's availability. The audit row for the request is unchanged (SUCCESS before the code exists). |
+| 5 | **Old links keep working.** `messaging/index.js` `referralPageCodeEmailByToken` is untouched, so a code email sent before this fix still unsubscribes its address. |
+| 6 | **Shared renderer.** `new-dashboard/shared/tc/emailRender.ts` gains `audience: "code_request"`. The patient, referral and preview footers are byte-identical. `backend/tc/contract.gen.cjs` was regenerated with the pinned esbuild from `new-dashboard/` (`--alias:zod`); the diff is three hunks in the footer functions only, and `tc-contract-bundle.test.ts` passes. |
+| 7 | **Migration `1795900000000_tc_referral_page_codes_transactional`** (tenant). **up:** `unsubscribe_token_hash` DROP NOT NULL, and the CHECK becomes `unsubscribe_token_hash IS NULL OR unsubscribe_token_hash ~ '^[0-9a-f]{64}$'`. **down:** RAISES while any code row has a NULL hash; otherwise it restores the original CHECK and NOT NULL. Grants are unchanged, and the hash stays write-once for the app role. |
+
+**Unchanged, and each one pinned (all by existing, unedited tests unless noted):**
+- **The referral email to the specialist** still carries its unsubscribe link (body, plain text and `List-Unsubscribe` headers, registered as `unsubscribe`). Pinned more strictly now in `tcReferralSecurePage.test.js` E (disclosed edit 1), and by `tcReferralSend.test.js:376`.
+- **A send to an unsubscribed specialist** is still 403 `CONSENT_OPTED_OUT`: `tcReferralSend.test.js` G, plus the new secure-page test C.
+- **The patient notice:** `tcReferralLinks.test.js` N (unsubscribed → skipped; its own link opts the patient out) and M (it registers its unsubscribe link).
+- **Nurture/library emails:** `tcEmailSend.test.js` (one-time unsubscribe link and header to ACS; the legacy nurture unsubscribe blocks email), and `tcNurtureApprove.test.js` (an opt-out stops it).
+- **The switch-OFF golden:** `routes/tc/__fixtures__/referralSendOff.golden.json` is untouched and its test passes.
+- **Code limits** (1 a minute, 5 an hour), 5 tries, the 24-hour lock, and the session rules: the secure-page C and S tests, all unedited.
+- **`routes/tc/referralSend.js`:** `git diff origin/develop -- backend/routes/tc/referralSend.js backend/routes/tc/__fixtures__/` is empty.
+
+No Open Dental read or write was added. The office, referral and recipient still come only from the token row. No log or audit row carries a code, token, address or PHI (the route's log lines are unchanged: `code sent office=…` and the error code only).
+
+### 14.3 The code email as rendered
+
+Fake data: an invented address, the real fixture office name, the code masked.
+
+```
+To:      referrals@endo.example.test   (only the token row's address; never BCC'd)
+From:    the office's own ACS sender
+Subject: Your secure code from Roland Family Dental
+Headers: (none — the ACS request has no `headers` object)
+
+Your code is 123456.
+
+It expires in 10 minutes.
+
+You are receiving this because a code was requested to open a referral from Roland Family Dental. If that was not you, you can ignore this email.
+1 Example Street, Testville, OK 00000
+(918) 555-0100
+```
+
+The HTML part has the same two body paragraphs and the same three footer lines. It contains no `<a>` element, the word "unsubscribe" appears nowhere in the HTML, the text or the raw request bytes, and there is no URL of any kind.
+
+### 14.4 Disclosed test edits
+
+All four are in `backend/routes/tc/tcReferralSecurePage.test.js` and were accepted in review.
+
+1. **E (was line 332), made STRICTER.** It still asserts exactly one non-unsubscribe link (the page link). It now also asserts:
+   - exactly one unsubscribe link, with exactly two links in total;
+   - the plain text carries `Unsubscribe: <url>`;
+   - `List-Unsubscribe` equals `<url>` and `List-Unsubscribe-Post` is `List-Unsubscribe=One-Click`;
+   - the link is registered in the index as `unsubscribe`.
+2. **C, the code email (was line 466).** The old check, "only the transport's unsubscribe link", becomes:
+   - no link and no `<a>` at all;
+   - no "unsubscribe" and no URL in the HTML, the text or the **raw request bytes**;
+   - no `headers` object, and no `List-Unsubscribe` in the bytes;
+   - the exact footer text, with the postal address and phone present;
+   - the `public_link_index` row count unchanged by the request;
+   - the stored code row's `unsubscribe_token_hash === null`.
+
+   To support this, the test sets `TC_EMAIL_PRACTICE_ADDRESS_ROLAND` (added to that file's restored-env list).
+3. **Test C, "an address that unsubscribed gets no code…", split in two.**
+   - Its transport-refused half is unchanged, as `C: a code the transport refused does not count`.
+   - The unsubscribed half now pins the opposite, per the ruling: an address that unsubscribed **still receives a code** (no unsubscribe text in the bytes) **and can verify** (the page opens). The request's audit row is still written (SUCCESS). The opt-out row is untouched. A **NEW referral send** to that address is still 403 `CONSENT_OPTED_OUT`, with nothing sent.
+4. **Test O.** A code email no longer has a link to click, so it now seeds a **pre-fix** code row with a hash, registered as `unsubscribe` exactly as SP-1a registered it. It asserts that the old link still records the opt-out for that office and address.
+
+**One helper edit, additive.** `backend/routes/emailTestUtils.js` now records each ACS request's exact body string as `raw` beside the parsed `body`, so assertions run on the actual bytes. No existing field or behavior changed.
+
+**Verifier extended**, not a new CI step: the existing `build-test.yml` step already runs `scripts/referral-secure-page-verify-queries.js`.
+- **Part A** adds:
+  - a NULL-hash code row is accepted, as the owner and as `carein_app`;
+  - two NULLs coexist under UNIQUE;
+  - the CHECK text names `IS NULL`, and the column is nullable;
+  - a malformed or empty hash is still refused;
+  - an old row with a hash still resolves by it;
+  - `carein_app` still cannot UPDATE the hash.
+- **New Part F** runs 1795900000000's real down/up:
+  - with a committed NULL-hash row, down() REFUSES and changes nothing;
+  - without one, down() restores NOT NULL and the original CHECK;
+  - **Part B runs in between**, while 1795900000000 is down, so 1795800000000's own down/up is still proven instead of SKIPping now that it is no longer the newest;
+  - up() makes the column nullable again.
+
+### 14.5 New tests
+
+- `backend/services/messaging/adapters/emailAdapterTransactional.test.js`, 8 tests, through the **real adapter** with a fake ACS that records the exact request string:
+  - **PIN:** the source pin.
+  - **T:** the code email, with no unsubscribe link and no `List-Unsubscribe` / `-Post` in the bytes. `requestBytes` equals the byte length of what was sent.
+  - **S:** a standard email still has both headers in its bytes.
+  - **R:**
+    - without the constant, no link means `EMAIL_CONTENT_MISSING` (re-asserted for `null`, `undefined` and `''`);
+    - seven lookalike markers, each with and without a link, are `EMAIL_TRANSACTIONAL_INVALID`;
+    - the constant with a link is refused;
+    - a code message round-tripped through JSON (as a stored row would be) loses the Symbol and is refused;
+    - another caller through `referralLetter.transport` without a link is refused.
+- `new-dashboard/tests/tc-email-footer-code-request.test.ts`, 2 tests: the `code_request` footer (with or without a URL passed), and the patient, referral and preview footers unchanged.
+- `tcReferralSecurePage.test.js`: the split C test (+1).
+
+**A fifth disclosed edit, beyond the four accepted ones.** `backend/test/referralSecurePageMigration.test.js` "numbering: each sorts after develop's newest at authoring time" asserted that 1795800000000 was the **newest** file on disk. Any later migration breaks that, and two other branches have reserved 1796000000000 and 1796100000000. Following its own title, it now asserts, for both the tenant and the control directory:
+- each file sorts **directly after** the one it was authored over (stricter than "after");
+- numbers are unique;
+- filename order equals numeric order.
+
+This is the same form `referralFormsNudgeMigration.test.js` already uses. The new `backend/test/referralPageCodesTransactionalMigration.test.js` (3 tests) pins:
+- up's three statements;
+- down's guard running before any change;
+- down's restored CHECK, equal to `1795800000000.CHECKS` exactly;
+- this file sitting directly after 1795800000000.
+
+### 14.6 Results
+
+| Check | Result |
+| --- | --- |
+| Backend `node --test` | **5,319 pass, 0 fail**, 3 skipped (5,322), 12 of them new (8 adapter + 3 migration + 1 from the split secure-page test) |
+| Secure-page tests | **32** (was 31) |
+| `node --check server.js` | clean |
+| Dashboard `pnpm run check` (tsc) | clean |
+| Dashboard `pnpm run test` | **3,476 pass**, 0 fail, 272 skipped; 2 new in `tc-email-footer-code-request.test.ts` |
+| `tc-contract-bundle.test.ts` | pass with the regenerated `contract.gen.cjs` |
+| Real Postgres 16 (local, migrated exactly as CI does) | `referral-secure-page-verify-queries.js` passed: Part A (+1 step), **Part F** NULL-row refusal, clean down and up, Part B run inside Part F and verified, Parts C, D and E unchanged |
+| Mutation check | Headers always on → 3 tests fail (adapter T, secure-page C ×2). Any truthy marker accepted → the lookalike test fails. Restored → all pass. |
+| `git diff origin/develop -- backend/routes/tc/referralSend.js backend/routes/tc/__fixtures__/` | empty |
+
+**Migration numbers re-checked at push (2026-12-01):**
+- `origin/develop`'s newest are still tenant **1795800000000** and control **1789900000000**. This branch adds tenant **1795900000000** (reserved), and no control migration.
+- No remote branch carries 1795900000000, 1796000000000 or 1796100000000 yet.
