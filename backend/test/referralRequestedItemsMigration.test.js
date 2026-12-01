@@ -10,8 +10,8 @@
  *   - additive: no table created, no other column or CHECK touched, no GRANT
  *     (the tables' table-level grants cover new columns)
  *   - down(): drops both columns and both CHECKs, and nothing else
- *   - numbered after develop's newest (1795800000000) and the two reserved
- *     numbers; unique; filename order = numeric order
+ *   - numbered after develop's newest (1795900000000, #369); unique;
+ *     filename order = numeric order
  *   - every column the stores name exists once every migration has run
  */
 
@@ -105,16 +105,15 @@ test('down(): drops both CHECKs and both columns, and nothing else', () => {
   );
 });
 
-test("numbered after develop's newest (1795800000000) and the two reserved numbers; unique; in order", () => {
+test("numbered after develop's newest (1795900000000, #369); unique; in order", () => {
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_/.test(f)).sort();
   assert.ok(files.includes(FILE));
-  assert.ok(files.includes('1795800000000_tc_referral_secure_page.js'));
+  assert.ok(files.includes('1795900000000_tc_referral_page_codes_transactional.js'));
   const nums = files.map((f) => Number(f.split('_')[0]));
   assert.equal(new Set(nums).size, nums.length, 'unique numbers');
   assert.deepEqual([...nums].sort((a, b) => a - b), nums, 'filename order = numeric order');
   const mine = Number(FILE.split('_')[0]);
-  // 1795900000000 and 1796000000000 are reserved for two branches that merge first.
-  assert.ok(mine > 1796000000000);
+  assert.ok(mine > 1795900000000);
 });
 
 test('every column the stores name exists once every migration has run', () => {

@@ -8,7 +8,7 @@ This slice adds no AI, no emails, no texts and no Open Dental calls. The email s
 
 ## Step 0: inventory
 
-**a) Migration number: `1796100000000_tc_referral_requested_items.js`.** After the rebase, the newest tenant migration on `origin/develop` is `1795900000000_tc_referral_page_codes_transactional.js` (#369). 1796000000000 stays reserved for `feature/hyg-office-note-lines`, which was not on origin when I pushed. Mine sorts after both.
+**a) Migration number: `1796100000000_tc_referral_requested_items.js`.** After the rebase, the newest tenant migration on `origin/develop` is `1795900000000_tc_referral_page_codes_transactional.js` (#369). `feature/hyg-office-note-lines` is moving to 1796200000000 so this merges first. When it does, its verifier must nest RF-2's Part B the way RF-2 nests the secure-page parts (see below).
 
 **b) Every creator and editor of a referral that parses `TcReferralInput`.** Each one accepts the new optional `requestedItemsConfirmed`.
 

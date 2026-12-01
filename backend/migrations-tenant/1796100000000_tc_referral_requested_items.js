@@ -41,10 +41,10 @@
  * grant covers columns added later; the verify script proves the app role can
  * read and write both new columns.
  *
- * NUMBERING: the newest tenant migration on origin/develop at authoring time is
- * 1795800000000_tc_referral_secure_page.js. 1795900000000 and 1796000000000 are
- * reserved for fix/referral-code-email-transactional and
- * feature/hyg-office-note-lines, which merge first; this one sorts after both.
+ * NUMBERING: authored when develop's newest tenant migration was
+ * 1795800000000; rebased after #369 added 1795900000000, which is develop's
+ * newest now. This sorts after it. feature/hyg-office-note-lines moves to
+ * 1796200000000 and merges after this one.
  *
  * Proven against real Postgres by scripts/referral-requested-items-verify-queries.js
  * (CI runs it after migrate).
