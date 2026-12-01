@@ -381,6 +381,26 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/hyg-note-lines-verify-queries.js
 
+      # SP-1b, findings from the specialist through the secure referral page:
+      # tenant migration 1796300000000 (tc_referral_page_findings). Through the
+      # real store (routes/tc/referralFindingsStore.js) and the readers it
+      # touches, in one rolled-back transaction: a submission (one event + its
+      # files), office scoping, the staff-only counts, responseSignals'
+      # `findings`, every CHECK (the channel with 'secure_page' == the
+      # contract, the note rule, the secure_page rule, source / source<->event
+      # / specialist type / specialist actor), the composite FK, down()'s guard,
+      # and the app role writing a submission. Then the REAL down() and up()
+      # when it is the newest migration, with the HN-1 part B (1796200000000)
+      # NESTED while it is down — which nests requested items (1796100000000)
+      # and the secure page parts F (1795900000000) and B (1795800000000) — so
+      # none of them SKIPs now that this is the newest. Leaves the schema as it
+      # found it.
+      - name: referral page findings verification (real CHECKs, FK, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/referral-page-findings-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:
