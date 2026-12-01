@@ -23,7 +23,8 @@
  * send():
  *   - re-reads the kill switch from the control DB first;
  *   - refuses a message without the html and unsubscribe link the service
- *     assembles (an email with no working unsubscribe link is not sent);
+ *     assembles (an email with no working unsubscribe link is not sent) —
+ *     with ONE named exception, below;
  *   - POSTs once with Operation-Id = our message id (no duplicate at ACS);
  *   - then reads the operation status a few BOUNDED times inside this request:
  *       Succeeded          -> 'sent'   (ACS handed it on. NOT "delivered":
@@ -40,6 +41,20 @@
  * refused here, before anything is sent. requestBytes() measures a message
  * with the SAME payload builder send() uses, so a caller packing attachments
  * measures exactly what would go out.
+ *
+ * (SP-1a fix round 3) THE ONE TRANSACTIONAL EMAIL. The secure referral page's
+ * one-time code — which the recipient has just asked for on the page — is a
+ * transactional message: it carries no unsubscribe link, no List-Unsubscribe /
+ * List-Unsubscribe-Post headers, and is sent whatever the address's
+ * unsubscribe state. It is opted into by a NAMED CONSTANT, not a flag:
+ * `message.transactional` must be the very Symbol exported here as
+ * TRANSACTIONAL_REFERRAL_PAGE_CODE (nothing built from a request or a DB row
+ * can be that Symbol). A source-pinned test (emailAdapterTransactional.test.js)
+ * holds that the ONLY module outside this file naming it is
+ * services/messaging/referralPageCode.js. Any other `transactional` value is
+ * refused, and so is a transactional message that also carries an
+ * unsubscribe link. Every other email is refused without its unsubscribe
+ * link exactly as before.
  */
 
 const { MessagingError } = require('../errors');
@@ -52,6 +67,25 @@ const client = require('../acs/client');
  * send itself, inside the TC's own click.
  */
 const POLL_DELAYS_MS = Object.freeze([1000, 2000, 3000]);
+
+/**
+ * (SP-1a fix round 3) The ONE transactional email kind: the secure referral
+ * page's one-time code (services/messaging/referralPageCode.js — the only
+ * module that may name this; pinned by emailAdapterTransactional.test.js).
+ */
+const TRANSACTIONAL_REFERRAL_PAGE_CODE = Symbol('carein.email.transactional.referral_page_code');
+
+/**
+ * Is this message the named transactional kind? `true` only for the exact
+ * Symbol; `false` when the field is absent. Any OTHER value is malformed and
+ * refused by send() (fail closed), so it is reported separately.
+ * @param {{ transactional?: unknown }} message
+ * @returns {'transactional'|'standard'|'malformed'}
+ */
+function transactionalKindOf(message) {
+  if (!Object.prototype.hasOwnProperty.call(message, 'transactional') || message.transactional === undefined) return 'standard';
+  return message.transactional === TRANSACTIONAL_REFERRAL_PAGE_CODE ? 'transactional' : 'malformed';
+}
 
 /**
  * Why email is not available (for an office, when given), or null when it is.
@@ -118,10 +152,16 @@ function payloadFor(message, from, replyTo) {
     recipients: { to: [{ address: message.toAddress }], ...(bcc ? { bcc: [{ address: bcc }] } : {}) },
     content: { subject: message.subject, plainText: message.body, html: message.html },
     ...(replyTo ? { replyTo: [{ address: replyTo }] } : {}),
-    headers: {
-      'List-Unsubscribe': `<${message.unsubscribeUrl}>`,
-      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-    },
+    // (Fix round 3) The transactional code email carries NO unsubscribe
+    // headers; every other email carries both, exactly as before.
+    ...(transactionalKindOf(message) === 'transactional'
+      ? {}
+      : {
+          headers: {
+            'List-Unsubscribe': `<${message.unsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }),
     ...(attachments.length ? { attachments } : {}),
     // No open/click tracking on a patient email.
     userEngagementTrackingDisabled: true,
@@ -148,6 +188,7 @@ module.exports = {
   channel: 'email',
   provider: 'acs',
   POLL_DELAYS_MS,
+  TRANSACTIONAL_REFERRAL_PAGE_CODE,
   mapOperationStatus,
 
   /** Deployment-level: switched on and the account is configured. @returns {boolean} */
@@ -201,7 +242,15 @@ module.exports = {
         feature: 'tc_email_send',
       });
     }
-    if (!message.html || !message.unsubscribeUrl || !message.subject) {
+    const kind = transactionalKindOf(message);
+    if (kind === 'malformed' || (kind === 'transactional' && message.unsubscribeUrl)) {
+      // Fail closed: only the exact named constant opts out, and a
+      // transactional email never carries an unsubscribe link at all.
+      throw new MessagingError('SEND_FAILED', 'The email was not assembled correctly, so it was not sent.', {
+        providerCode: 'EMAIL_TRANSACTIONAL_INVALID',
+      });
+    }
+    if (!message.html || !message.subject || (kind !== 'transactional' && !message.unsubscribeUrl)) {
       throw new MessagingError(
         'SEND_FAILED',
         'The email was not assembled with a subject, a body and an unsubscribe link, so it was not sent.',

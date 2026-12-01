@@ -17088,6 +17088,9 @@ function actionRow(a) {
 }
 function footerReason(f, name) {
   if (!name) return "";
+  if (f.audience === "code_request") {
+    return `You are receiving this because a code was requested to open a referral from ${name}. If that was not you, you can ignore this email.`;
+  }
   return f.audience === "referral" ? `You are receiving this email because ${name} sent your office a patient referral.` : `You are receiving this email because you are a patient of ${name}.`;
 }
 function systemFooterHtml(f) {
@@ -17096,7 +17099,7 @@ function systemFooterHtml(f) {
   const link = f.unsubscribeUrl ? safeUrl(f.unsubscribeUrl) : null;
   const unsub = link ? `<a href="${escapeHtml(link)}" style="color:#475569;text-decoration:underline">Unsubscribe from these emails</a>` : `<span style="color:#475569;text-decoration:underline">Unsubscribe from these emails</span>`;
   const reason = footerReason(f, name);
-  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + `<div style="margin-top:8px">${unsub}</div></td></tr>`;
+  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + (f.audience === "code_request" ? "" : `<div style="margin-top:8px">${unsub}</div>`) + `</td></tr>`;
 }
 function systemFooterText(f) {
   const name = str(f.practiceName, "", 200).trim();
@@ -17104,7 +17107,7 @@ function systemFooterText(f) {
     footerReason(f, name),
     str(f.practiceAddress, "", 400).trim(),
     str(f.practicePhone, "", 60).trim(),
-    f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
+    f.audience === "code_request" ? "" : f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
   ];
   return parts.filter(Boolean).join("\n");
 }

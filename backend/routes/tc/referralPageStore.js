@@ -105,7 +105,7 @@ async function insertCode(q, c) {
       String(c.recipient).toLowerCase(),
       c.salt,
       c.codeHash,
-      c.unsubscribeHash,
+      c.unsubscribeHash ?? null, // (Fix round 3) NULL for every code sent now; a hash only on rows sent before the fix
       c.at,
       c.expiresAt,
       0,

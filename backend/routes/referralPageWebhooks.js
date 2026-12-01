@@ -631,11 +631,10 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(429, { sent: true, error: 'Too many codes were sent in the last hour. Please try again later, or call the office.' });
       }
-      const may = await tenantDb.withTenantDb(req, (pool) => referralPageCode.codeMaySend(req, pool, { tenantSlug, office, recipient }));
-      if (may === 'opted_out') {
-        await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
-        return again(409, { error: 'This address unsubscribed from our emails, so we cannot send it a code. Please call the office.' });
-      }
+      // (Fix round 3) The code is a TRANSACTIONAL email the recipient just
+      // asked for: an address that unsubscribed from referral email still gets
+      // it. There is no opt-out refusal on this path, only the transport's gates.
+      const may = await referralPageCode.codeMaySend({ tenantSlug, office });
       if (may !== 'ok') {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(503, { error: 'We could not send a code right now. Please try again later, or call the office.' });
@@ -646,7 +645,8 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
       const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
       const salt = crypto.randomBytes(16).toString('hex');
       const codeId = crypto.randomUUID();
-      const unsubscribe = await referralPageCode.mintUnsubscribe(req, at);
+      // (Fix round 3) No unsubscribe token is minted and nothing is registered
+      // in public_link_index: the code email carries no link of any kind.
       await tenantDb.withTenantDb(req, async (pool) =>
         pageStore.insertCode(pool, {
           codeId,
@@ -655,13 +655,13 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
           recipient,
           salt,
           codeHash: await hashCode(code, salt),
-          unsubscribeHash: unsubscribe.hash,
+          unsubscribeHash: null,
           at: at.toISOString(),
           expiresAt: new Date(at.getTime() + referralPageCode.CODE_TTL_MS).toISOString(),
         })
       );
       try {
-        await referralPageCode.sendCode({ tenantSlug, office, recipient, code, unsubscribeUrl: unsubscribe.url });
+        await referralPageCode.sendCode({ tenantSlug, office, recipient, code });
       } catch (err) {
         // Not accepted: it was never delivered, so it does not count.
         await tenantDb.withTenantDb(req, (pool) => pageStore.deleteCode(pool, codeId)).catch(() => {});
