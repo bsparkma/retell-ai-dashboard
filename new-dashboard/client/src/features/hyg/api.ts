@@ -24,6 +24,13 @@ import { z } from "zod";
 
 import { handleUnauthorized } from "@/lib/api";
 import {
+  HygNoteLineSaveResponseSchema,
+  HygNoteLinesResponseSchema,
+  type HygNoteLineSaveRequest,
+  type HygNoteLineState,
+  type HygNoteLineTrigger,
+} from "@shared/hyg/noteLines";
+import {
   TcReferral,
   TcReferralAttachment,
   TcReferralDirectoryEntry,
@@ -1285,4 +1292,26 @@ export async function replyCheckoutQuestion(office: OfficeId, aptNum: number, bo
   return (
     await mutate("POST", `/visit/${aptNum}/checkout-questions/reply`, { office }, parseQuestions(HygCheckoutThreadResponse), { body })
   ).thread;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HN-1: Administration → Hygiene note wording
+// ─────────────────────────────────────────────────────────────────────────────
+
+function parseNoteLines<T>(schema: z.ZodType<T>): (raw: unknown) => T {
+  return (raw) => {
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) throw new HygApiError("The note wording answer could not be read", 0, "CONTRACT_MISMATCH");
+    return parsed.data;
+  };
+}
+
+/** Every Done-today item's office line (saved, or an empty unsaved row). */
+export async function fetchNoteLines(office: OfficeId): Promise<HygNoteLineState[]> {
+  return (await get("/admin/note-lines", { office }, parseNoteLines(HygNoteLinesResponseSchema))).lines;
+}
+
+/** Save one item's wording and switch. Answers the row as read back. */
+export async function saveNoteLine(office: OfficeId, trigger: HygNoteLineTrigger, body: HygNoteLineSaveRequest): Promise<HygNoteLineState> {
+  return (await mutate("PUT", `/admin/note-lines/${trigger}`, { office }, parseNoteLines(HygNoteLineSaveResponseSchema), body)).line;
 }
