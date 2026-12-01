@@ -40,6 +40,10 @@ export * from "../../new-dashboard/shared/hyg/records";
 // prints cannot drift apart. contract.ts imports from this file but deliberately
 // does not re-export it — exporting a name twice here is an esbuild error.
 export * from "../../new-dashboard/shared/hyg/noteTemplates";
+// HN-1: the office note-line triggers, the chip → trigger mapping, the wording
+// rules and the settings routes' bodies. noteTemplates.ts imports this file
+// without re-exporting it, so nothing here is exported twice.
+export * from "../../new-dashboard/shared/hyg/noteLines";
 // The perio chart (H4 slice 10): its schema, its charting order, its counts and
 // the preview the composer fingerprints. perio.ts imports from contract.ts, one
 // direction only, so nothing here is exported twice.

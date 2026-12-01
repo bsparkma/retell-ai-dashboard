@@ -48,6 +48,8 @@
  */
 import { z } from "zod";
 
+import { doneTodayTriggers, type OfficeNoteLine } from "./noteLines";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // The visit types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1010,6 +1012,82 @@ export interface RenderNoteInput {
    * written before it renders exactly what it did.
    */
   paDetails?: string;
+  /**
+   * HN-1: the office's own Done-today lines, ALREADY RESOLVED for the visit's
+   * office and ON only (the server loads them from hyg_note_lines for the
+   * office it derived from the visit). Optional so every caller written before
+   * it — and every parity fixture — renders exactly what it did.
+   */
+  officeNoteLines?: readonly OfficeNoteLine[];
+}
+
+/** How the note indents a continuation line (radiographs, products, office lines). */
+const CONTINUATION = "    ";
+
+/**
+ * One sentence, compared the way "the note already says this" is meant:
+ * case-insensitive, inner whitespace collapsed, surrounding spaces and a
+ * trailing period ignored.
+ */
+function sentenceKey(text: string): string {
+  return text.trim().replace(/\s+/g, " ").replace(/\.$/, "").trim().toLowerCase();
+}
+
+/**
+ * Every sentence already in these note lines. A line is split after a period
+ * or a colon followed by whitespace, and at the note's own two-space part
+ * separator — so `A:  5% sodium fluoride varnish applied.` holds the sentence
+ * `5% sodium fluoride varnish applied`.
+ */
+function sentencesIn(lines: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const l of lines) {
+    for (const part of l.split(/(?<=[.:])\s+|\s{2,}/)) {
+      const key = sentenceKey(part);
+      if (key) out.add(key);
+    }
+  }
+  return out;
+}
+
+/**
+ * The office lines this visit prints, in DONE_TODAY_OPTIONS (trigger) order:
+ * ON lines whose trigger a ticked chip fires, minus any sentence the note
+ * already says (Fl2 says the fluoride sentence itself) or an earlier office
+ * line already added.
+ */
+function officeLinesFor(input: RenderNoteInput, rendered: readonly string[]): string[] {
+  const lines = input.officeNoteLines ?? [];
+  if (lines.length === 0) return [];
+  const said = sentencesIn(rendered);
+  const out: string[] = [];
+  for (const trigger of doneTodayTriggers(input.doneToday)) {
+    const line = lines.find((l) => l.trigger === trigger);
+    if (!line) continue;
+    const text = line.text.trim();
+    const key = sentenceKey(text);
+    if (!key || said.has(key)) continue;
+    said.add(key);
+    out.push(`${CONTINUATION}${text}`);
+  }
+  return out;
+}
+
+/**
+ * Where the office lines go: directly under the assessment line; in a template
+ * with none, at the end of the body — after the last non-blank line before the
+ * plan line (or, with no plan, the RTC line).
+ */
+function officeLinesAt(template: NoteTemplate, lineEnds: readonly number[]): number {
+  const lines = template.lines;
+  const assessment = lines.findIndex((l) => l.t === "assessment");
+  if (assessment >= 0) return lineEnds[assessment];
+  let stop = lines.findIndex((l) => l.t === "plan");
+  if (stop < 0) stop = lines.findIndex((l) => l.t === "free" && l.field === "rtc");
+  if (stop < 0) return lineEnds[lines.length - 1] ?? 0;
+  let i = stop - 1;
+  while (i >= 0 && lines[i].t === "blank") i -= 1;
+  return i >= 0 ? lineEnds[i] : 0;
 }
 
 /**
@@ -1040,8 +1118,22 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
   const template = NOTE_TEMPLATES[input.visitType];
   const out: string[] = [];
   const field = (id: NoteControlId) => input.fields[id];
+  /** out.length after each template line — where an office line can be spliced in. */
+  const lineEnds: number[] = [];
 
   for (const l of template.lines) {
+    renderLine(l);
+    lineEnds.push(out.length);
+  }
+
+  // HN-1: the office's own Done-today lines. With none, `out` is untouched —
+  // byte-identical to the note before office lines existed.
+  const office = officeLinesFor(input, out);
+  if (office.length > 0) out.splice(officeLinesAt(template, lineEnds), 0, ...office);
+
+  return out;
+
+  function renderLine(l: NoteLine): void {
     switch (l.t) {
       case "text":
         out.push(l.text);
@@ -1138,6 +1230,4 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
       }
     }
   }
-
-  return out;
 }

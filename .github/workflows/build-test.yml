@@ -367,6 +367,20 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/referral-requested-items-verify-queries.js
 
+      # HN-1, office note wording: tenant migration 1796200000000
+      # (hyg_note_lines). Through the real store (services/hyg/noteLineStore.js)
+      # in one rolled-back transaction: save / read back / update, ON-only and
+      # per-office reads, every CHECK (office format, the closed trigger list,
+      # text 1-200 with no line break or control character), the PK, the live
+      # CHECK literals == the contract's list, and the app role's
+      # SELECT/INSERT/UPDATE without DELETE. Then the REAL down() and up() when
+      # it is the newest migration. Leaves the schema as it found it.
+      - name: hyg note lines verification (real CHECKs, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+        run: node scripts/hyg-note-lines-verify-queries.js
+
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
         env:

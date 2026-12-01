@@ -181,6 +181,10 @@ function visitTypeLabel(visitType) {
 /**
  * The SOAP note for this visit's type, rendered from the practice's template.
  *
+ * `officeNoteLines` (HN-1) are THIS office's ON Done-today lines, loaded by the
+ * staging route for the office it derived from the visit — never from a
+ * request. Absent or empty, the note is byte-identical to before they existed.
+ *
  * Everything here is a straight read of the stored slip. The RENDERER lives in
  * the shared contract (`shared/hyg/noteTemplates.ts`) rather than in this file
  * because the FORM generates its chip rows from the same templates — one
@@ -191,9 +195,10 @@ function visitTypeLabel(visitType) {
  * said.
  *
  * @param {{ slip: Record<string, any> }} visit
+ * @param {ReadonlyArray<{ trigger: string, text: string }>} [officeNoteLines]
  * @returns {string[]}
  */
-function noteTemplateLines(visit) {
+function noteTemplateLines(visit, officeNoteLines) {
   const slip = visit.slip || {};
   const next = slip.nextVisit || {};
   return contract.renderVisitNote({
@@ -215,6 +220,7 @@ function noteTemplateLines(visit) {
     srpQuads: Array.isArray(slip.srpQuads) ? slip.srpQuads : [],
     // '' unless PAs is picked — the one predicate every surface shares.
     paDetails: contract.paDetailsText(slip),
+    officeNoteLines: Array.isArray(officeNoteLines) ? officeNoteLines : [],
   });
 }
 
@@ -474,7 +480,7 @@ function medicalHistoryDigest(slip) {
  *   `unavailable` — this kind is not built yet. `empty` — there is genuinely
  *   nothing to send, which is a refusal rather than an empty envelope.
  */
-function composeRaw(kind, { visit, items, actor, signature, draft, existingTx }) {
+function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, officeNoteLines }) {
   const slip = visit.slip || {};
   const dateLabel = visit.visitDate || 'today';
 
@@ -544,7 +550,7 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx })
   if (kind === 'note') {
     // THE TEMPLATE, WHEN SHE HAS SAID WHICH ONE. A null visitType composes the
     // generic note this module wrote before templates existed — see the header.
-    const lines = slip.visitType ? noteTemplateLines(visit) : [...slipLines(visit)];
+    const lines = slip.visitType ? noteTemplateLines(visit, officeNoteLines) : [...slipLines(visit)];
     // CHECKOUT V2: the medical-history answer, RIGHT AFTER the visit type's
     // opening line (first, on the generic note, which has no opening). Spliced
     // in here rather than written into the shared templates, so the templates
