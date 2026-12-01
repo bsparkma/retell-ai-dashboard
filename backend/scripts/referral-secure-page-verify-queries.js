@@ -104,6 +104,30 @@ async function roleExists(client) {
   return (await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [APP_ROLE])).rows.length > 0;
 }
 
+/**
+ * (RF-2) The same seed for the DOWN/UP parts (B and F), in raw SQL naming only
+ * columns that exist by 1795800000000. A later tenant migration's verifier runs
+ * those parts NESTED, with its own migration taken down — so they must not go
+ * through the CURRENT store, whose column lists name that later migration's
+ * columns (an additive column absent from the schema there). Same rows as
+ * seedReferral; the DB defaults fill everything not named.
+ */
+async function seedReferralEraSafe(client, office) {
+  const entryId = randomUUID();
+  const referralId = randomUUID();
+  await client.query(
+    'INSERT INTO tc_referral_directory (entry_id, office_id, practice_name, specialty, email, active, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)',
+    [entryId, office, 'Verify Endodontics (synthetic)', 'Endodontics', ADDRESS, true, ACTOR]
+  );
+  await client.query(
+    `INSERT INTO tc_referrals (referral_id, office_id, od_patient_id, patient_name, tc_case_id, source_kind, source_ref, referring_provider,
+       directory_entry_id, specialty, reason, teeth, urgency, narrative, status, status_changed_at, status_changed_by, created_by)
+     VALUES ($1, $2, $3, $4, NULL, 'manual', '', '', $5, 'Endodontics', 'Synthetic verify referral', '[]'::jsonb, 'routine', '', 'draft', now(), $6, $6)`,
+    [referralId, office, PAT, 'Test 2, Stedi', entryId, ACTOR]
+  );
+  return { entryId, referralId };
+}
+
 async function seedReferral(client, office) {
   const entry = await store.insertEntry(
     client,
@@ -412,7 +436,7 @@ async function partB(client, databaseUrl) {
   }
   let seeded = null;
   try {
-    seeded = await seedReferral(client, 'roland');
+    seeded = await seedReferralEraSafe(client, 'roland');
     await store.insertEvent(client, {
       office: 'roland', referralId: seeded.referralId, from: 'sent', to: 'sent', actor: 'system:specialist-page', at: iso(Date.now()), note: 'viewed', verb: 'page_viewed',
     });
@@ -509,7 +533,7 @@ async function partF(client, databaseUrl, between) {
   let seeded = null;
   const tokenHash = hex(`fix3-${randomUUID()}`);
   try {
-    seeded = await seedReferral(client, 'roland');
+    seeded = await seedReferralEraSafe(client, 'roland');
     await store.insertPageToken(client, { hash: tokenHash, office: 'roland', referralId: seeded.referralId, recipient: ADDRESS, at: iso(Date.now()), expiresAt: iso(Date.now() + DAY) });
     await pageStore.insertCode(client, codeRow(tokenHash, { unsubscribeHash: null }));
     await assert.rejects(migrate(databaseUrl, 'migrations-tenant', 'down'), /code rows without an unsubscribe hash exist/);
@@ -689,7 +713,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('referral secure page verification FAILED:', err && err.stack ? err.stack : err);
-  process.exit(1);
-});
+// (RF-2) A LATER tenant migration's verifier nests parts F and B inside its
+// own down/up, exactly as part F nests part B — so neither SKIPs just because
+// a newer migration landed. Run directly, this script behaves as before.
+module.exports = { TENANT_SELF, TENANT_FIX3, newest, partB, partF };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('referral secure page verification FAILED:', err && err.stack ? err.stack : err);
+    process.exit(1);
+  });
+}

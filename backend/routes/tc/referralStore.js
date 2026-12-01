@@ -23,6 +23,8 @@ const DIRECTORY_COLS = [
   'notes',
   'preferred_format_notes',
   'active',
+  // RF-2 (1796100000000): what they ask for with a referral.
+  'requested_items',
   'created_by',
   'created_at',
   'updated_by',
@@ -41,7 +43,20 @@ const INPUT_COLUMNS = [
   ['notes', 'notes'],
   ['preferredFormatNotes', 'preferred_format_notes'],
   ['active', 'active'],
+  // RF-2: a text[] of TC_REFERRAL_REQUESTED_ITEMS keys; pg sends a JS array as one.
+  ['requestedItems', 'requested_items'],
 ];
+
+/**
+ * RF-2: a text[] of requested-item keys, in the contract's fixed order. pg
+ * returns a JS array; a row from before the column (or a fake) may hold none.
+ * A key the contract does not know is dropped rather than shown — the CHECK
+ * means there is none.
+ */
+function itemsOf(v) {
+  const arr = Array.isArray(v) ? v.map(String) : [];
+  return contract.orderRequestedItems(arr.filter((k) => contract.TC_REFERRAL_REQUESTED_ITEMS.includes(k)));
+}
 
 /** One row → the contract's TcReferralDirectoryEntry. */
 function toEntry(r) {
@@ -58,6 +73,7 @@ function toEntry(r) {
     notes: r.notes ?? '',
     preferredFormatNotes: r.preferred_format_notes ?? '',
     active: r.active === true,
+    requestedItems: itemsOf(r.requested_items),
     createdBy: r.created_by,
     createdAt: iso(r.created_at),
     updatedBy: r.updated_by,
@@ -90,8 +106,12 @@ async function findEntry(q, office, entryId) {
  */
 async function insertEntry(q, office, input, actor) {
   const entryId = randomUUID();
+  // RF-2: a caller that predates requestedItems (the routes always send it,
+  // via the contract's default) means "asks for nothing" — never a NULL into
+  // the NOT NULL column.
+  const values = { ...input, requestedItems: input.requestedItems ?? [] };
   const cols = ['entry_id', 'office_id', ...INPUT_COLUMNS.map(([, c]) => c), 'created_by', 'updated_by'];
-  const vals = [entryId, office, ...INPUT_COLUMNS.map(([k]) => input[k]), actor, actor];
+  const vals = [entryId, office, ...INPUT_COLUMNS.map(([k]) => values[k]), actor, actor];
   await q.query(
     `INSERT INTO tc_referral_directory (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`,
     vals
@@ -99,12 +119,16 @@ async function insertEntry(q, office, input, actor) {
   return findEntry(q, office, entryId);
 }
 
-/** Full update of one entry; null when it is not this office's. */
+/**
+ * Full update of one entry; null when it is not this office's. RF-2: a caller
+ * that does not name requestedItems leaves the stored list as it is.
+ */
 async function updateEntry(q, office, entryId, input, actor) {
-  const sets = INPUT_COLUMNS.map(([, c], i) => `${c} = $${i + 3}`);
+  const columns = INPUT_COLUMNS.filter(([k]) => k !== 'requestedItems' || input.requestedItems !== undefined);
+  const sets = columns.map(([, c], i) => `${c} = $${i + 3}`);
   const res = await q.query(
-    `UPDATE tc_referral_directory SET ${sets.join(', ')}, updated_by = $${INPUT_COLUMNS.length + 3}, updated_at = now() WHERE office_id = $1 AND entry_id = $2 RETURNING ${DIRECTORY_COLS.join(', ')}`,
-    [office, entryId, ...INPUT_COLUMNS.map(([k]) => input[k]), actor]
+    `UPDATE tc_referral_directory SET ${sets.join(', ')}, updated_by = $${columns.length + 3}, updated_at = now() WHERE office_id = $1 AND entry_id = $2 RETURNING ${DIRECTORY_COLS.join(', ')}`,
+    [office, entryId, ...columns.map(([k]) => input[k]), actor]
   );
   return res.rows[0] || null;
 }
@@ -260,6 +284,8 @@ const REFERRAL_COLS = [
   'scheduled_date',
   // The reason in plain words, for the patient's email only (1792600000000)
   'patient_reason',
+  // RF-2 (1796100000000): which asked-for items were confirmed. Never sent.
+  'requested_items_confirmed',
 ];
 
 const EVENT_COLS = [
@@ -326,6 +352,10 @@ function toReferral(r, practiceName = null, events = undefined) {
     doctorNote: r.doctor_note ?? null,
     scheduledDate: isoDate(r.scheduled_date),
     patientReason: r.patient_reason ?? null,
+    // RF-2: the specialist's live list is joined in by the caller
+    // (withDirectory); the confirmed list is the row's own.
+    requestedItems: [],
+    requestedItemsConfirmed: itemsOf(r.requested_items_confirmed),
   };
   if (events) {
     out.events = events;
@@ -401,15 +431,38 @@ async function listReferrals(q, office, { caseId = null, sourceKind = null, sour
   return res.rows;
 }
 
-/** practice_name for each directory entry id named by these rows (one query, no JOIN). */
-async function practiceNames(q, office, rows) {
+/**
+ * The display half of each directory entry named by these rows — its
+ * practice_name and (RF-2) what it asks for — in ONE office-scoped query, no
+ * JOIN. Map entry_id → { practiceName, requestedItems }.
+ */
+async function directoryDisplay(q, office, rows) {
   const ids = [...new Set(rows.map((r) => r.directory_entry_id).filter(Boolean).map(String))];
   if (ids.length === 0) return new Map();
   const res = await q.query(
-    'SELECT entry_id, practice_name FROM tc_referral_directory WHERE office_id = $1 AND entry_id = ANY($2)',
+    'SELECT entry_id, practice_name, requested_items FROM tc_referral_directory WHERE office_id = $1 AND entry_id = ANY($2)',
     [office, ids]
   );
-  return new Map(res.rows.map((r) => [String(r.entry_id), r.practice_name]));
+  return new Map(
+    res.rows.map((r) => [String(r.entry_id), { practiceName: r.practice_name, requestedItems: itemsOf(r.requested_items) }])
+  );
+}
+
+/** practice_name for each directory entry id named by these rows (the same one query). */
+async function practiceNames(q, office, rows) {
+  const display = await directoryDisplay(q, office, rows);
+  return new Map([...display].map(([id, d]) => [id, d.practiceName]));
+}
+
+/**
+ * One row → TcReferral with its directory entry's display half (from
+ * directoryDisplay): the practice name and, RF-2, what it asks for NOW.
+ */
+function toReferralWithDirectory(r, display, events = undefined) {
+  const d = r.directory_entry_id ? display.get(String(r.directory_entry_id)) : undefined;
+  const out = toReferral(r, d ? d.practiceName : null, events);
+  out.requestedItems = d ? d.requestedItems : [];
+  return out;
 }
 
 async function listEvents(q, office, referralId) {
@@ -438,6 +491,7 @@ async function insertReferral(q, f) {
     'teeth',
     'urgency',
     'narrative',
+    'requested_items_confirmed',
     'status',
     'status_changed_at',
     'status_changed_by',
@@ -458,6 +512,8 @@ async function insertReferral(q, f) {
     JSON.stringify(f.input.teeth),
     f.input.urgency,
     f.input.narrative,
+    // RF-2: the route has already checked these against the chosen entry.
+    f.input.requestedItemsConfirmed ?? [],
     'draft',
     f.at,
     f.actor,
@@ -470,10 +526,14 @@ async function insertReferral(q, f) {
   return findReferral(q, f.office, referralId);
 }
 
-/** Edit a DRAFT's fields; null when it is not a draft (any more). */
+/**
+ * Edit a DRAFT's fields; null when it is not a draft (any more).
+ * `input.requestedItemsConfirmed` (RF-2) must already be the checked list the
+ * route decided to keep.
+ */
 async function updateDraft(q, office, referralId, input) {
   const res = await q.query(
-    `UPDATE tc_referrals SET referring_provider = $4, directory_entry_id = $5, specialty = $6, reason = $7, teeth = $8, urgency = $9, narrative = $10, updated_at = now() WHERE office_id = $1 AND referral_id = $2 AND status = $3 RETURNING ${REFERRAL_COLS.join(', ')}`,
+    `UPDATE tc_referrals SET referring_provider = $4, directory_entry_id = $5, specialty = $6, reason = $7, teeth = $8, urgency = $9, narrative = $10, requested_items_confirmed = $11, updated_at = now() WHERE office_id = $1 AND referral_id = $2 AND status = $3 RETURNING ${REFERRAL_COLS.join(', ')}`,
     [
       office,
       referralId,
@@ -485,6 +545,7 @@ async function updateDraft(q, office, referralId, input) {
       JSON.stringify(input.teeth),
       input.urgency,
       input.narrative,
+      input.requestedItemsConfirmed ?? [],
     ]
   );
   return res.rows[0] || null;
@@ -576,6 +637,9 @@ const FIELD_COLUMNS = [
   ['teeth', 'teeth'],
   ['doctorNote', 'doctor_note'],
   ['patientReason', 'patient_reason'],
+  // RF-2: never sent by a client here — set only when a specialist change
+  // prunes the confirmed list to what the new specialist asks for.
+  ['requestedItemsConfirmed', 'requested_items_confirmed'],
 ];
 
 /**
@@ -1076,6 +1140,9 @@ module.exports = {
   findReferral,
   listReferrals,
   practiceNames,
+  directoryDisplay,
+  toReferralWithDirectory,
+  itemsOf,
   listEvents,
   insertReferral,
   updateDraft,

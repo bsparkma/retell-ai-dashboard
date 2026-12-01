@@ -107,6 +107,91 @@ export const TcReferralDirectoryFormResponse = z.object({
 });
 export type TcReferralDirectoryFormResponse = z.infer<typeof TcReferralDirectoryFormResponse>;
 
+// ── RF-2: what a specialist asks for, and the referral's checklist ─────────
+
+/**
+ * The fixed list of things a specialist may ask to receive with a referral.
+ * Ticked per specialist on the directory (requested_items) and confirmed per
+ * referral (requested_items_confirmed). Both DB CHECKs (1796100000000) carry
+ * exactly these ten keys inline; that migration's test pins them equal.
+ *
+ * NEVER SENT: the checklist is a reminder for whoever drafts the referral. It
+ * is not in any email, letter, secure referral page or audit detail.
+ */
+export const TC_REFERRAL_REQUESTED_ITEMS = [
+  "pa_xrays",
+  "bitewings",
+  "panoramic",
+  "full_mouth_xrays",
+  "cbct",
+  "perio_chart",
+  "photos",
+  "medical_history",
+  "medication_list",
+  "treatment_plan",
+] as const;
+export const TcReferralRequestedItem = z.enum(TC_REFERRAL_REQUESTED_ITEMS);
+export type TcReferralRequestedItem = z.infer<typeof TcReferralRequestedItem>;
+
+export const TC_REFERRAL_REQUESTED_ITEM_LABELS: Record<TcReferralRequestedItem, string> = {
+  pa_xrays: "PA X-rays",
+  bitewings: "Bitewings",
+  panoramic: "Panoramic X-ray",
+  full_mouth_xrays: "Full-mouth X-rays",
+  cbct: "3D scan (CBCT)",
+  perio_chart: "Perio charting",
+  photos: "Photos",
+  medical_history: "Medical history",
+  medication_list: "Medication list",
+  treatment_plan: "Treatment plan",
+};
+
+/**
+ * The muted line under both checklists. Static text: it says what the emailed
+ * letter already carries from Open Dental, so nobody ticks for those.
+ */
+export const REFERRAL_REQUESTED_ITEMS_AUTO_LINE =
+  "Added to every emailed letter automatically from Open Dental: patient phone and email, date of birth, insurance on file.";
+
+/**
+ * A list of requested-item keys: each one of the ten, NO DUPLICATES. A
+ * duplicate is refused (400), never silently collapsed — a client sending one
+ * has a bug worth hearing about.
+ */
+export const TcReferralRequestedItems = z
+  .array(TcReferralRequestedItem)
+  .max(TC_REFERRAL_REQUESTED_ITEMS.length)
+  .refine((v) => new Set(v).size === v.length, "Each item may be listed only once");
+
+/** `keys` in the fixed order of TC_REFERRAL_REQUESTED_ITEMS. Pure. */
+export function orderRequestedItems(keys: readonly TcReferralRequestedItem[]): TcReferralRequestedItem[] {
+  const set = new Set(keys);
+  return TC_REFERRAL_REQUESTED_ITEMS.filter((k) => set.has(k));
+}
+
+/** Only the confirmed keys the specialist still asks for, in the fixed order. Pure. */
+export function keepAskedFor(
+  confirmed: readonly TcReferralRequestedItem[],
+  asked: readonly TcReferralRequestedItem[],
+): TcReferralRequestedItem[] {
+  const askedSet = new Set(asked);
+  return orderRequestedItems(confirmed.filter((k) => askedSet.has(k)));
+}
+
+/** What the specialist asks for that is not ticked, in the fixed order. Pure. */
+export function uncheckedAskedFor(
+  asked: readonly TcReferralRequestedItem[],
+  confirmed: readonly TcReferralRequestedItem[],
+): TcReferralRequestedItem[] {
+  const ticked = new Set(confirmed);
+  return orderRequestedItems(asked.filter((k) => !ticked.has(k)));
+}
+
+/** The submit confirm's words: "Not ticked: PA X-rays, Photos. Send anyway?" Pure. */
+export function uncheckedConfirmText(unchecked: readonly TcReferralRequestedItem[]): string {
+  return `Not ticked: ${unchecked.map((k) => TC_REFERRAL_REQUESTED_ITEM_LABELS[k]).join(", ")}. Send anyway?`;
+}
+
 // ── The directory ───────────────────────────────────────────────────────────
 
 /**
@@ -134,6 +219,8 @@ export const TcReferralDirectoryInput = z
     notes: Field(2000).default(""),
     preferredFormatNotes: Field(2000).default(""),
     active: z.boolean().default(true),
+    /** RF-2: what this specialist asks for with a referral. */
+    requestedItems: TcReferralRequestedItems.default([]),
   })
   .strict();
 export type TcReferralDirectoryInput = z.infer<typeof TcReferralDirectoryInput>;
@@ -152,6 +239,8 @@ export const TcReferralDirectoryEntry = z.object({
   notes: z.string(),
   preferredFormatNotes: z.string(),
   active: z.boolean(),
+  /** RF-2: what they ask for, in the fixed order. Defaults to [] for an older server. */
+  requestedItems: z.array(TcReferralRequestedItem).default([]),
   createdBy: z.string(),
   createdAt: z.string(),
   updatedBy: z.string(),
@@ -320,6 +409,13 @@ export const TcReferralInput = z
     teeth: TcReferralTeeth.default([]),
     urgency: TcReferralUrgency.default("routine"),
     narrative: z.string().trim().max(8000).default(""),
+    /**
+     * RF-2: which of the chosen specialist's asked-for items are confirmed.
+     * The server keeps this only when every key is in that specialist's list
+     * at save time (any other key, or any key with no specialist chosen, is a
+     * 400). Never sent anywhere.
+     */
+    requestedItemsConfirmed: TcReferralRequestedItems.optional(),
   })
   .strict();
 export type TcReferralInput = z.infer<typeof TcReferralInput>;
@@ -768,6 +864,14 @@ export const TcReferral = z.object({
    * nothing is sent because of it. Absent = not quiet.
    */
   quiet: z.object({ since: z.string(), days: z.number().int().nonnegative() }).optional(),
+  /**
+   * RF-2: what the chosen specialist asks for, read LIVE from their directory
+   * entry ([] when none is chosen), and which of those were confirmed when the
+   * referral was last saved (from the row). On list, detail, sign-off and
+   * hygiene-visit reads. Default [] for an older server.
+   */
+  requestedItems: z.array(TcReferralRequestedItem).default([]),
+  requestedItemsConfirmed: z.array(TcReferralRequestedItem).default([]),
 });
 export type TcReferral = z.infer<typeof TcReferral>;
 

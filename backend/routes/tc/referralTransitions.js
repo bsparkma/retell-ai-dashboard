@@ -58,6 +58,7 @@ function chartNoteAvailability(office) {
 
 /** referralCreate requires this module, so its directory check is resolved at call time. */
 const directoryProblem = (...args) => require('./referralCreate').directoryProblem(...args);
+const keptConfirmedItems = (...args) => require('./referralCreate').keptConfirmedItems(...args);
 
 /** The clock, swappable in tests. */
 let clock = () => new Date();
@@ -263,6 +264,12 @@ async function editFieldsInTx(req, client, { office, referralId, fields, kind })
   const before = store.toReferral(row);
   const changed = contract.referralEditSummary(before, change);
   if (changed.length === 0) return { unchanged: true };
+  // RF-2: a new specialist keeps only the confirmations it, too, asks for —
+  // the stored list is never left naming items nobody asked for. Rides this
+  // edit's own event ("Changed specialist"); no new verb.
+  if (change.directoryEntryId !== undefined && change.directoryEntryId !== before.directoryEntryId) {
+    change.requestedItemsConfirmed = await keptConfirmedItems(client, office, change.directoryEntryId, row.requested_items_confirmed);
+  }
 
   const after = await store.updateFields(client, { office, referralId, status: row.status, fields: change });
   if (!after) {
@@ -373,10 +380,10 @@ async function readBack(req, referralId, office = req.tcOffice) {
   return tenantDb.withTenantDb(req, async (pool) => {
     const row = await store.findReferral(pool, office, referralId);
     if (!row) return null;
-    const names = await store.practiceNames(pool, office, [row]);
+    const display = await store.directoryDisplay(pool, office, [row]);
     const emails = await store.directoryEmails(pool, office, [row]);
     const events = await store.listEvents(pool, office, referralId);
-    const out = store.toReferral(row, names.get(String(row.directory_entry_id)) ?? null, events);
+    const out = store.toReferralWithDirectory(row, display, events);
     out.specialistEmail = emails.get(String(row.directory_entry_id)) ?? null;
     // R6.10: what the drafted chart notes are worded from, and whether this
     // office's charts can take one at all.

@@ -14999,6 +14999,7 @@ __export(contract_entry_exports, {
   REFERRAL_QUIET_IGNORED_VERBS: () => REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY: () => REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY: () => REFERRAL_READY_TO_SEND_COPY,
+  REFERRAL_REQUESTED_ITEMS_AUTO_LINE: () => REFERRAL_REQUESTED_ITEMS_AUTO_LINE,
   REFERRAL_TEMPLATE_BLANK: () => REFERRAL_TEMPLATE_BLANK,
   REFERRAL_TEMPLATE_BODY_MAX: () => REFERRAL_TEMPLATE_BODY_MAX,
   REFERRAL_TEMPLATE_KINDS: () => REFERRAL_TEMPLATE_KINDS,
@@ -15068,6 +15069,8 @@ __export(contract_entry_exports, {
   TC_REFERRAL_R5_EVENT_VERBS: () => TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R610_EVENT_VERBS: () => TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS: () => TC_REFERRAL_R69_EVENT_VERBS,
+  TC_REFERRAL_REQUESTED_ITEMS: () => TC_REFERRAL_REQUESTED_ITEMS,
+  TC_REFERRAL_REQUESTED_ITEM_LABELS: () => TC_REFERRAL_REQUESTED_ITEM_LABELS,
   TC_REFERRAL_SEND_EVENT_VERBS: () => TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS: () => TC_REFERRAL_SENT_METHODS,
   TC_REFERRAL_SENT_METHOD_LABELS: () => TC_REFERRAL_SENT_METHOD_LABELS,
@@ -15190,6 +15193,8 @@ __export(contract_entry_exports, {
   TcReferralPolicy: () => TcReferralPolicy,
   TcReferralReceived: () => TcReferralReceived,
   TcReferralReopenRequest: () => TcReferralReopenRequest,
+  TcReferralRequestedItem: () => TcReferralRequestedItem,
+  TcReferralRequestedItems: () => TcReferralRequestedItems,
   TcReferralReturnRequest: () => TcReferralReturnRequest,
   TcReferralSendOutcome: () => TcReferralSendOutcome,
   TcReferralSendRequest: () => TcReferralSendRequest,
@@ -15263,6 +15268,7 @@ __export(contract_entry_exports, {
   isPrintTemplateType: () => isPrintTemplateType,
   isReferralTemplateKind: () => isReferralTemplateKind,
   isVoiceHandoffDetail: () => isVoiceHandoffDetail,
+  keepAskedFor: () => keepAskedFor,
   layoutPrintDocument: () => layoutPrintDocument,
   libraryTemplateId: () => libraryTemplateId,
   nextTouchByCase: () => nextTouchByCase,
@@ -15275,6 +15281,7 @@ __export(contract_entry_exports, {
   nurtureTrack: () => nurtureTrack,
   odToothText: () => odToothText,
   openQuestionCount: () => openQuestionCount,
+  orderRequestedItems: () => orderRequestedItems,
   ownerInitials: () => ownerInitials,
   parseLibraryTemplateId: () => parseLibraryTemplateId,
   pickNextTouch: () => pickNextTouch,
@@ -15328,6 +15335,8 @@ __export(contract_entry_exports, {
   textWidth: () => textWidth,
   toothLabel: () => toothLabel,
   toothText: () => toothText,
+  uncheckedAskedFor: () => uncheckedAskedFor,
+  uncheckedConfirmText: () => uncheckedConfirmText,
   unpricedCheckoutPhases: () => unpricedCheckoutPhases,
   userMapEntryToRow: () => userMapEntryToRow,
   validateEmailLibraryAnswers: () => validateEmailLibraryAnswers,
@@ -18744,6 +18753,48 @@ var TcReferralDirectoryFormResponse = import_zod13.z.object({
   success: import_zod13.z.literal(true),
   form: TcReferralDirectoryForm
 });
+var TC_REFERRAL_REQUESTED_ITEMS = [
+  "pa_xrays",
+  "bitewings",
+  "panoramic",
+  "full_mouth_xrays",
+  "cbct",
+  "perio_chart",
+  "photos",
+  "medical_history",
+  "medication_list",
+  "treatment_plan"
+];
+var TcReferralRequestedItem = import_zod13.z.enum(TC_REFERRAL_REQUESTED_ITEMS);
+var TC_REFERRAL_REQUESTED_ITEM_LABELS = {
+  pa_xrays: "PA X-rays",
+  bitewings: "Bitewings",
+  panoramic: "Panoramic X-ray",
+  full_mouth_xrays: "Full-mouth X-rays",
+  cbct: "3D scan (CBCT)",
+  perio_chart: "Perio charting",
+  photos: "Photos",
+  medical_history: "Medical history",
+  medication_list: "Medication list",
+  treatment_plan: "Treatment plan"
+};
+var REFERRAL_REQUESTED_ITEMS_AUTO_LINE = "Added to every emailed letter automatically from Open Dental: patient phone and email, date of birth, insurance on file.";
+var TcReferralRequestedItems = import_zod13.z.array(TcReferralRequestedItem).max(TC_REFERRAL_REQUESTED_ITEMS.length).refine((v) => new Set(v).size === v.length, "Each item may be listed only once");
+function orderRequestedItems(keys) {
+  const set = new Set(keys);
+  return TC_REFERRAL_REQUESTED_ITEMS.filter((k) => set.has(k));
+}
+function keepAskedFor(confirmed, asked) {
+  const askedSet = new Set(asked);
+  return orderRequestedItems(confirmed.filter((k) => askedSet.has(k)));
+}
+function uncheckedAskedFor(asked, confirmed) {
+  const ticked = new Set(confirmed);
+  return orderRequestedItems(asked.filter((k) => !ticked.has(k)));
+}
+function uncheckedConfirmText(unchecked) {
+  return `Not ticked: ${unchecked.map((k) => TC_REFERRAL_REQUESTED_ITEM_LABELS[k]).join(", ")}. Send anyway?`;
+}
 var DIRECTORY_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 var Field = (max) => import_zod13.z.string().trim().max(max);
 var TcReferralDirectoryInput = import_zod13.z.object({
@@ -18756,7 +18807,9 @@ var TcReferralDirectoryInput = import_zod13.z.object({
   fax: Field(40).default(""),
   notes: Field(2e3).default(""),
   preferredFormatNotes: Field(2e3).default(""),
-  active: import_zod13.z.boolean().default(true)
+  active: import_zod13.z.boolean().default(true),
+  /** RF-2: what this specialist asks for with a referral. */
+  requestedItems: TcReferralRequestedItems.default([])
 }).strict();
 var TcReferralDirectoryEntry = import_zod13.z.object({
   entryId: import_zod13.z.string().uuid(),
@@ -18771,6 +18824,8 @@ var TcReferralDirectoryEntry = import_zod13.z.object({
   notes: import_zod13.z.string(),
   preferredFormatNotes: import_zod13.z.string(),
   active: import_zod13.z.boolean(),
+  /** RF-2: what they ask for, in the fixed order. Defaults to [] for an older server. */
+  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
   createdBy: import_zod13.z.string(),
   createdAt: import_zod13.z.string(),
   updatedBy: import_zod13.z.string(),
@@ -18852,7 +18907,14 @@ var TcReferralInput = import_zod13.z.object({
   reason: import_zod13.z.string().trim().min(1, "Say why you are referring").max(2e3),
   teeth: TcReferralTeeth.default([]),
   urgency: TcReferralUrgency.default("routine"),
-  narrative: import_zod13.z.string().trim().max(8e3).default("")
+  narrative: import_zod13.z.string().trim().max(8e3).default(""),
+  /**
+   * RF-2: which of the chosen specialist's asked-for items are confirmed.
+   * The server keeps this only when every key is in that specialist's list
+   * at save time (any other key, or any key with no specialist chosen, is a
+   * 400). Never sent anywhere.
+   */
+  requestedItemsConfirmed: TcReferralRequestedItems.optional()
 }).strict();
 var TcReferralCreateRequest = import_zod13.z.object({
   source: import_zod13.z.union([
@@ -19079,7 +19141,15 @@ var TcReferral = import_zod13.z.object({
    * (see referralQuiet). Derived on every list read; nothing stores it and
    * nothing is sent because of it. Absent = not quiet.
    */
-  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional()
+  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional(),
+  /**
+   * RF-2: what the chosen specialist asks for, read LIVE from their directory
+   * entry ([] when none is chosen), and which of those were confirmed when the
+   * referral was last saved (from the row). On list, detail, sign-off and
+   * hygiene-visit reads. Default [] for an older server.
+   */
+  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
+  requestedItemsConfirmed: import_zod13.z.array(TcReferralRequestedItem).default([])
 });
 var REFERRAL_QUIET_DAYS = 7;
 var REFERRAL_QUIET_CHIP = "No reply 7+ days";
@@ -21615,6 +21685,7 @@ function odToothText(tooth) {
   REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY,
+  REFERRAL_REQUESTED_ITEMS_AUTO_LINE,
   REFERRAL_TEMPLATE_BLANK,
   REFERRAL_TEMPLATE_BODY_MAX,
   REFERRAL_TEMPLATE_KINDS,
@@ -21684,6 +21755,8 @@ function odToothText(tooth) {
   TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS,
+  TC_REFERRAL_REQUESTED_ITEMS,
+  TC_REFERRAL_REQUESTED_ITEM_LABELS,
   TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS,
   TC_REFERRAL_SENT_METHOD_LABELS,
@@ -21806,6 +21879,8 @@ function odToothText(tooth) {
   TcReferralPolicy,
   TcReferralReceived,
   TcReferralReopenRequest,
+  TcReferralRequestedItem,
+  TcReferralRequestedItems,
   TcReferralReturnRequest,
   TcReferralSendOutcome,
   TcReferralSendRequest,
@@ -21879,6 +21954,7 @@ function odToothText(tooth) {
   isPrintTemplateType,
   isReferralTemplateKind,
   isVoiceHandoffDetail,
+  keepAskedFor,
   layoutPrintDocument,
   libraryTemplateId,
   nextTouchByCase,
@@ -21891,6 +21967,7 @@ function odToothText(tooth) {
   nurtureTrack,
   odToothText,
   openQuestionCount,
+  orderRequestedItems,
   ownerInitials,
   parseLibraryTemplateId,
   pickNextTouch,
@@ -21944,6 +22021,8 @@ function odToothText(tooth) {
   textWidth,
   toothLabel,
   toothText,
+  uncheckedAskedFor,
+  uncheckedConfirmText,
   unpricedCheckoutPhases,
   userMapEntryToRow,
   validateEmailLibraryAnswers,
