@@ -132,7 +132,9 @@ async function seedReferral(client, office) {
   return { entryId: String(entry.entry_id), referralId: String(ref.referral_id) };
 }
 
-const codeRow = (tokenHash, over = {}) => ({
+// One instant per row (`t`): the CHECKs bound expires_at by created_at + 10 min / 2 h /
+// 30 d EXACTLY, so two separate Date.now() calls 1 ms apart would be refused.
+const codeRow = (tokenHash, over = {}, t = Date.now()) => ({
   codeId: randomUUID(),
   tokenHash,
   office: 'roland',
@@ -140,20 +142,20 @@ const codeRow = (tokenHash, over = {}) => ({
   salt: 'a'.repeat(32),
   codeHash: hex(randomUUID()),
   unsubscribeHash: hex(randomUUID()),
-  at: iso(Date.now()),
-  expiresAt: iso(Date.now() + 10 * MIN),
+  at: iso(t),
+  expiresAt: iso(t + 10 * MIN),
   ...over,
 });
 
-const sessionRow = (over = {}) => ({
+const sessionRow = (over = {}, t = Date.now()) => ({
   sessionId: randomUUID(),
   office: 'roland',
   recipient: ADDRESS,
   salt: 'b'.repeat(32),
   secretHash: hex(randomUUID()),
   trusted: false,
-  at: iso(Date.now()),
-  expiresAt: iso(Date.now() + 2 * HOUR),
+  at: iso(t),
+  expiresAt: iso(t + 2 * HOUR),
   ...over,
 });
 
@@ -209,7 +211,8 @@ async function partA(client) {
       assert.equal(await pageStore.claimTry(client, { codeId: c1.codeId, at }), null, 'no sixth try');
       await pageStore.killCode(client, { codeId: c1.codeId, at });
       assert.notEqual((await pageStore.listCodes(client, tokenHash))[0].killed_at, null);
-      const expired = codeRow(tokenHash, { at: iso(Date.now() - 11 * MIN), expiresAt: iso(Date.now() - MIN) });
+      const past = Date.now();
+      const expired = codeRow(tokenHash, { at: iso(past - 11 * MIN), expiresAt: iso(past - MIN) });
       await pageStore.insertCode(client, expired);
       assert.equal(await pageStore.claimTry(client, { codeId: expired.codeId, at }), null, 'an expired code takes no try');
       assert.equal(await pageStore.useCode(client, { codeId: c1.codeId, at }), null, 'a killed code cannot be used');
@@ -225,7 +228,8 @@ async function partA(client) {
     await step('sessions: insert, find, deleteSessionsFor by office + address only', async () => {
       const s = sessionRow();
       await pageStore.insertSession(client, s);
-      await pageStore.insertSession(client, sessionRow({ trusted: true, expiresAt: iso(Date.now() + 30 * DAY) }));
+      const trustedAt = Date.now();
+      await pageStore.insertSession(client, sessionRow({ trusted: true, expiresAt: iso(trustedAt + 30 * DAY) }, trustedAt));
       await pageStore.insertSession(client, sessionRow({ office: 'valley' }));
       assert.equal((await pageStore.findSession(client, s.sessionId)).trusted, false);
       assert.equal(await pageStore.deleteSessionsFor(client, { office: 'roland', recipient: ADDRESS }), 2);
