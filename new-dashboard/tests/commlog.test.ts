@@ -2,7 +2,7 @@
  * Tests for the OpenDentalCommlogWriter interface and MockCommlogWriter.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { MockCommlogWriter, createCommlogWriter } from "../server/lib/commlog.js";
 import type { CommlogWriteInput } from "../server/lib/types.js";
 
@@ -26,6 +26,10 @@ describe("MockCommlogWriter", () => {
 
   beforeEach(() => {
     writer = new MockCommlogWriter();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("succeeds by default", async () => {
@@ -82,11 +86,30 @@ describe("MockCommlogWriter", () => {
     expect(w.writes[0]!.callId).toBe("call_fail");
   });
 
+  // Driven by fake timers rather than the wall clock: the old version measured
+  // Date.now() around the write and failed on slow CI runners or when a timer
+  // fired a millisecond early. This proves the same two halves deterministically.
   it("simulates delay when delayMs is set", async () => {
+    vi.useFakeTimers();
     const w = new MockCommlogWriter({ delayMs: 10 });
-    const start = Date.now();
-    await w.write(makeInput());
-    expect(Date.now() - start).toBeGreaterThanOrEqual(10);
+
+    let settled = false;
+    const pending = w.write(makeInput()).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    // One millisecond short of the delay: the write must not have resolved.
+    await vi.advanceTimersByTimeAsync(9);
+    expect(settled).toBe(false);
+    expect(w.writes).toHaveLength(0);
+
+    // The delay has fully elapsed: the write resolves.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    const result = await pending;
+    expect(result.success).toBe(true);
+    expect(w.writes).toHaveLength(1);
   });
 
   it("includes all input fields in the write record", async () => {
