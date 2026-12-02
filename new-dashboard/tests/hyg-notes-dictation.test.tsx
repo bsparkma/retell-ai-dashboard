@@ -411,10 +411,33 @@ describe("the dictation microphone on the box", () => {
     expect(screen.getByTestId("hyg-notes-dictation-hearing").textContent).toBe("hearing… home care");
     expect(box().value).toBe("Gums pink.");
     expect(values).toEqual([]);
+    expect(screen.getByTestId("hyg-notes-dictation-warning")).toBeTruthy();
     final("Home care good.");
     expect(box().value).toBe("Gums pink. Home care good.");
     expect(values).toEqual(["Gums pink. Home care good."]);
     expect(screen.getByTestId("hyg-notes-dictation-hearing").textContent).toBe("hearing…");
+    // The room warning stays up for as long as the microphone is on.
+    expect(screen.getByTestId("hyg-notes-dictation-warning").textContent).toBe(
+      "The microphone hears everyone in the room while it is on.",
+    );
+  });
+
+  it("the room warning is shown exactly while the microphone is on — and only then", async () => {
+    render(<Host />);
+    expect(screen.queryByTestId("hyg-notes-dictation-warning")).toBeNull();
+    fireEvent.click(toggle());
+    await settle();
+    expect(listening()).toBe("true");
+    expect(screen.getByTestId("hyg-notes-dictation-warning")).toBeTruthy();
+    for (const words of ["Calculus lingual.", "Bitewings taken."]) {
+      partial(words.toLowerCase());
+      expect(screen.getByTestId("hyg-notes-dictation-warning")).toBeTruthy();
+      final(words);
+      expect(screen.getByTestId("hyg-notes-dictation-warning")).toBeTruthy();
+    }
+    fireEvent.click(toggle());
+    await settle();
+    expect(screen.queryByTestId("hyg-notes-dictation-warning")).toBeNull();
   });
 
   it("two finals in one tick each see the text the one before left", async () => {
@@ -567,6 +590,7 @@ describe("it stops itself, and says why", () => {
     expect(listening()).toBe("true");
     await advance(1000);
     expect(listening()).toBe("false");
+    expect(speech.stop).toHaveBeenCalledTimes(1);
     expect(notice()).toBe(DICTATION_STOP.token);
   });
 
@@ -576,6 +600,7 @@ describe("it stops itself, and says why", () => {
     act(() => speech.handlers?.onError("The connection dropped."));
     await settle();
     expect(listening()).toBe("false");
+    expect(speech.stop).toHaveBeenCalledTimes(1);
     expect(notice()).toMatch(/Dictation stopped: The connection dropped\./);
     expect(notice()).toMatch(/Typing still works/);
   });
@@ -725,18 +750,50 @@ describe("on the visit page", () => {
 
   it("/auth/me hygVoice true ⇒ the microphone; what she says reaches CareIN ONLY in the slip's autosave", async () => {
     authState.hygVoice = true;
-    const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "info"), vi.spyOn(console, "debug"), vi.spyOn(console, "warn")];
-    renderVisit();
-    await screen.findByTestId("hyg-notes-dictation-toggle");
-    await startDictating();
-    partial("furcation involvement on the lower");
-    final("Furcation involvement on the lower left molar.");
-    await waitFor(() => expect(server.saved.length).toBeGreaterThan(0), { timeout: 3000 });
-    const last = server.saved[server.saved.length - 1] as HygSlip;
-    expect(last.additionalNotes).toBe("Furcation involvement on the lower left molar.");
+    const logs = [
+      vi.spyOn(console, "log"),
+      vi.spyOn(console, "info"),
+      vi.spyOn(console, "debug"),
+      vi.spyOn(console, "warn"),
+      vi.spyOn(console, "error"),
+    ];
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    // Every real network request the page makes (auth, and anything not mocked above).
+    const realFetch = globalThis.fetch;
+    const fetchBodies: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchBodies.push(`${String(input)} ${typeof init?.body === "string" ? init.body : ""}`);
+      return realFetch ? realFetch(input, init) : new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    try {
+      renderVisit();
+      await screen.findByTestId("hyg-notes-dictation-toggle");
+      await startDictating();
+      // A partial she never finishes: it must reach neither the box nor the slip.
+      partial("sealant on the upper");
+      expect(box().value).toBe("");
+      partial("furcation involvement on the lower");
+      final("Furcation involvement on the lower left molar.");
+      await waitFor(() => expect(server.saved.length).toBeGreaterThan(0), { timeout: 3000 });
+      const last = server.saved[server.saved.length - 1] as HygSlip;
+      expect(last.additionalNotes).toBe("Furcation involvement on the lower left molar.");
+      for (const slip of server.saved as HygSlip[]) {
+        expect(JSON.stringify(slip)).not.toContain("sealant on the upper");
+        expect(JSON.stringify(slip)).not.toContain("furcation involvement on the lower");
+      }
+      for (const b of fetchBodies) {
+        for (const w of ["Furcation", "furcation", "sealant on the upper"]) expect(b).not.toContain(w);
+      }
+      for (const call of setItem.mock.calls) {
+        for (const w of ["Furcation", "furcation", "sealant", "tok-1"]) expect(JSON.stringify(call)).not.toContain(w);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      setItem.mockRestore();
+    }
 
     // The words ride saveSlip and nothing else: not the mint, not any other call.
-    const said = ["Furcation involvement", "furcation involvement on the lower"];
+    const said = ["Furcation involvement", "furcation involvement on the lower", "sealant on the upper"];
     for (const c of server.calls.filter((x) => x.name !== "saveSlip")) {
       for (const s of said) expect(JSON.stringify(c.args)).not.toContain(s);
     }
