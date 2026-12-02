@@ -28,11 +28,11 @@
  *       covers the new column).
  *
  * TENANT, PART B — this migration's REAL down() and up(), via node-pg-migrate.
- *   RUNS ONLY when it is the newest applied one. NESTED, the #370–#372 way:
- *   while it is DOWN, 1796300000000 is the newest again, so the SP-1b
- *   verifier's part B runs inside — which nests HN-1, requested items, and the
- *   secure page parts F and B — so none of them SKIPs now that EL-2d is the
- *   newest. Each reports ran / skipped below.
+ *   RUNS ONLY when it is the newest applied one. NESTED, the #370–#376 way:
+ *   while it is DOWN, 1796400000000 is the newest again, so the HN-1b
+ *   verifier's part B runs inside — which nests SP-1b's page findings, HN-1,
+ *   requested items, and the secure page parts F and B — so none of them
+ *   SKIPs now that EL-2d is the newest. Each reports ran / skipped below.
  *
  * CONTROL, PART C — one transaction, rolled back: office_setting accepts the
  *   new key as a boolean, refuses a misspelling and a non-boolean.
@@ -68,9 +68,10 @@ const library = require('../services/tcEmailLibrary');
 const sender = require('../services/tcNurtureSender/sender');
 const migration = require('../migrations-tenant/1796500000000_tc_messages_send_claim');
 const controlMigration = require('../migrations/1790000000000_tc_nurture_send_control');
-// The tenant migration directly below this one. Its part B (which nests HN-1,
-// requested items and the secure page F and B) runs NESTED inside this one's.
-const findings = require('./referral-page-findings-verify-queries');
+// The tenant migration directly below this one (HN-1b, 1796400000000). Its
+// part B (which nests SP-1b's page findings, HN-1, requested items and the
+// secure page F and B) runs NESTED inside this one's.
+const placement = require('./hyg-note-line-placement-verify-queries');
 // SP-1a's control part D (1789900000000) runs NESTED inside this one's part D.
 const securePage = require('./referral-secure-page-verify-queries');
 
@@ -395,18 +396,19 @@ async function partB(client, databaseUrl) {
     console.log(`  SKIP down/up: the newest applied migration is ${top}, not ${SELF}`);
     return false;
   }
-  let nested = { s: false, h: false, r: false, f: false, b: false };
+  let nested = { l: false, s: false, h: false, r: false, f: false, b: false };
   try {
     await migrate(databaseUrl, 'migrations-tenant', 'down', 1);
     assert.equal(await hasColumn(client), false, 'down() drops the column');
     assert.equal(await checkDef(client, migration.CLAIM_CHECK), null);
     console.log('  ok  down(): send_claimed_at, its CHECK and its index are gone');
 
-    assert.equal(await newest(client), findings.SELF, `with ${SELF} down, ${findings.SELF} is the newest`);
-    console.log(`  nested, referral page findings part B (${findings.SELF} down → up, with HN-1 → requested items → secure page F → B inside):`);
-    const s = await findings.partB(client, databaseUrl);
-    nested = { s: Boolean(s), h: Boolean(s && s.h), r: Boolean(s && s.r), f: Boolean(s && s.f), b: Boolean(s && s.b) };
-    assert.equal(await newest(client), findings.SELF, `the nested parts left ${findings.SELF} applied and newest`);
+    assert.equal(await newest(client), placement.SELF, `with ${SELF} down, ${placement.SELF} is the newest`);
+    console.log(`  nested, hyg note line placement part B (${placement.SELF} down → up, with page findings → HN-1 → requested items → secure page F → B inside):`);
+    const l = await placement.partB(client, databaseUrl);
+    // HN-1b's part B reports its own nested parts as { p, h, r, f, b }.
+    nested = { l: Boolean(l), s: Boolean(l && l.p), h: Boolean(l && l.h), r: Boolean(l && l.r), f: Boolean(l && l.f), b: Boolean(l && l.b) };
+    assert.equal(await newest(client), placement.SELF, `the nested parts left ${placement.SELF} applied and newest`);
   } catch (err) {
     await migrate(databaseUrl, 'migrations-tenant', 'up').catch(() => {});
     throw err;
@@ -516,6 +518,7 @@ async function main() {
     const word = (ran) => (ran ? 'verified' : 'SKIPPED');
     console.log(
       `tc nurture send verification passed: ${a.length + c.length} checks; tenant down/up ${word(b)}` +
+        `; nested hyg note line placement (1796400000000) ${word(b && b.l)}` +
         `; nested page findings (1796300000000) ${word(b && b.s)}; nested hyg note lines (1796200000000) ${word(b && b.h)}` +
         `; nested requested items (1796100000000) ${word(b && b.r)}; nested secure page part F (1795900000000) ${word(b && b.f)}` +
         `; nested part B (1795800000000) ${word(b && b.b)}; control down/up ${word(d)}` +

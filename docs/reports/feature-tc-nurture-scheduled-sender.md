@@ -300,4 +300,14 @@ Required by "the in-memory store must model the same condition". No existing tes
 - **For the verify script:** nothing to change today. While this PR's `1796500000000` sits directly above `1796300000000`, its part B nests SP-1b's part B.
 - **If #376 merges first:** this PR's CI on the merge ref will **fail loudly** at "with 1796500000000 down, 1796300000000 is the newest" (never a silent skip). The fix is to nest #376's part B there instead.
 
+
+## Rebase onto #376
+
+#376 (HN-1b, tenant `1796400000000_hyg_note_line_placement`) merged into develop. This branch is rebased onto it, and no code changed for the rebase.
+- **Workflow conflict:** both PRs added a verify step at the same place in `build-test.yml`. Both are kept, #376's first and then this PR's. The only edit to this PR's step is its comment, which now names HN-1b's part B as the nested one.
+- **Verifier nesting:** `tc-nurture-send-verify-queries.js` now requires `hyg-note-line-placement-verify-queries.js` instead of the page-findings verifier. While `1796500000000` is down it asserts that `1796400000000` is the newest, runs HN-1b's part B (which nests page findings → HN-1 → requested items → secure page F → B), and reports each part.
+- **Real Postgres (fresh `postgres:16`, every CI verify step in order):** all pass. This script reports tenant down/up verified with all six nested tenant parts verified (`1796400000000` down to `1795800000000`), plus control down/up and nested control part D verified.
+- **Unchanged:** `sender.js`, `messaging/index.js`, every migration, pin, golden file and existing test.
+- **Newest at push:** tenant `1796400000000` on develop (`1796500000000` with this PR), control `1789900000000` (`1790000000000` with this PR).
+
 **Not merged.** It ships alone in its own train.
