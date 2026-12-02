@@ -31,6 +31,10 @@
  * perio voice files are named in VOICE_FILES and held to the same
  * no-persistence rule as the lab's.
  *
+ * VD-1 (notes dictation) adds two files to VOICE_FILES — the dictation UI and
+ * its phrase list — and NOTHING to SDK_ALLOWED: dictation goes through the same
+ * shared session. A plant below proves the dictation UI is held to both rules.
+ *
  * The scan is a function over two roots, so the "it bites" tests below can run
  * it over a planted copy and watch it fail — the same proof item 32's audit
  * test gave. A guard that has never been seen to fail proves nothing.
@@ -85,6 +89,10 @@ const VOICE_FILES = Object.freeze([
   'new-dashboard/client/src/lib/speech/speechSession.ts',
   'new-dashboard/client/src/features/hyg/perio/voiceGrammar.ts',
   'new-dashboard/client/src/features/hyg/perio/PerioVoiceEntry.tsx',
+  // VD-1: the notes box's dictation. AdditionalNotesField.tsx is NOT here: it
+  // holds no audio and no speech text of its own — it is the plain box.
+  'new-dashboard/client/src/features/hyg/visit/NoteDictation.tsx',
+  'new-dashboard/client/src/features/hyg/visit/dictationPhrases.ts',
 ]);
 const LAB_PERSISTENCE = Object.freeze([
   ['fs module', /require\(\s*['"](node:)?fs(\/promises)?['"]\s*\)|from\s+['"](node:)?fs/],
@@ -245,6 +253,7 @@ function plantedTree({
   backendAppend = '',
   labBackendAppend = '',
   perioVoiceAppend = '',
+  dictationAppend = '',
   hygVoiceBackendAppend = '',
   oldSessionContent = null,
 }) {
@@ -264,6 +273,11 @@ function plantedTree({
     path.join(DASHBOARD_ROOT, 'client', 'src', 'features', 'hyg', 'perio', 'PerioVoiceEntry.tsx'),
     path.join(dashboardRoot, 'client', 'src', 'features', 'hyg', 'perio', 'PerioVoiceEntry.tsx'),
     perioVoiceAppend
+  );
+  copy(
+    path.join(DASHBOARD_ROOT, 'client', 'src', 'features', 'hyg', 'visit', 'NoteDictation.tsx'),
+    path.join(dashboardRoot, 'client', 'src', 'features', 'hyg', 'visit', 'NoteDictation.tsx'),
+    dictationAppend
   );
   copy(
     path.join(BACKEND_ROOT, 'routes', 'hyg', 'voice.js'),
@@ -422,4 +436,22 @@ test('item 35 bites: a perio voice file reaching for persistence or recording FA
   assert.deepEqual(rec, [
     { file: 'new-dashboard/client/src/features/hyg/perio/PerioVoiceEntry.tsx', rule: 'MediaRecorder (local audio recording)' },
   ]);
+});
+
+// ── VD-1: the notes dictation is held to the same rules ─────────────────────
+
+test('VD-1 bites: the notes dictation importing the SDK itself, or reaching for storage or a recorder, FAILS', () => {
+  const file = 'new-dashboard/client/src/features/hyg/visit/NoteDictation.tsx';
+  const sdkImport = scan(plantedTree({ dictationAppend: `import { SpeechConfig } from "${SDK}";` })).offenders;
+  assert.deepEqual(sdkImport, [{ file, rule: 'speech SDK imported outside the shared speech session' }]);
+  const ls = scan(plantedTree({ dictationAppend: 'localStorage.setItem("voiceToken", token);' })).offenders;
+  assert.deepEqual(ls, [{ file, rule: 'voice file names localStorage' }]);
+  const ss = scan(plantedTree({ dictationAppend: 'sessionStorage.setItem("heard", text);' })).offenders;
+  assert.deepEqual(ss, [{ file, rule: 'voice file names sessionStorage' }]);
+  const idb = scan(plantedTree({ dictationAppend: 'indexedDB.open("notes");' })).offenders;
+  assert.deepEqual(idb, [{ file, rule: 'voice file names indexedDB' }]);
+  const rec = scan(plantedTree({ dictationAppend: 'const r = new MediaRecorder(stream);' })).offenders;
+  assert.deepEqual(rec, [{ file, rule: 'MediaRecorder (local audio recording)' }]);
+  const red = scan(plantedTree({ dictationAppend: 'speechConfig.enableAudioLogging();' })).offenders;
+  assert.deepEqual(red, [{ file, rule: 'enableAudioLogging' }]);
 });

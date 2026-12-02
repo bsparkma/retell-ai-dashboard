@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * Perio voice entry's on/off switch (queue item 35).
+ * The hyg voice switch: perio voice entry (queue item 35) and the visit's
+ * Additional notes dictation (VD-1) are both behind it.
  *
  * `HYG_VOICE` must be EXACTLY the string '1'. Anything else ('true', 'on', ' 1',
  * a typo, unset) is OFF.
@@ -16,8 +17,8 @@
  * is an app-setting change, not a code change.
  *
  * Off means: the token route is not mounted (POST /api/hyg/voice/token falls
- * through to the 404), and /auth/me says `hygVoice: false`, so the perio sheet
- * renders no voice UI at all.
+ * through to the 404), and /auth/me says `hygVoice: false`, so neither the
+ * perio sheet nor the notes box renders any voice UI at all.
  */
 
 const FLAG_ENV = 'HYG_VOICE';
