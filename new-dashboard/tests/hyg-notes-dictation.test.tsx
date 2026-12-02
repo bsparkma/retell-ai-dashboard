@@ -163,10 +163,10 @@ function baseVisit(slip: HygSlip, stagedWrites: StagedWrite[] = []): HygVisitRow
   };
 }
 
-function stagedNote(state: StagedWrite["state"]): StagedWrite {
+function stagedNote(state: StagedWrite["state"], kind: StagedWrite["kind"] = "note"): StagedWrite {
   return {
-    id: "staged-note",
-    kind: "note",
+    id: `staged-${kind}`,
+    kind,
     state,
     title: "Visit note",
     summary: "The slip for 2026-09-08",
@@ -225,6 +225,12 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     fetchPerio: vi.fn(async () => {
       throw new real.HygApiError("CareIN could not be reached", 0, null);
+    }),
+    unstageWrite: vi.fn(async (o: string, a: number, kind: string) => {
+      record("unstageWrite", [o, a, kind]);
+      const v = server.visit as HygVisitRow;
+      server.visit = { ...v, stagedWrites: v.stagedWrites.filter((w) => w.kind !== kind) };
+      return payload();
     }),
     mintHygVoiceToken: vi.fn(async (...args: unknown[]) => {
       record("mintHygVoiceToken", args);
@@ -674,6 +680,53 @@ describe("one token, reused", () => {
     expect(server.mints).toBe(1);
   });
 
+  it("stop and start again while the first mint is still out: still ONE mint, and its token is used", async () => {
+    let release: (v: unknown) => void = () => {};
+    server.mint = () => new Promise((resolve) => (release = resolve));
+    render(<Host />);
+    fireEvent.click(toggle());
+    await settle();
+    fireEvent.click(toggle()); // stop during the mint
+    await settle();
+    fireEvent.click(toggle()); // start again, mint still out
+    await settle();
+    expect(server.mints).toBe(1);
+    release({ success: true, token: "tok-shared", region: "southcentralus" });
+    await settle();
+    expect(listening()).toBe("true");
+    expect(server.mints).toBe(1);
+    expect(speech.starts.map((s) => s.token)).toEqual(["tok-shared"]);
+  });
+
+  it("a new microphone never opens before the last one has finished closing", async () => {
+    let closed: () => void = () => {};
+    render(<Host />);
+    await startDictating();
+    speech.stop.mockImplementationOnce(() => new Promise<void>((resolve) => (closed = resolve)));
+    fireEvent.click(toggle()); // stop: the close is still in progress
+    await settle();
+    fireEvent.click(toggle()); // start again at once
+    await settle();
+    expect(speech.starts).toHaveLength(1);
+    closed();
+    await settle();
+    expect(speech.starts).toHaveLength(2);
+    expect(listening()).toBe("true");
+  });
+
+  it("a manual stop clears an earlier notice", async () => {
+    speech.fail = new Error("NotAllowedError: Permission denied");
+    render(<Host />);
+    fireEvent.click(toggle());
+    await settle();
+    expect(notice()).toMatch(/did not allow the microphone/);
+    speech.fail = null;
+    await startDictating();
+    fireEvent.click(toggle());
+    await settle();
+    expect(notice()).toBeNull();
+  });
+
   it("the reuse window is the perio sheet's auto-disarm: one rule for one token", () => {
     expect(DICTATION_TOKEN_REUSE_MS).toBe(VOICE_AUTO_DISARM_MS);
   });
@@ -822,5 +875,27 @@ describe("on the visit page", () => {
     const t = await screen.findByTestId("hyg-notes-dictation-toggle");
     expect((t as HTMLButtonElement).disabled).toBe(true);
     expect(box().readOnly).toBe(true);
+  });
+
+  it("a page action tapped right after a final does not rewind the dictated words (stored first, then the action)", async () => {
+    authState.hygVoice = true;
+    // Only the Router is staged, so the notes box stays editable.
+    server.visit = baseVisit(emptySlip(), [stagedNote("Staged", "router")]);
+    renderVisit();
+    await screen.findByTestId("hyg-notes-dictation-toggle");
+    await startDictating();
+    final("Calculus on the lingual of the lower anteriors.");
+    // Inside the 800 ms autosave debounce: the words are on screen, not yet stored.
+    expect(server.saved).toEqual([]);
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(true));
+    await settle();
+    // The slip was stored BEFORE the action, with her words in it…
+    const names = server.calls.map((c) => c.name);
+    expect(names.indexOf("saveSlip")).toBeGreaterThan(-1);
+    expect(names.indexOf("saveSlip")).toBeLessThan(names.indexOf("unstageWrite"));
+    expect((server.saved[0] as HygSlip).additionalNotes).toBe("Calculus on the lingual of the lower anteriors.");
+    // …and the action's answer did not take them off the screen.
+    expect(box().value).toBe("Calculus on the lingual of the lower anteriors.");
   });
 });

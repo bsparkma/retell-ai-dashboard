@@ -134,6 +134,10 @@ function NotesWithDictation({
   /** Bumped by every stop, so a start still in flight closes its late session. */
   const generationRef = useRef(0);
   const startingRef = useRef(false);
+  /** A mint still out: a second start waits for it rather than reserving again. */
+  const mintInFlight = useRef<Promise<HeldToken> | null>(null);
+  /** The last session's close: a new microphone never opens before the old one is shut. */
+  const closing = useRef<Promise<void> | null>(null);
 
   const clearTimers = () => {
     if (silenceTimer.current) clearTimeout(silenceTimer.current);
@@ -151,8 +155,13 @@ function NotesWithDictation({
     setListening(false);
     setStarting(false);
     setPartial("");
-    if (reason) setNotice(reason);
-    if (session) await session.stop();
+    setNotice(reason ?? null);
+    if (session) {
+      const closed = session.stop();
+      closing.current = closed;
+      await closed;
+      if (closing.current === closed) closing.current = null;
+    }
   }, []);
 
   const armSilence = useCallback(() => {
@@ -182,11 +191,29 @@ function NotesWithDictation({
     try {
       let held = tokenRef.current;
       if (held === null || Date.now() - held.mintedAt >= DICTATION_TOKEN_REUSE_MS) {
-        const requestedAt = Date.now();
-        const { token, region } = await mintHygVoiceToken(office);
-        held = { token, region, mintedAt: requestedAt };
-        tokenRef.current = held;
+        // One mint at a time. A mint that outlives the start that asked for it
+        // is still kept: the token is paid for, so the next start reuses it.
+        if (mintInFlight.current === null) {
+          const requestedAt = Date.now();
+          const minting = mintHygVoiceToken(office).then(({ token, region }): HeldToken => {
+            const minted = { token, region, mintedAt: requestedAt };
+            tokenRef.current = minted;
+            return minted;
+          });
+          mintInFlight.current = minting;
+          void minting.then(
+            () => {
+              if (mintInFlight.current === minting) mintInFlight.current = null;
+            },
+            () => {
+              if (mintInFlight.current === minting) mintInFlight.current = null;
+            },
+          );
+        }
+        held = await mintInFlight.current;
       }
+      if (!live()) return;
+      if (closing.current) await closing.current;
       if (!live()) return;
       // Loaded on demand: the Speech SDK stays out of the bundle until she taps.
       const { startSpeechSession } = await import("@/lib/speech/speechSession");

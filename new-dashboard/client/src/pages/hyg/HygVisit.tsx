@@ -682,12 +682,28 @@ export default function HygVisit() {
       setBusy(true);
       setRefusal(null);
       try {
+        // VD-1: the ortho send's order. A slip edit whose debounced save has not
+        // fired is stored FIRST (one in flight is waited for), so the slip this
+        // mutation answers with already holds it. Without this, a dictated
+        // sentence that landed in the (unfocused) notes box just before a tap
+        // here was rewound off the screen by the answer below, and the next
+        // save from the rewound draft dropped it.
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+        if (saveInFlight.current) await saveInFlight.current;
+        const unsaved = pendingSlip.current;
+        pendingSlip.current = null;
         if (!page.visit) await openVisit(office, aptNum, date);
+        if (unsaved) adopt(await saveSlip(office, aptNum, unsaved));
         const res = await fn();
         adopt(res);
-        // Through the same helper: adding a treatment item before touching the
-        // slip must not silently un-pick the visit type she can see.
-        setDraft(withSuggestedType(res.visit.slip, page.appointment));
+        // An edit made WHILE the mutation was out is newer than the slip in its
+        // answer, and its own save is already queued: keep it on screen.
+        if (pendingSlip.current === null) {
+          // Through the same helper: adding a treatment item before touching the
+          // slip must not silently un-pick the visit type she can see.
+          setDraft(withSuggestedType(res.visit.slip, page.appointment));
+        }
         return res;
       } catch (err) {
         if (err instanceof HygApiError) setError(err);
