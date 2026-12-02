@@ -105,7 +105,7 @@ async function insertCode(q, c) {
       String(c.recipient).toLowerCase(),
       c.salt,
       c.codeHash,
-      c.unsubscribeHash,
+      c.unsubscribeHash ?? null, // (Fix round 3) NULL for every code sent now; a hash only on rows sent before the fix
       c.at,
       c.expiresAt,
       0,
@@ -227,10 +227,15 @@ async function scheduledRecord(q, office, referralId) {
   return res.rows[0] || null;
 }
 
-/** The referral's current attachments, in upload order. The blob key never leaves the server. */
+/**
+ * The referral's current attachments, in upload order, with their `source`
+ * (SP-1b): the page lists the staff files under "Files" and the specialist's
+ * own under what they sent; /p/file serves either. The blob key never leaves
+ * the server.
+ */
 async function attachments(q, office, referralId) {
   const res = await q.query(
-    'SELECT attachment_id, file_name, content_type, size_bytes, blob_key FROM tc_referral_attachments WHERE office_id = $1 AND referral_id = $2 ORDER BY uploaded_at ASC',
+    'SELECT attachment_id, file_name, content_type, size_bytes, blob_key, source FROM tc_referral_attachments WHERE office_id = $1 AND referral_id = $2 ORDER BY uploaded_at ASC',
     [office, referralId]
   );
   return res.rows;

@@ -22,15 +22,15 @@
  *   - Practice staff. #304 retired that page and folded it into Users (each
  *     person's "Signature on notes"), and nothing in the Developer Console
  *     replaced it, so there is no page to link to.
- *   - Hygiene as its own card. Its only setting is the per-office pilot
- *     switch, which (MT-2c, ruling A) lives on the Office settings card with
- *     the TC per-office switches.
+ *   - The hygiene pilot switch as its own card. It (MT-2c, ruling A) lives on
+ *     the Office settings card with the TC per-office switches. Hygiene's one
+ *     card is "Hygiene note wording" (HN-1).
  * The RCM cards are not links: they are RcmPostingSettingsCard and
  * RcmShadowComparisonCard, rendered in place by Admin.tsx, and each hides
  * itself without `rcm.settings`.
  */
 import type { LucideIcon } from "lucide-react";
-import { Bot, BookOpen, Building2, CalendarClock, Mail, MapPin, Printer, Send, Stethoscope, Users } from "lucide-react";
+import { Bot, BookOpen, Building2, CalendarClock, FileText, Mail, MapPin, Printer, Send, Stethoscope, Users } from "lucide-react";
 import { canVisit } from "@/lib/permissions";
 import { hasModule, type ModuleId } from "@/lib/modules";
 import { tcSettingsHref } from "@/features/tc/settings/paths";
@@ -140,6 +140,19 @@ export const HUB_CARDS: readonly HubCard[] = [
     detail: "The wording of treatment follow-up emails, per office, with a live preview. Nurture campaigns can draft from it",
     module: "tc",
     checkRoute: true,
+  },
+  {
+    // HN-1: each office's own wording for a Done-today item, added to the
+    // visit note when the item is ticked. Under /admin's own gate (no
+    // checkRoute); shown only to practices entitled to hygiene.
+    id: "hyg-note-wording",
+    group: "module",
+    subgroup: "Hygiene",
+    href: "/admin/hyg-note-wording",
+    icon: FileText,
+    title: "Hygiene note wording",
+    detail: "Optional wording per Done-today item, added to the visit note when it is ticked. Per office",
+    module: "hyg",
   },
   {
     id: "agents",

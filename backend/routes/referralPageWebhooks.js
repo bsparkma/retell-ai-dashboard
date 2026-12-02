@@ -17,6 +17,9 @@
  *   GET  /p/file/<id>?t=<token>    one attachment of THIS referral (session)
  *   POST /p/received               "We received this referral" (session + CSRF)
  *   POST /p/scheduled              "The patient is scheduled" (session + CSRF)
+ *   POST /p/findings?t=<token>     (SP-1b) "Send our findings": up to 5 files
+ *                                  and a note back to the office (session +
+ *                                  CSRF; multipart)
  *   POST /p/signout                forget this browser's session (session + CSRF)
  *
  * ═════════════════════════════════════════════════════════════════════════════
@@ -70,12 +73,33 @@
  * are audit-only. "Received" is the existing mark_acknowledged move;
  * "Scheduled" is the existing patient_scheduled row and scheduled_date.
  *
+ * SP-1b — FINDINGS (POST /p/findings). A verified specialist sends files
+ * (PDF, PNG, JPEG — by the BYTES, R4's sniffer, never the name or the declared
+ * type; 10 MB each; 5 per referral IN TOTAL, never counted against the staff
+ * cap) and/or a note (≤ 2000 characters) back to the office. They land as ONE
+ * correspondence event (from the specialist, channel 'secure_page', actor
+ * system:specialist-page) with its files linked to it (routes/tc/
+ * referralFindingsStore.js). NO email, NO Open Dental read or write, NO status
+ * change. Taken only while the referral is sent, acknowledged or patient_seen;
+ * otherwise the neutral page. Everything is decided BEFORE the body is read
+ * where it can be: the token (from the query string), the referral's status,
+ * the verified session, the per-session (3 an hour) and per-token (10 a day)
+ * limits and a declared Content-Length over the ceiling — so an unverified
+ * client can never make the server buffer a body. multer then holds at most
+ * 5 × 10 MB in memory (never disk) and discards the rest of an oversized body
+ * unread. The bytes are stored first; the event, the rows and the audit row
+ * then go in ONE transaction; if anything fails, nothing is recorded and every
+ * blob this request stored is removed. The audit rows of this route carry ids
+ * only (the page's actor, the session id, the event id) — no address, no file
+ * name, no note.
+ *
  * NO Open Dental WRITE anywhere. PHI: no log line carries a token, a code, an
  * address or a name.
  */
 
 const crypto = require('node:crypto');
 const express = require('express');
+const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 
 const publicLinkIndex = require('../platform/publicLinkIndex');
@@ -98,6 +122,7 @@ const pageStore = require('./tc/referralPageStore');
 const transitions = require('./tc/referralTransitions');
 const letterText = require('./tc/referralLetterText');
 const attachments = require('./tc/referralAttachments');
+const findingsStore = require('./tc/referralFindingsStore');
 const linkPages = require('./referralLinkWebhooks');
 const contract = require('../tc/contract.gen.cjs');
 
@@ -152,6 +177,19 @@ const NOT_AVAILABLE = 'Not available right now — please call the office.';
 const REOPEN_TEXT = 'Already entered your code on this device?';
 
 const RECEIVED_NOTE = "The specialist's office confirmed it received the referral, from the secure referral page.";
+
+// ── SP-1b: findings ─────────────────────────────────────────────────────────
+const FINDINGS_MAX_FILES = contract.TC_REFERRAL_FINDINGS_MAX_FILES;
+const FINDINGS_MAX_BYTES = contract.TC_REFERRAL_FINDINGS_MAX_BYTES;
+const FINDINGS_NOTE_MAX = contract.TC_REFERRAL_FINDINGS_NOTE_MAX;
+const FINDINGS_TYPES = Object.freeze([...contract.TC_REFERRAL_FINDINGS_FILE_TYPES]);
+/** Per verified session: submissions an hour (failed ones count). */
+const FINDINGS_PER_SESSION_HOUR = 3;
+/** Per page token: submissions a day (failed ones count). */
+const FINDINGS_PER_TOKEN_DAY = 10;
+/** The most a findings body may DECLARE: five full files plus room for the fields and the multipart framing. */
+const FINDINGS_BODY_MAX = FINDINGS_MAX_FILES * (FINDINGS_MAX_BYTES + 1) + 128 * 1024;
+const FINDINGS_FIELD = 'files';
 const VIEWED_NOTE = "The specialist's office opened the referral on the secure page (after the emailed code).";
 
 // ── pages ───────────────────────────────────────────────────────────────────
@@ -167,6 +205,8 @@ const CSS =
   'button.secondary{background:#e2e8f0;color:#0f172a}' +
   '.letter{white-space:pre-wrap;font-size:14px;line-height:1.6;border:1px solid #e2e8f0;border-radius:6px;padding:16px;background:#f8fafc;overflow-wrap:anywhere}' +
   'ul.files{padding-left:18px}ul.files li{margin:0 0 6px;font-size:14px}' +
+  'textarea{display:block;width:100%;box-sizing:border-box;font-size:15px;padding:8px;margin:0 0 14px;border:1px solid #cbd5e1;border-radius:6px;font-family:inherit}' +
+  'input[type=file]{display:block;font-size:14px;margin:0 0 14px}.sent{border:1px solid #e2e8f0;border-radius:6px;padding:12px 16px;margin:0 0 16px}' +
   '.actions form{margin:0 0 16px}.head{border-bottom:1px solid #e2e8f0;margin:0 0 16px;padding:0 0 12px}' +
   'footer{margin-top:32px;font-size:12px;color:#64748b}a{color:#1d4ed8}';
 
@@ -275,7 +315,8 @@ function filledLetter(snap, { contact, insurance }) {
  * The verified referral page.
  * @param {{ token: string, csrf: string, office: { name: string, phone: string|null, replyTo: string|null },
  *   letter: string|null, files: Array<{ attachment_id: string, file_name: string, size_bytes: number }>,
- *   received: boolean, scheduled: { at: string, date: string|null } | null, dateMin: string, dateMax: string, error?: string }} v
+ *   received: boolean, scheduled: { at: string, date: string|null } | null, dateMin: string, dateMax: string, error?: string,
+ *   findings: { open: boolean, remaining: number, submissions: Array<{ at: string, note: string, files: Array<{ attachmentId: string, fileName: string, sizeBytes: number }> }> } }} v
  */
 function referralPage(v) {
   const t = encodeURIComponent(v.token);
@@ -309,7 +350,69 @@ function referralPage(v) {
     `<form method="post" action="${COOKIE_PATH}/p/signout">${hidden(v.token)}${csrf}<button type="submit" class="secondary">Sign out of this computer</button></form>`;
   return shell(
     `Referral from ${v.office.name}`,
-    head + letter + files + `<h2>Let ${esc(v.office.name)} know</h2><div class="actions">${err}${received}${scheduled}</div>` + `<h2></h2>${signout}`
+    head +
+      letter +
+      files +
+      `<h2>Let ${esc(v.office.name)} know</h2><div class="actions">${err}${received}${scheduled}</div>` +
+      findingsSection(v) +
+      `<h2></h2>${signout}`
+  );
+}
+
+/** "Dec 1, 2026" in the offices' time zone (both are Central). @param {string} at */
+function sentDate(at) {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return '';
+  return new Date(t).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/**
+ * (SP-1b) What the specialist already sent ("Sent to {Office} on {date}", the
+ * note and the files) and, while the referral takes findings, the form.
+ * Every specialist-written value is escaped. The form posts to the token in
+ * the QUERY STRING: the route resolves it before it reads the body.
+ */
+function findingsSection(v) {
+  const f = v.findings;
+  if (!f || (!f.open && f.submissions.length === 0)) return '';
+  const t = encodeURIComponent(v.token);
+  const sent = f.submissions
+    .map(
+      (s) =>
+        `<div class="sent"><p class="ok">✓ Sent to ${esc(v.office.name)} on ${esc(sentDate(s.at))}</p>` +
+        (s.note ? `<div class="letter">${esc(s.note)}</div>` : '') +
+        (s.files.length
+          ? `<ul class="files">${s.files
+              .map(
+                (x) =>
+                  `<li><a href="${COOKIE_PATH}/p/file/${esc(x.attachmentId)}?t=${esc(t)}">${esc(x.fileName)}</a> <span class="muted">(${esc(sizeText(x.sizeBytes))})</span></li>`
+              )
+              .join('')}</ul>`
+          : '') +
+        '</div>'
+    )
+    .join('');
+  const form = f.open
+    ? `<form method="post" action="${COOKIE_PATH}/p/findings?t=${esc(t)}" enctype="multipart/form-data">` +
+      `<input type="hidden" name="csrf" value="${esc(v.csrf)}">` +
+      (f.remaining > 0
+        ? `<label for="findings-files">Files (PDF, PNG or JPEG; up to 10 MB each; ${f.remaining} more ${f.remaining === 1 ? 'file' : 'files'} can be sent)</label>` +
+          `<input type="file" id="findings-files" name="${FINDINGS_FIELD}" multiple accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg">`
+        : `<p class="muted">The ${FINDINGS_MAX_FILES}-file limit for this referral has been reached. You can still send a note.</p>`) +
+      `<label for="findings-note">Note (optional, up to ${FINDINGS_NOTE_MAX} characters)</label>` +
+      `<textarea id="findings-note" name="note" rows="5" maxlength="${FINDINGS_NOTE_MAX}"></textarea>` +
+      `<button type="submit">Send our findings</button>` +
+      `<p class="muted">Sent only to ${esc(v.office.name)}. Nothing is emailed.</p></form>`
+    : '';
+  return `<h2>Send our findings</h2>${sent}${form}`;
+}
+
+/** (SP-1b) A plain page for a findings submission that was not taken: the reason and the way back. */
+function findingsRefusedPage(token, message) {
+  return shell(
+    'Referral',
+    `<h1>Your findings were not sent</h1><p class="err" role="alert">${esc(message)}</p>` +
+      `<p>Nothing was sent or saved. <a href="${esc(pageUrl(token))}">Back to the referral</a></p>`
   );
 }
 
@@ -532,11 +635,43 @@ function throttled(scope) {
 }
 
 /**
- * Build the router. A factory so each test gets clean rate-limit buckets.
- * @param {{ perClientMax?: number, allClientsMax?: number }} [opts]
+ * (SP-1b) An in-process sliding-window counter: true when `key` already used
+ * `max` hits inside `windowMs` (and this hit is then NOT recorded), else the
+ * hit is recorded. Per router, so each test gets clean counts. Lost on a
+ * restart, like the express-rate-limit buckets beside it.
  */
-function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = ALL_CLIENTS_MAX } = {}) {
+function slidingCounter(windowMs, max) {
+  const hits = new Map();
+  return (key, now) => {
+    const live = (hits.get(key) || []).filter((t) => t > now - windowMs);
+    if (live.length >= max) {
+      hits.set(key, live);
+      return true;
+    }
+    live.push(now);
+    hits.set(key, live);
+    if (hits.size > 5000) {
+      for (const [k, list] of hits) if (!list.some((t) => t > now - windowMs)) hits.delete(k);
+    }
+    return false;
+  };
+}
+
+/**
+ * Build the router. A factory so each test gets clean rate-limit buckets.
+ * @param {{ perClientMax?: number, allClientsMax?: number, findingsPerSessionHour?: number, findingsPerTokenDay?: number }} [opts]
+ */
+function createReferralPageRouter({
+  perClientMax = PER_CLIENT_MAX,
+  allClientsMax = ALL_CLIENTS_MAX,
+  findingsPerSessionHour = FINDINGS_PER_SESSION_HOUR,
+  findingsPerTokenDay = FINDINGS_PER_TOKEN_DAY,
+} = {}) {
   const router = express.Router();
+  const findingsLimits = {
+    session: slidingCounter(HOUR, findingsPerSessionHour),
+    token: slidingCounter(DAY, findingsPerTokenDay),
+  };
 
   // Every response, whatever answers it — pages, redirects, files, 429s.
   router.use((_req, res, next) => {
@@ -631,11 +766,10 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(429, { sent: true, error: 'Too many codes were sent in the last hour. Please try again later, or call the office.' });
       }
-      const may = await tenantDb.withTenantDb(req, (pool) => referralPageCode.codeMaySend(req, pool, { tenantSlug, office, recipient }));
-      if (may === 'opted_out') {
-        await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
-        return again(409, { error: 'This address unsubscribed from our emails, so we cannot send it a code. Please call the office.' });
-      }
+      // (Fix round 3) The code is a TRANSACTIONAL email the recipient just
+      // asked for: an address that unsubscribed from referral email still gets
+      // it. There is no opt-out refusal on this path, only the transport's gates.
+      const may = await referralPageCode.codeMaySend({ tenantSlug, office });
       if (may !== 'ok') {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(503, { error: 'We could not send a code right now. Please try again later, or call the office.' });
@@ -646,7 +780,8 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
       const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
       const salt = crypto.randomBytes(16).toString('hex');
       const codeId = crypto.randomUUID();
-      const unsubscribe = await referralPageCode.mintUnsubscribe(req, at);
+      // (Fix round 3) No unsubscribe token is minted and nothing is registered
+      // in public_link_index: the code email carries no link of any kind.
       await tenantDb.withTenantDb(req, async (pool) =>
         pageStore.insertCode(pool, {
           codeId,
@@ -655,13 +790,13 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
           recipient,
           salt,
           codeHash: await hashCode(code, salt),
-          unsubscribeHash: unsubscribe.hash,
+          unsubscribeHash: null,
           at: at.toISOString(),
           expiresAt: new Date(at.getTime() + referralPageCode.CODE_TTL_MS).toISOString(),
         })
       );
       try {
-        await referralPageCode.sendCode({ tenantSlug, office, recipient, code, unsubscribeUrl: unsubscribe.url });
+        await referralPageCode.sendCode({ tenantSlug, office, recipient, code });
       } catch (err) {
         // Not accepted: it was never delivered, so it does not count.
         await tenantDb.withTenantDb(req, (pool) => pageStore.deleteCode(pool, codeId)).catch(() => {});
@@ -845,7 +980,9 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
       });
       res.status(200);
       res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', attachments.contentDisposition(String(row.file_name)));
+      // SP-1b: a file the specialist sent is handed back as a download, never rendered.
+      const external = attachments.sourceOf(row) === 'specialist_page';
+      res.setHeader('Content-Disposition', attachments.contentDisposition(String(row.file_name), external ? 'attachment' : 'inline'));
       res.setHeader('Content-Length', String(bytes.length));
       res.setHeader('Cache-Control', 'private, no-store');
       return res.end(bytes);
@@ -854,6 +991,9 @@ function createReferralPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax
       return send(res, 503, UNAVAILABLE_PAGE);
     }
   });
+
+  // ── POST /p/findings: the specialist's files and note (SP-1b) ─────────────
+  router.post('/p/findings', (req, res) => postFindings(req, res, findingsLimits));
 
   // ── POST /p/received, /p/scheduled, /p/signout: session + CSRF ────────────
   for (const action of ['received', 'scheduled', 'signout']) {
@@ -970,6 +1110,249 @@ async function markScheduled(req, res, { live, viewer, session, token, at }) {
   return backToPage(res, token);
 }
 
+// ── SP-1b: findings ─────────────────────────────────────────────────────────
+
+/**
+ * The public upload parser: memory only (never the container's disk), at most
+ * FINDINGS_MAX_FILES files of FINDINGS_MAX_BYTES each (`+ 1`: busboy trips on
+ * REACHING the cut-off, so exactly 10 MB passes, as R4), a handful of small
+ * fields. On any limit multer stops, and the rest of the body is discarded
+ * unread — never buffered.
+ */
+const findingsUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: FINDINGS_MAX_BYTES + 1,
+    files: FINDINGS_MAX_FILES,
+    fields: 4,
+    fieldSize: 16 * 1024,
+    fieldNameSize: 32,
+    parts: FINDINGS_MAX_FILES + 4,
+    headerPairs: 20,
+  },
+  defParamCharset: 'utf8',
+}).array(FINDINGS_FIELD, FINDINGS_MAX_FILES);
+
+/** multer as a promise: null, or { code, field } of its refusal. */
+function parseFindings(req, res) {
+  return new Promise((resolve) => {
+    findingsUpload(req, res, (err) => resolve(err ? { code: String(err.code || 'INVALID_UPLOAD'), field: err.field || null } : null));
+  });
+}
+
+/** The same request, audited as the page (never a person, never an address). */
+function asPage(req) {
+  return Object.create(req, { user: { value: { email: PAGE_ACTOR }, enumerable: true } });
+}
+
+/** The specialist's note: line breaks normalized, control characters other than line breaks and tabs removed, trimmed. */
+function cleanNote(raw) {
+  return (
+    String(raw || '')
+      .replace(/\r\n?/g, '\n')
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim()
+  );
+}
+
+const FINDINGS_MESSAGES = Object.freeze({
+  rate_session: 'Too many submissions from this browser in the last hour. Please try again later, or call the office.',
+  rate_token: 'Too many submissions for this referral today. Please try again tomorrow, or call the office.',
+  too_large: 'A file is larger than 10 MB, or the upload is too large. Each file may be up to 10 MB.',
+  too_many: `At most ${FINDINGS_MAX_FILES} files can be sent.`,
+  malformed: 'The upload could not be read. Please choose your files again and send.',
+  empty: 'Choose at least one file or write a note.',
+  note_long: `The note is longer than ${FINDINGS_NOTE_MAX} characters.`,
+  storage: 'Files cannot be received right now. Please try again later, or call the office.',
+});
+
+/** Remove the blobs a failed submission stored. Never throws; logs counts only. */
+async function removeBlobs(keys) {
+  let left = 0;
+  for (const key of keys) {
+    try {
+      await blob.deleteAttachment(key);
+    } catch {
+      left += 1;
+    }
+  }
+  if (keys.length) console.warn(`${LOG} findings not recorded; stored files removed=${keys.length - left} left=${left}`);
+}
+
+/**
+ * POST /p/findings?t=<token> — the specialist's files and note. See the
+ * header (SP-1b) for the rules. Decides everything it can BEFORE the body is
+ * read; reaches no Open Dental client.
+ * @param {import('express').Request} req @param {import('express').Response} res
+ * @param {{ session: (key: string, now: number) => boolean, token: (key: string, now: number) => boolean }} limits
+ */
+async function postFindings(req, res, limits) {
+  // Most answers below are given before the body is read: close the
+  // connection after them rather than read an upload nobody will use.
+  res.set('Connection', 'close');
+  const at = transitions.clock();
+  const token = tokenOf(req); // the query string: the body is not read yet
+  const resourceType = 'tc_referral.page_findings';
+  let r;
+  try {
+    r = await resolve(req, token, at);
+  } catch (err) {
+    console.error(`${LOG} findings FAILED (503):`, err && err.message ? err.message : err);
+    return send(res, 503, UNAVAILABLE_PAGE);
+  }
+  if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
+  if (r.state !== 'live') return neutral(req, res, r, 'UPDATE', resourceType);
+  res.locals.referralPageLive = true;
+  const { live } = r;
+  const office = live.row.office_id;
+  const referralId = String(live.row.referral_id);
+
+  try {
+    // Closed (or anything else that does not take findings): the neutral page.
+    if (!contract.referralCanReceiveFindings(String(live.referral.status))) {
+      await auditHit(req, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live, priorState: String(live.referral.status) });
+      return send(res, 200, NEUTRAL_PAGE);
+    }
+    const session = await sessionFor(req, live, at);
+    if (!session) {
+      await auditHit(req, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live });
+      return backToPage(res, token);
+    }
+    const sessionId = String(session.row.session_id);
+    const pageReq = asPage(req);
+    /** One audit row of this route: ids only. */
+    const trail = (result, priorState, sourceRef = `page_session:${sessionId}`) =>
+      audit(pageReq, {
+        action: 'UPDATE',
+        resourceType,
+        resourceId: referralId,
+        result,
+        office,
+        endpoint: req.baseUrl + req.path,
+        sourceRef,
+        ...(priorState ? { priorState } : {}),
+      });
+    const refuse = async (reason, status, message) => {
+      await trail('ERROR', reason);
+      if (status === 429) res.set('Retry-After', String(reason === 'rate_session' ? HOUR / 1000 : DAY / 1000));
+      return send(res, status, findingsRefusedPage(token, message));
+    };
+
+    // Every request that reaches a verified session counts, failed or not.
+    const nowMs = at.getTime();
+    const overSession = limits.session(sessionId, nowMs);
+    const overToken = limits.token(live.hash, nowMs);
+    if (overSession) return await refuse('rate_session', 429, FINDINGS_MESSAGES.rate_session);
+    if (overToken) return await refuse('rate_token', 429, FINDINGS_MESSAGES.rate_token);
+
+    // A declared body over the ceiling is refused before a byte of it is read.
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > FINDINGS_BODY_MAX) return await refuse('too_large', 413, FINDINGS_MESSAGES.too_large);
+    if (!/^multipart\/form-data/i.test(String(req.headers['content-type'] || ''))) {
+      return await refuse('malformed', 400, FINDINGS_MESSAGES.malformed);
+    }
+    const parseError = await parseFindings(req, res);
+    if (parseError) {
+      if (parseError.code === 'LIMIT_FILE_SIZE') return await refuse('too_large', 413, FINDINGS_MESSAGES.too_large);
+      if (parseError.code === 'LIMIT_FILE_COUNT' || (parseError.code === 'LIMIT_UNEXPECTED_FILE' && parseError.field === FINDINGS_FIELD)) {
+        return await refuse('too_many', 413, FINDINGS_MESSAGES.too_many);
+      }
+      return await refuse('malformed', 400, FINDINGS_MESSAGES.malformed);
+    }
+
+    // CSRF, from the body now that it is read: without it nothing changes.
+    const csrf = field(req, 'csrf');
+    if (!csrf || csrf.length !== session.csrf.length || !crypto.timingSafeEqual(Buffer.from(csrf), Buffer.from(session.csrf))) {
+      await trail('UNAUTHORIZED', 'csrf');
+      return send(res, 403, EXPIRED_FORM_PAGE);
+    }
+
+    const note = cleanNote(field(req, 'note'));
+    const files = Array.isArray(req.files) ? req.files : [];
+    if (note.length > FINDINGS_NOTE_MAX) return await refuse('note_long', 422, FINDINGS_MESSAGES.note_long);
+    if (files.length === 0 && !note) return await refuse('empty', 422, FINDINGS_MESSAGES.empty);
+    /** @type {Array<{ buffer: Buffer, contentType: string, fileName: string, key?: string, bytes?: number }>} */
+    const prepared = [];
+    for (const f of files) {
+      const shown = attachments.sanitizeFilename(f.originalname, null);
+      if (!Buffer.isBuffer(f.buffer) || f.buffer.length === 0) return await refuse('empty_file', 422, `"${shown}" is empty.`);
+      // By the BYTES (R4's sniffer), narrowed to PDF / PNG / JPEG.
+      const contentType = blob.sniffContentType(f.buffer);
+      if (!contentType || !FINDINGS_TYPES.includes(contentType)) {
+        return await refuse('wrong_type', 415, `Only PDF, PNG or JPEG files can be sent. "${shown}" is not one of them.`);
+      }
+      prepared.push({ buffer: f.buffer, contentType, fileName: attachments.sanitizeFilename(f.originalname, contentType) });
+    }
+    if (prepared.length && !blob.isConfigured()) return await refuse('storage', 503, FINDINGS_MESSAGES.storage);
+
+    // The bytes first, then the event, the rows and the audit row in ONE
+    // transaction. Anything failing: nothing recorded, the stored blobs removed.
+    /** @type {string[]} */
+    const stored = [];
+    const refusal = (reason, status, message) => Object.assign(new Error(reason), { refusal: [reason, status, message] });
+    try {
+      await withTenantTx(req, async (client) => {
+        // Row-lock the referral first (as R4 and R6.9 do): the status read and
+        // the file count cannot be overtaken by another submission or a move.
+        await client.query('UPDATE tc_referrals SET updated_at = now() WHERE office_id = $1 AND referral_id = $2', [office, referralId]);
+        const now = await store.findReferral(client, office, referralId);
+        if (!now || !contract.referralCanReceiveFindings(String(now.status))) throw refusal('closed', 200, '');
+        const already = await findingsStore.countSpecialistFiles(client, office, referralId);
+        if (already + prepared.length > FINDINGS_MAX_FILES) {
+          const left = Math.max(0, FINDINGS_MAX_FILES - already);
+          throw refusal(
+            'file_cap',
+            409,
+            left === 0
+              ? `This referral already has the ${FINDINGS_MAX_FILES} files it can take. You can still send a note.`
+              : `This referral can take ${left} more ${left === 1 ? 'file' : 'files'} (at most ${FINDINGS_MAX_FILES} in total). Choose fewer and send again.`
+          );
+        }
+        const tenantSlug = sessionTenantSlug(req);
+        for (const p of prepared) {
+          const put = await blob.putAttachment({ tenantSlug, data: p.buffer, contentType: p.contentType, entity: 'referral-findings' });
+          stored.push(put.key);
+          p.key = put.key;
+          p.bytes = put.bytes;
+        }
+        const eventId = await findingsStore.insertFindingsEvent(client, { office, referralId, status: String(now.status), at: at.toISOString(), note });
+        for (const p of prepared) {
+          await findingsStore.insertSpecialistFile(client, {
+            office,
+            referralId,
+            eventId,
+            fileName: p.fileName,
+            contentType: p.contentType,
+            sizeBytes: Number(p.bytes),
+            blobKey: String(p.key),
+            at: at.toISOString(),
+          });
+        }
+        // In the transaction: a failed audit write records nothing.
+        await trail('SUCCESS', String(now.status), `findings:${eventId}`);
+      });
+    } catch (err) {
+      await removeBlobs(stored);
+      if (err && err.refusal) {
+        const [reason, status, message] = err.refusal;
+        if (reason === 'closed') {
+          await auditHit(req, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live });
+          return send(res, 200, NEUTRAL_PAGE);
+        }
+        return await refuse(reason, status, message);
+      }
+      if (err && err.code === 'REFERRAL_STORAGE_UNAVAILABLE') return await refuse('storage', 503, FINDINGS_MESSAGES.storage);
+      throw err;
+    }
+    console.log(`${LOG} findings received office=${office} files=${prepared.length}`);
+    return backToPage(res, token);
+  } catch (err) {
+    console.error(`${LOG} findings FAILED (503):`, err && err.message ? err.message : err);
+    return send(res, 503, UNAVAILABLE_PAGE);
+  }
+}
+
 // ── the verified page ───────────────────────────────────────────────────────
 
 /**
@@ -1010,6 +1393,8 @@ async function renderReferral(req, live, session, token, at, { error = '', audit
     letter: await pageStore.sentLetter(pool, office, referralId),
     files: await pageStore.attachments(pool, office, referralId),
     scheduled: await pageStore.scheduledRecord(pool, office, referralId),
+    // SP-1b: what the specialist already sent from this page.
+    submissions: await findingsStore.listSubmissions(pool, office, referralId),
   }));
   const referral = page.referral || live.referral;
 
@@ -1027,12 +1412,20 @@ async function renderReferral(req, live, session, token, at, { error = '', audit
     csrf: session.csrf,
     office: officeOf(tenantSlug, office),
     letter: page.letter ? filledLetter(page.letter, { contact, insurance }) : null,
-    files: page.files.map((f) => ({ attachment_id: String(f.attachment_id), file_name: String(f.file_name), size_bytes: Number(f.size_bytes) })),
+    // "Files" = what the office attached; the specialist's own are listed under what they sent.
+    files: page.files
+      .filter((f) => attachments.sourceOf(f) === 'staff')
+      .map((f) => ({ attachment_id: String(f.attachment_id), file_name: String(f.file_name), size_bytes: Number(f.size_bytes) })),
     received: ['acknowledged', 'patient_seen', 'closed'].includes(String(referral.status)),
     scheduled: page.scheduled ? { at: String(page.scheduled.at), date: scheduledDate } : null,
     dateMin: min,
     dateMax: max,
     error,
+    findings: {
+      open: contract.referralCanReceiveFindings(String(referral.status)),
+      remaining: Math.max(0, FINDINGS_MAX_FILES - page.submissions.reduce((n, sub) => n + sub.files.length, 0)),
+      submissions: page.submissions,
+    },
   });
 }
 
@@ -1066,3 +1459,6 @@ module.exports.maskAddress = maskAddress;
 module.exports.filledLetter = filledLetter;
 module.exports.PER_CLIENT_MAX = PER_CLIENT_MAX;
 module.exports.ALL_CLIENTS_MAX = ALL_CLIENTS_MAX;
+module.exports.FINDINGS_PER_SESSION_HOUR = FINDINGS_PER_SESSION_HOUR;
+module.exports.FINDINGS_PER_TOKEN_DAY = FINDINGS_PER_TOKEN_DAY;
+module.exports.FINDINGS_BODY_MAX = FINDINGS_BODY_MAX;

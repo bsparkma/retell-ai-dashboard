@@ -25,6 +25,7 @@ import Analytics from "./pages/Analytics";
 import Admin from "./pages/Admin";
 import AdminUsers from "./pages/AdminUsers";
 import AdminPrintTemplates from "./pages/AdminPrintTemplates";
+import AdminHygNoteWording from "./pages/AdminHygNoteWording";
 import AdminOfficeSettings from "./pages/AdminOfficeSettings";
 import AdminPatientEmails from "./pages/AdminPatientEmails";
 import Platform from "./pages/Platform";
@@ -137,6 +138,9 @@ export function Router() {
         {/* Print templates (CO-3): the excuse and appointment card wording, per
             office. Under /admin: admin.all, a card on the hub, no nav tab. */}
         <Route path="/admin/print-templates" component={AdminPrintTemplates} />
+        {/* HN-1: each office's Done-today note wording. Under /admin: admin.all,
+            a card on the hub (hygiene practices only), no nav tab. */}
+        <Route path="/admin/hyg-note-wording" component={AdminHygNoteWording} />
         {/* MT-2c (ruling A): this practice's per-office switches. Under
             /admin: admin.all, a card on the hub, no nav tab. */}
         <Route path="/admin/office-settings" component={AdminOfficeSettings} />

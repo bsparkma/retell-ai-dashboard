@@ -115,7 +115,7 @@ const templateStore = require('./referralTemplateStore');
 const checkoutStore = require('./checkoutStore');
 const { withTenantTx } = require('./tx');
 const transitions = require('./referralTransitions');
-const { createDraft, directoryProblem } = require('./referralCreate');
+const { createDraft, directoryProblem, confirmedItemsProblem, keptConfirmedItems } = require('./referralCreate');
 const attachments = require('./referralAttachments');
 const referralSend = require('./referralSend');
 const correspondence = require('./referralCorrespondence');
@@ -504,7 +504,8 @@ function badReferralId(res) {
  * back, the open question (R6). A few extra queries, no JOIN.
  */
 async function present(pool, office, rows, { withAttachmentCounts = false } = {}) {
-  const names = await store.practiceNames(pool, office, rows);
+  // The practice name and (RF-2) what the specialist asks for, one query.
+  const display = await store.directoryDisplay(pool, office, rows);
   const returns = await store.openReturns(pool, office, rows);
   // R5: the Send button's two inputs, for the approved ones.
   const emails = await store.directoryEmails(pool, office, rows);
@@ -516,7 +517,7 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
     ? await store.attachmentCounts(pool, office, rows.map((r) => r.referral_id))
     : null;
   return rows.map((r) => {
-    const out = store.toReferral(r, names.get(String(r.directory_entry_id)) ?? null);
+    const out = store.toReferralWithDirectory(r, display);
     out.returned = returns.get(String(r.referral_id)) ?? null;
     out.specialistEmail = emails.get(String(r.directory_entry_id)) ?? null;
     out.sendProblem = problems.get(String(r.referral_id)) ?? null;
@@ -530,6 +531,8 @@ async function present(pool, office, rows, { withAttachmentCounts = false } = {}
     if (response && response.quiet) out.quiet = response.quiet;
     // SP-1a: the specialist opened the secure page since the send. Present only when they did.
     if (response && response.viewed) out.viewed = response.viewed;
+    // SP-1b: findings came back through the secure page since the send. Present only when they did.
+    if (response && response.findings) out.findings = response.findings;
     return out;
   });
 }
@@ -727,7 +730,17 @@ router.put(
       }
       const problem = await directoryProblem(client, office, input.directoryEntryId);
       if (problem) return { refusal: problem };
-      const after = await store.updateDraft(client, office, id.data, input);
+      // RF-2: a sent checklist must be the chosen specialist's; an absent one
+      // (an older client) keeps what is stored that this specialist asks for.
+      let requestedItemsConfirmed;
+      if (input.requestedItemsConfirmed !== undefined) {
+        const itemsProblem = await confirmedItemsProblem(client, office, input.directoryEntryId, input.requestedItemsConfirmed);
+        if (itemsProblem) return { refusal: itemsProblem };
+        requestedItemsConfirmed = store.itemsOf(input.requestedItemsConfirmed);
+      } else {
+        requestedItemsConfirmed = await keptConfirmedItems(client, office, input.directoryEntryId, before.requested_items_confirmed);
+      }
+      const after = await store.updateDraft(client, office, id.data, { ...input, requestedItemsConfirmed });
       if (!after) {
         return {
           refusal: [409, 'Only a draft can be edited. Withdraw it from sign-off first.', 'REFERRAL_NOT_EDITABLE'],
@@ -769,8 +782,9 @@ router.post(
     })
   )
 );
-router.get('/:id/attachments', h(attachments.listHandler(tcAttachmentOpts)));
-router.get('/:id/attachments/:attachmentId', h(attachments.viewHandler(tcAttachmentOpts)));
+// SP-1b: the TC staff route alone lists and serves the specialist's files too.
+router.get('/:id/attachments', h(attachments.listHandler({ ...tcAttachmentOpts, sources: attachments.ALL_SOURCES })));
+router.get('/:id/attachments/:attachmentId', h(attachments.viewHandler({ ...tcAttachmentOpts, sources: attachments.ALL_SOURCES })));
 
 // ── R6: staff edits, reopen, and the manual marks ──────────────────────────
 

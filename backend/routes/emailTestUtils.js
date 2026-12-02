@@ -124,7 +124,11 @@ async function bootEmailApp({ env = {}, modules = ['tc'], tenant, acsStatus = 'S
   messaging.setClockForTests(() => now);
   consent.setOdPatientReaderForTests(async (_office, patNum) => ({ PatNum: patNum, TxtMsgOk: 'Yes' }));
 
-  /** Every request ACS received: { method, url, headers, body } */
+  /**
+   * Every request ACS received: { method, url, headers, body, raw }. `raw` is
+   * the exact request body string as sent (SP-1a fix round 3: assertions on
+   * the actual bytes, e.g. that no List-Unsubscribe header is in them).
+   */
   const acsCalls = [];
   const polls = [...acsPolls];
   let nextOp = 1;
@@ -137,6 +141,7 @@ async function bootEmailApp({ env = {}, modules = ['tc'], tenant, acsStatus = 'S
       url: String(url),
       headers: init.headers,
       body: init.body ? JSON.parse(String(init.body)) : null,
+      raw: init.body ? String(init.body) : null,
     });
     if (init.method === 'POST') {
       return new Response(JSON.stringify({ id: `op-${nextOp++}`, status: acsStatus }), { status: 202 });

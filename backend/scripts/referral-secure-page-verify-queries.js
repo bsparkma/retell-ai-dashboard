@@ -34,6 +34,16 @@
  *   one committed synthetic code, 20 claimTry calls on 20 separate
  *   connections at once → exactly 5 succeed (1..5), attempts ends at 5. The
  *   rows are removed at the end, pass or fail.
+ * TENANT, PART A also (fix round 3, 1795900000000): a code row with a NULL
+ *   unsubscribe hash is accepted (as the owner AND as the app role), two NULLs
+ *   coexist under the UNIQUE, the CHECK names the NULL explicitly and still
+ *   refuses a malformed hash, an old code row with a hash still resolves by
+ *   it, and the app role still cannot UPDATE the hash.
+ * TENANT, PART F (fix round 3) — 1795900000000's REAL down() and up(), only
+ *   when it is the newest applied migration and no NULL-hash row exists: with
+ *   a COMMITTED synthetic NULL-hash code row, down() REFUSES and changes
+ *   nothing; without it, down() restores NOT NULL and the original CHECK;
+ *   part B runs while it is down; up() makes the column nullable again.
  * CONTROL, PART C — one transaction, rolled back: office_setting accepts the
  *   new key (a boolean) and still refuses an unknown one; public_link_index
  *   accepts a referral_page row WITH an expiry, refuses one without, and stays
@@ -59,6 +69,8 @@ const pageStore = require('../routes/tc/referralPageStore');
 
 const TENANT_SELF = '1795800000000_tc_referral_secure_page';
 const CONTROL_SELF = '1789900000000_referral_secure_page_control';
+/** (fix round 3) The transactional code email's migration: unsubscribe_token_hash nullable. */
+const TENANT_FIX3 = '1795900000000_tc_referral_page_codes_transactional';
 const ACTOR = 'verify@fixture.invalid';
 const ADDRESS = 'referrals@verify-endo.example.test';
 const APP_ROLE = (process.env.AUDIT_APP_ROLE || 'carein_app').trim();
@@ -90,6 +102,30 @@ async function mustRefuse(client, code, fn) {
 
 async function roleExists(client) {
   return (await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [APP_ROLE])).rows.length > 0;
+}
+
+/**
+ * (RF-2) The same seed for the DOWN/UP parts (B and F), in raw SQL naming only
+ * columns that exist by 1795800000000. A later tenant migration's verifier runs
+ * those parts NESTED, with its own migration taken down — so they must not go
+ * through the CURRENT store, whose column lists name that later migration's
+ * columns (an additive column absent from the schema there). Same rows as
+ * seedReferral; the DB defaults fill everything not named.
+ */
+async function seedReferralEraSafe(client, office) {
+  const entryId = randomUUID();
+  const referralId = randomUUID();
+  await client.query(
+    'INSERT INTO tc_referral_directory (entry_id, office_id, practice_name, specialty, email, active, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)',
+    [entryId, office, 'Verify Endodontics (synthetic)', 'Endodontics', ADDRESS, true, ACTOR]
+  );
+  await client.query(
+    `INSERT INTO tc_referrals (referral_id, office_id, od_patient_id, patient_name, tc_case_id, source_kind, source_ref, referring_provider,
+       directory_entry_id, specialty, reason, teeth, urgency, narrative, status, status_changed_at, status_changed_by, created_by)
+     VALUES ($1, $2, $3, $4, NULL, 'manual', '', '', $5, 'Endodontics', 'Synthetic verify referral', '[]'::jsonb, 'routine', '', 'draft', now(), $6, $6)`,
+    [referralId, office, PAT, 'Test 2, Stedi', entryId, ACTOR]
+  );
+  return { entryId, referralId };
 }
 
 async function seedReferral(client, office) {
@@ -225,6 +261,31 @@ async function partA(client) {
       assert.deepEqual([u.rows[0].office_id, u.rows[0].recipient_address], ['roland', ADDRESS]);
     });
 
+    await step('(fix round 3) a transactional code stores a NULL unsubscribe hash; an old code with a hash still resolves', async () => {
+      const def = await client.query(
+        "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'tc_referral_page_codes_unsubscribe_check'"
+      );
+      assert.match(def.rows[0].def, /unsubscribe_token_hash IS NULL/, 'the CHECK names the NULL on purpose');
+      const nullable = await client.query(
+        "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'tc_referral_page_codes' AND column_name = 'unsubscribe_token_hash'"
+      );
+      assert.equal(nullable.rows[0].is_nullable, 'YES');
+      const fresh = codeRow(tokenHash, { unsubscribeHash: null });
+      await pageStore.insertCode(client, fresh);
+      const stored = await client.query('SELECT unsubscribe_token_hash FROM tc_referral_page_codes WHERE code_id = $1', [fresh.codeId]);
+      assert.equal(stored.rows[0].unsubscribe_token_hash, null);
+      // Two NULLs side by side: the UNIQUE treats them as distinct.
+      await pageStore.insertCode(client, codeRow(tokenHash, { unsubscribeHash: null }));
+      // An old (pre-fix) code email's link: its hash is on its row and resolves.
+      const old = codeRow(tokenHash);
+      await pageStore.insertCode(client, old);
+      const found = await client.query('SELECT code_id, office_id, recipient_address FROM tc_referral_page_codes WHERE unsubscribe_token_hash = $1', [old.unsubscribeHash]);
+      assert.deepEqual(found.rows.map((r) => [String(r.code_id), r.office_id, r.recipient_address]), [[old.codeId, 'roland', ADDRESS]]);
+      // A present value is still held to the 64-hex shape.
+      await mustRefuse(client, PG_CHECK_VIOLATION, () => pageStore.insertCode(client, codeRow(tokenHash, { unsubscribeHash: 'NOT-A-HASH' })));
+      await mustRefuse(client, PG_CHECK_VIOLATION, () => pageStore.insertCode(client, codeRow(tokenHash, { unsubscribeHash: '' })));
+    });
+
     await step('sessions: insert, find, deleteSessionsFor by office + address only', async () => {
       const s = sessionRow();
       await pageStore.insertSession(client, s);
@@ -295,6 +356,14 @@ async function partA(client) {
         await pageStore.lockToken(client, { hash: h, until: iso(Date.now() + HOUR) });
         const c = codeRow(h);
         await pageStore.insertCode(client, c);
+        // (fix round 3) The transactional code row, as the app writes it now: NULL hash.
+        const tx = codeRow(h, { unsubscribeHash: null });
+        await pageStore.insertCode(client, tx);
+        assert.equal((await client.query('SELECT unsubscribe_token_hash FROM tc_referral_page_codes WHERE code_id = $1', [tx.codeId])).rows[0].unsubscribe_token_hash, null);
+        // Still write-once: the app role cannot set (or clear) a code's hash.
+        await mustRefuse(client, PG_INSUFFICIENT_PRIVILEGE, () =>
+          client.query('UPDATE tc_referral_page_codes SET unsubscribe_token_hash = NULL WHERE code_id = $1', [c.codeId])
+        );
         assert.equal(await pageStore.claimTry(client, { codeId: c.codeId, at }), 1);
         await pageStore.useCode(client, { codeId: c.codeId, at });
         const s = sessionRow();
@@ -367,7 +436,7 @@ async function partB(client, databaseUrl) {
   }
   let seeded = null;
   try {
-    seeded = await seedReferral(client, 'roland');
+    seeded = await seedReferralEraSafe(client, 'roland');
     await store.insertEvent(client, {
       office: 'roland', referralId: seeded.referralId, from: 'sent', to: 'sent', actor: 'system:specialist-page', at: iso(Date.now()), note: 'viewed', verb: 'page_viewed',
     });
@@ -421,6 +490,78 @@ async function partB(client, databaseUrl) {
     console.log('  ok  up() again restored the tables, their CHECKs and the grants');
     return true;
   } finally {
+    if (seeded) {
+      await client.query('DELETE FROM tc_referral_events WHERE office_id = $1 AND referral_id = $2', ['roland', seeded.referralId]);
+      await client.query('DELETE FROM tc_referrals WHERE office_id = $1 AND referral_id = $2', ['roland', seeded.referralId]);
+      await client.query('DELETE FROM tc_referral_directory WHERE office_id = $1 AND entry_id = $2', ['roland', seeded.entryId]);
+    }
+  }
+}
+
+async function nullableAndCheck(client) {
+  const col = await client.query(
+    "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'tc_referral_page_codes' AND column_name = 'unsubscribe_token_hash'"
+  );
+  const def = await client.query(
+    "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'tc_referral_page_codes_unsubscribe_check'"
+  );
+  return { nullable: col.rows[0].is_nullable === 'YES', def: def.rows[0] ? def.rows[0].def : null };
+}
+
+/**
+ * PART F (fix round 3) — 1795900000000's REAL down() and up(), only when it is
+ * the newest applied tenant migration and no NULL-hash code row exists:
+ *   - with a COMMITTED synthetic NULL-hash code row, down() REFUSES and the
+ *     column stays nullable;
+ *   - with it removed, down() restores NOT NULL and the original CHECK;
+ *   - `between` (part B, 1795800000000's own down/up) runs while this one is
+ *     down, so part B keeps proving that migration rather than SKIPping;
+ *   - up() makes the column nullable again with the explicit NULL CHECK.
+ * Seeded rows are removed at the end, pass or fail.
+ * @returns {Promise<boolean>} whether it ran
+ */
+async function partF(client, databaseUrl, between) {
+  if ((await newest(client)) !== TENANT_FIX3) {
+    console.log(`  SKIP down/up: the newest applied tenant migration is not ${TENANT_FIX3}`);
+    return false;
+  }
+  const busy = await client.query('SELECT count(*)::int AS n FROM tc_referral_page_codes WHERE unsubscribe_token_hash IS NULL');
+  if (busy.rows[0].n > 0) {
+    console.log('  SKIP down/up: this database already holds transactional code rows; refusing to migrate it down');
+    return false;
+  }
+  let seeded = null;
+  const tokenHash = hex(`fix3-${randomUUID()}`);
+  try {
+    seeded = await seedReferralEraSafe(client, 'roland');
+    await store.insertPageToken(client, { hash: tokenHash, office: 'roland', referralId: seeded.referralId, recipient: ADDRESS, at: iso(Date.now()), expiresAt: iso(Date.now() + DAY) });
+    await pageStore.insertCode(client, codeRow(tokenHash, { unsubscribeHash: null }));
+    await assert.rejects(migrate(databaseUrl, 'migrations-tenant', 'down'), /code rows without an unsubscribe hash exist/);
+    assert.equal((await nullableAndCheck(client)).nullable, true, 'a refused down() leaves the column nullable');
+    assert.equal(await newest(client), TENANT_FIX3);
+    console.log('  ok  down() with a NULL-hash code row REFUSES and changes nothing');
+
+    await client.query('DELETE FROM tc_referral_page_codes WHERE token_hash = $1', [tokenHash]);
+    await client.query('DELETE FROM tc_referral_page_tokens WHERE token_hash = $1', [tokenHash]);
+    await migrate(databaseUrl, 'migrations-tenant', 'down');
+    const downState = await nullableAndCheck(client);
+    assert.equal(downState.nullable, false, 'down() restores NOT NULL');
+    assert.doesNotMatch(downState.def, /IS NULL/, 'down() restores the original CHECK');
+    assert.match(downState.def, /\^\[0-9a-f\]\{64\}\$/);
+    console.log('  ok  down() without one restored NOT NULL and the original CHECK');
+
+    await between();
+
+    await migrate(databaseUrl, 'migrations-tenant', 'up');
+    const upState = await nullableAndCheck(client);
+    assert.equal(upState.nullable, true, 'up() makes it nullable again');
+    assert.match(upState.def, /unsubscribe_token_hash IS NULL/);
+    assert.equal(await newest(client), TENANT_FIX3);
+    console.log('  ok  up() again: nullable, with the explicit NULL CHECK');
+    return true;
+  } finally {
+    await client.query('DELETE FROM tc_referral_page_codes WHERE token_hash = $1', [tokenHash]).catch(() => {});
+    await client.query('DELETE FROM tc_referral_page_tokens WHERE token_hash = $1', [tokenHash]).catch(() => {});
     if (seeded) {
       await client.query('DELETE FROM tc_referral_events WHERE office_id = $1 AND referral_id = $2', ['roland', seeded.referralId]);
       await client.query('DELETE FROM tc_referrals WHERE office_id = $1 AND referral_id = $2', ['roland', seeded.referralId]);
@@ -547,8 +688,16 @@ async function main() {
   try {
     console.log('Tenant, part A (one transaction, rolled back):');
     const a = await partA(tenant);
-    console.log(`Tenant, part B (${TENANT_SELF} down → up):`);
-    const b = await partB(tenant, tenantUrl);
+    // (fix round 3) Part F takes 1795900000000 down first, so part B runs
+    // against 1795800000000 as the newest; without part F, part B runs alone.
+    let b = false;
+    const runB = async () => {
+      console.log(`Tenant, part B (${TENANT_SELF} down → up):`);
+      b = await partB(tenant, tenantUrl);
+    };
+    console.log(`Tenant, part F (${TENANT_FIX3} down → up):`);
+    const f = await partF(tenant, tenantUrl, runB);
+    if (!f) await runB();
     console.log('Tenant, part E (the wrong-try limit under real concurrency):');
     const e = await partE(tenant, tenantUrl);
     console.log('Control, part C (one transaction, rolled back):');
@@ -556,7 +705,7 @@ async function main() {
     console.log(`Control, part D (${CONTROL_SELF} down → up):`);
     const d = await partD(control, controlUrl);
     console.log(
-      `referral secure page verification passed: ${a.length + c.length + e} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
+      `referral secure page verification passed: ${a.length + c.length + e} checks; tenant down/up ${b ? 'verified' : 'SKIPPED'}; fix-3 tenant down/up ${f ? 'verified' : 'SKIPPED'}; control down/up ${d ? 'verified' : 'SKIPPED'}`
     );
   } finally {
     await tenant.end();
@@ -564,7 +713,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('referral secure page verification FAILED:', err && err.stack ? err.stack : err);
-  process.exit(1);
-});
+// (RF-2) A LATER tenant migration's verifier nests parts F and B inside its
+// own down/up, exactly as part F nests part B — so neither SKIPs just because
+// a newer migration landed. Run directly, this script behaves as before.
+module.exports = { TENANT_SELF, TENANT_FIX3, newest, partB, partF };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('referral secure page verification FAILED:', err && err.stack ? err.stack : err);
+    process.exit(1);
+  });
+}

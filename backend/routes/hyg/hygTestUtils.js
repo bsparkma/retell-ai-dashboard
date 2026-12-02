@@ -181,6 +181,8 @@ class FakeHygDb extends FakeAuditDb {
     this.hyg_staff = [];
     /** @type {Array<Record<string, any>>} After-Send addenda */
     this.hyg_visit_addendum = [];
+    /** @type {Array<Record<string, any>>} HN-1 office note lines */
+    this.hyg_note_lines = [];
     this.seq = 0;
   }
 
@@ -404,6 +406,55 @@ class FakeHygDb extends FakeAuditDb {
     throw new Error('[hygTestUtils] unexpected hyg_staff SQL: ' + text.slice(0, 120));
   }
 
+  /**
+   * hyg_note_lines, as 1796200000000_hyg_note_lines.js defines it: the trigger
+   * list, the text CHECK and the office format, and the THREE statements
+   * noteLineStore.js runs — nothing else (no DELETE exists). An unknown
+   * statement throws. scripts/hyg-note-lines-verify-queries.js runs the same
+   * three statements against the real migrated schema.
+   */
+  queryNoteLines(text, params) {
+    const { STATEMENTS } = require('../../services/hyg/noteLineStore');
+    const TRIGGERS = ['prophy', 'srp', 'add-pmt', 'laser', 'fluoride', 'sealants', 'irrigation', 'ofi', 'd4346', 'fmd', 'fine-scale'];
+    const pick = (r) => ({
+      office_id: r.office_id,
+      trigger: r.trigger,
+      line_text: r.line_text,
+      enabled: r.enabled,
+      updated_at: r.updated_at,
+      updated_by: r.updated_by,
+    });
+    if (text === STATEMENTS.SELECT_FOR_OFFICE) {
+      const [office] = params;
+      return { rows: this.hyg_note_lines.filter((r) => r.office_id === office).map(pick) };
+    }
+    if (text === STATEMENTS.SELECT_ONE) {
+      const [office, trigger] = params;
+      return { rows: this.hyg_note_lines.filter((r) => r.office_id === office && r.trigger === trigger).map(pick) };
+    }
+    if (text === STATEMENTS.UPSERT) {
+      const [office, trigger, lineText, enabled, by] = params;
+      this.checkOffice(office);
+      if (!TRIGGERS.includes(trigger)) throw new Error('hyg_note_lines_trigger_check violated: ' + trigger);
+      if (
+        typeof lineText !== 'string' ||
+        lineText.length < 1 ||
+        lineText.length > 200 ||
+        lineText.trim() === '' ||
+        /[\u0001-\u001f\u007f]/.test(lineText)
+      ) {
+        throw new Error('hyg_note_lines_text_check violated');
+      }
+      if (typeof enabled !== 'boolean') throw new Error('hyg_note_lines.enabled must be boolean');
+      const at = new Date(Date.now() + this.hyg_note_lines.length).toISOString();
+      const existing = this.hyg_note_lines.find((r) => r.office_id === office && r.trigger === trigger);
+      if (existing) Object.assign(existing, { line_text: lineText, enabled, updated_by: by, updated_at: at });
+      else this.hyg_note_lines.push({ office_id: office, trigger, line_text: lineText, enabled, updated_by: by, updated_at: at });
+      return { rows: [], rowCount: 1 };
+    }
+    throw new Error('[hygTestUtils] hyg_note_lines statement not taught to the fake: ' + text.trim().slice(0, 80));
+  }
+
   checkOffice(office) {
     if (typeof office !== 'string' || !FakeHygDb.OFFICE_FORMAT.test(office)) {
       throw new Error(`hyg office_check violated: '${office}'`);
@@ -579,6 +630,9 @@ class FakeHygDb extends FakeAuditDb {
 
     // ── Practice staff (services/hyg/staffStore.js) ────────────────────────
     if (/\bhyg_staff\b/.test(text)) return this.queryStaff(text, params);
+
+    // HN-1 office note lines (services/hyg/noteLineStore.js).
+    if (/\bhyg_note_lines\b/.test(text)) return this.queryNoteLines(text, params);
 
     // ── After-Send addenda (visitStore addendum statements) ────────────────
     // Before every hyg_visit matcher below: `INSERT INTO hyg_visit` would

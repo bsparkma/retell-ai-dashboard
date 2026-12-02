@@ -76,6 +76,7 @@ const tenantDb = require('../../platform/tenantDb');
 const odDay = require('../../services/hyg/odDay');
 const visitStore = require('../../services/hyg/visitStore');
 const composer = require('../../services/hyg/stagedWriteComposer');
+const noteLineStore = require('../../services/hyg/noteLineStore');
 const sendVisitService = require('../../services/hyg/sendVisit');
 const odPerio = require('../../services/hyg/odPerio');
 const odToothInitials = require('../../services/hyg/odToothInitials');
@@ -1300,6 +1301,11 @@ router.post(
       // PRACTICE STAFF: only the note prints a typed-name line, so only the
       // note reads this office's hyg_staff roster.
       const roster = body.kind === 'note' ? await staffStore.signatureRoster(pool, office) : null;
+      // HN-1: this office's ON Done-today lines — the office the router derived
+      // from ?office= and loadForMutation matched to this visit, never a body
+      // field. Only the note prints them. Read at STAGE time: a note already
+      // staged or sent is never re-rendered when a setting changes later.
+      const officeNoteLines = body.kind === 'note' ? await noteLineStore.onLinesFor(pool, office) : [];
       const staged = await visitStore.stageWrite(pool, {
         office,
         visit,
@@ -1309,7 +1315,12 @@ router.post(
         // signed in and which office this is, and visitStore has no business
         // knowing either — it holds rows.
         compose: (kind, ctx) =>
-          composer.compose(kind, { ...ctx, signature: signatureFor(req, office, ctx.visit, roster), existingTx }),
+          composer.compose(kind, {
+            ...ctx,
+            signature: signatureFor(req, office, ctx.visit, roster),
+            existingTx,
+            officeNoteLines,
+          }),
       });
       if (!staged.ok) return staged;
       return { ok: true, visit: await getVisitView(pool, { office, aptNum }) };
@@ -3179,11 +3190,12 @@ router.get(
         sourceKind: 'hyg_visit',
         sourceRef: String(ctx.visit.visitId),
       });
-      const names = await referralStore.practiceNames(pool, office, rows);
+      // The practice name and (RF-2) what the specialist asks for, one query.
+      const display = await referralStore.directoryDisplay(pool, office, rows);
       // R6: a draft the doctor sent back carries the question, for the hygienist.
       const returns = await referralStore.openReturns(pool, office, rows);
       return rows.map((r) => ({
-        ...referralStore.toReferral(r, names.get(String(r.directory_entry_id)) ?? null),
+        ...referralStore.toReferralWithDirectory(r, display),
         returned: returns.get(String(r.referral_id)) ?? null,
       }));
     });

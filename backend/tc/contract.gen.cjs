@@ -14989,7 +14989,9 @@ __export(contract_entry_exports, {
   REFERRAL_EDITABLE_STATUSES: () => REFERRAL_EDITABLE_STATUSES,
   REFERRAL_EMAIL_MISSING_COPY: () => REFERRAL_EMAIL_MISSING_COPY,
   REFERRAL_EMAIL_UNAVAILABLE_COPY: () => REFERRAL_EMAIL_UNAVAILABLE_COPY,
+  REFERRAL_EXTERNAL_FILE_TAG: () => REFERRAL_EXTERNAL_FILE_TAG,
   REFERRAL_FIELD_EDITABLE_STATUSES: () => REFERRAL_FIELD_EDITABLE_STATUSES,
+  REFERRAL_FINDINGS_LABEL: () => REFERRAL_FINDINGS_LABEL,
   REFERRAL_LINK_ACTORS: () => REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS: () => REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY: () => REFERRAL_NO_EMAIL_COPY,
@@ -14999,6 +15001,8 @@ __export(contract_entry_exports, {
   REFERRAL_QUIET_IGNORED_VERBS: () => REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY: () => REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY: () => REFERRAL_READY_TO_SEND_COPY,
+  REFERRAL_REQUESTED_ITEMS_AUTO_LINE: () => REFERRAL_REQUESTED_ITEMS_AUTO_LINE,
+  REFERRAL_SPECIALIST_FILES_HEADING: () => REFERRAL_SPECIALIST_FILES_HEADING,
   REFERRAL_TEMPLATE_BLANK: () => REFERRAL_TEMPLATE_BLANK,
   REFERRAL_TEMPLATE_BODY_MAX: () => REFERRAL_TEMPLATE_BODY_MAX,
   REFERRAL_TEMPLATE_KINDS: () => REFERRAL_TEMPLATE_KINDS,
@@ -15044,6 +15048,7 @@ __export(contract_entry_exports, {
   TC_REFERRAL_ALL_EVENT_VERBS: () => TC_REFERRAL_ALL_EVENT_VERBS,
   TC_REFERRAL_ATTACHMENT_MAX_BYTES: () => TC_REFERRAL_ATTACHMENT_MAX_BYTES,
   TC_REFERRAL_ATTACHMENT_MAX_FILES: () => TC_REFERRAL_ATTACHMENT_MAX_FILES,
+  TC_REFERRAL_ATTACHMENT_SOURCES: () => TC_REFERRAL_ATTACHMENT_SOURCES,
   TC_REFERRAL_ATTACHMENT_TYPES: () => TC_REFERRAL_ATTACHMENT_TYPES,
   TC_REFERRAL_CHART_MILESTONES: () => TC_REFERRAL_CHART_MILESTONES,
   TC_REFERRAL_CHART_MILESTONE_LABELS: () => TC_REFERRAL_CHART_MILESTONE_LABELS,
@@ -15051,14 +15056,21 @@ __export(contract_entry_exports, {
   TC_REFERRAL_CHART_NOTE_MAX: () => TC_REFERRAL_CHART_NOTE_MAX,
   TC_REFERRAL_CHIP_LABELS: () => TC_REFERRAL_CHIP_LABELS,
   TC_REFERRAL_CORRESPONDENCE_CHANNELS: () => TC_REFERRAL_CORRESPONDENCE_CHANNELS,
+  TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS: () => TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS,
   TC_REFERRAL_CORRESPONDENCE_DIRECTIONS: () => TC_REFERRAL_CORRESPONDENCE_DIRECTIONS,
   TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS: () => TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   TC_REFERRAL_CORRESPONDENCE_NOTE_MAX: () => TC_REFERRAL_CORRESPONDENCE_NOTE_MAX,
   TC_REFERRAL_CORRESPONDENCE_PARTIES: () => TC_REFERRAL_CORRESPONDENCE_PARTIES,
+  TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS: () => TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS,
   TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES: () => TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
   TC_REFERRAL_DIRECTORY_FORM_TYPES: () => TC_REFERRAL_DIRECTORY_FORM_TYPES,
   TC_REFERRAL_DOCTOR_NOTE_MAX: () => TC_REFERRAL_DOCTOR_NOTE_MAX,
   TC_REFERRAL_EVENT_VERBS: () => TC_REFERRAL_EVENT_VERBS,
+  TC_REFERRAL_FINDINGS_FILE_TYPES: () => TC_REFERRAL_FINDINGS_FILE_TYPES,
+  TC_REFERRAL_FINDINGS_MAX_BYTES: () => TC_REFERRAL_FINDINGS_MAX_BYTES,
+  TC_REFERRAL_FINDINGS_MAX_FILES: () => TC_REFERRAL_FINDINGS_MAX_FILES,
+  TC_REFERRAL_FINDINGS_NOTE_MAX: () => TC_REFERRAL_FINDINGS_NOTE_MAX,
+  TC_REFERRAL_FINDINGS_STATUSES: () => TC_REFERRAL_FINDINGS_STATUSES,
   TC_REFERRAL_HUB_GROUPS: () => TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS: () => TC_REFERRAL_LINK_EVENT_VERBS,
   TC_REFERRAL_MARK_SENT_NOTE_MAX: () => TC_REFERRAL_MARK_SENT_NOTE_MAX,
@@ -15068,6 +15080,9 @@ __export(contract_entry_exports, {
   TC_REFERRAL_R5_EVENT_VERBS: () => TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R610_EVENT_VERBS: () => TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS: () => TC_REFERRAL_R69_EVENT_VERBS,
+  TC_REFERRAL_REQUESTED_ITEMS: () => TC_REFERRAL_REQUESTED_ITEMS,
+  TC_REFERRAL_REQUESTED_ITEM_LABELS: () => TC_REFERRAL_REQUESTED_ITEM_LABELS,
+  TC_REFERRAL_SECURE_PAGE_CHANNEL: () => TC_REFERRAL_SECURE_PAGE_CHANNEL,
   TC_REFERRAL_SEND_EVENT_VERBS: () => TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS: () => TC_REFERRAL_SENT_METHODS,
   TC_REFERRAL_SENT_METHOD_LABELS: () => TC_REFERRAL_SENT_METHOD_LABELS,
@@ -15156,6 +15171,7 @@ __export(contract_entry_exports, {
   TcProviderListResponse: () => TcProviderListResponse,
   TcReferral: () => TcReferral,
   TcReferralAttachment: () => TcReferralAttachment,
+  TcReferralAttachmentSource: () => TcReferralAttachmentSource,
   TcReferralChartMilestone: () => TcReferralChartMilestone,
   TcReferralChartNoteAvailability: () => TcReferralChartNoteAvailability,
   TcReferralChartNoteRecord: () => TcReferralChartNoteRecord,
@@ -15165,6 +15181,7 @@ __export(contract_entry_exports, {
   TcReferralCorrespondenceKind: () => TcReferralCorrespondenceKind,
   TcReferralCorrespondenceParty: () => TcReferralCorrespondenceParty,
   TcReferralCorrespondenceRequest: () => TcReferralCorrespondenceRequest,
+  TcReferralCorrespondenceStaffChannel: () => TcReferralCorrespondenceStaffChannel,
   TcReferralCreateRequest: () => TcReferralCreateRequest,
   TcReferralDeclineRequest: () => TcReferralDeclineRequest,
   TcReferralDeleteResponse: () => TcReferralDeleteResponse,
@@ -15179,6 +15196,7 @@ __export(contract_entry_exports, {
   TcReferralEvent: () => TcReferralEvent,
   TcReferralEventVerb: () => TcReferralEventVerb,
   TcReferralFieldsEdit: () => TcReferralFieldsEdit,
+  TcReferralFindingsReceived: () => TcReferralFindingsReceived,
   TcReferralHubQuery: () => TcReferralHubQuery,
   TcReferralInput: () => TcReferralInput,
   TcReferralLastCorrespondence: () => TcReferralLastCorrespondence,
@@ -15190,6 +15208,8 @@ __export(contract_entry_exports, {
   TcReferralPolicy: () => TcReferralPolicy,
   TcReferralReceived: () => TcReferralReceived,
   TcReferralReopenRequest: () => TcReferralReopenRequest,
+  TcReferralRequestedItem: () => TcReferralRequestedItem,
+  TcReferralRequestedItems: () => TcReferralRequestedItems,
   TcReferralReturnRequest: () => TcReferralReturnRequest,
   TcReferralSendOutcome: () => TcReferralSendOutcome,
   TcReferralSendRequest: () => TcReferralSendRequest,
@@ -15263,6 +15283,7 @@ __export(contract_entry_exports, {
   isPrintTemplateType: () => isPrintTemplateType,
   isReferralTemplateKind: () => isReferralTemplateKind,
   isVoiceHandoffDetail: () => isVoiceHandoffDetail,
+  keepAskedFor: () => keepAskedFor,
   layoutPrintDocument: () => layoutPrintDocument,
   libraryTemplateId: () => libraryTemplateId,
   nextTouchByCase: () => nextTouchByCase,
@@ -15275,6 +15296,7 @@ __export(contract_entry_exports, {
   nurtureTrack: () => nurtureTrack,
   odToothText: () => odToothText,
   openQuestionCount: () => openQuestionCount,
+  orderRequestedItems: () => orderRequestedItems,
   ownerInitials: () => ownerInitials,
   parseLibraryTemplateId: () => parseLibraryTemplateId,
   pickNextTouch: () => pickNextTouch,
@@ -15289,6 +15311,7 @@ __export(contract_entry_exports, {
   readBlock: () => readBlock,
   readBlocks: () => readBlocks,
   referralCanLogCorrespondence: () => referralCanLogCorrespondence,
+  referralCanReceiveFindings: () => referralCanReceiveFindings,
   referralChartMilestones: () => referralChartMilestones,
   referralChartNoteDraft: () => referralChartNoteDraft,
   referralChartNoteOdSafe: () => referralChartNoteOdSafe,
@@ -15298,7 +15321,10 @@ __export(contract_entry_exports, {
   referralDateLabel: () => referralDateLabel,
   referralDeleteBlocker: () => referralDeleteBlocker,
   referralEditSummary: () => referralEditSummary,
+  referralFindings: () => referralFindings,
+  referralFindingsBadge: () => referralFindingsBadge,
   referralHubGroup: () => referralHubGroup,
+  referralIsFindingsEvent: () => referralIsFindingsEvent,
   referralLastContactLine: () => referralLastContactLine,
   referralLastCorrespondence: () => referralLastCorrespondence,
   referralLastReturn: () => referralLastReturn,
@@ -15322,12 +15348,16 @@ __export(contract_entry_exports, {
   scheduleCapViolations: () => scheduleCapViolations,
   signoffModeRequiresSignoff: () => signoffModeRequiresSignoff,
   simulationToRow: () => simulationToRow,
+  specialistAttachments: () => specialistAttachments,
+  staffAttachments: () => staffAttachments,
   teethText: () => teethText,
   templateBody: () => templateBody,
   templateToRow: () => templateToRow,
   textWidth: () => textWidth,
   toothLabel: () => toothLabel,
   toothText: () => toothText,
+  uncheckedAskedFor: () => uncheckedAskedFor,
+  uncheckedConfirmText: () => uncheckedConfirmText,
   unpricedCheckoutPhases: () => unpricedCheckoutPhases,
   userMapEntryToRow: () => userMapEntryToRow,
   validateEmailLibraryAnswers: () => validateEmailLibraryAnswers,
@@ -17088,6 +17118,9 @@ function actionRow(a) {
 }
 function footerReason(f, name) {
   if (!name) return "";
+  if (f.audience === "code_request") {
+    return `You are receiving this because a code was requested to open a referral from ${name}. If that was not you, you can ignore this email.`;
+  }
   return f.audience === "referral" ? `You are receiving this email because ${name} sent your office a patient referral.` : `You are receiving this email because you are a patient of ${name}.`;
 }
 function systemFooterHtml(f) {
@@ -17096,7 +17129,7 @@ function systemFooterHtml(f) {
   const link = f.unsubscribeUrl ? safeUrl(f.unsubscribeUrl) : null;
   const unsub = link ? `<a href="${escapeHtml(link)}" style="color:#475569;text-decoration:underline">Unsubscribe from these emails</a>` : `<span style="color:#475569;text-decoration:underline">Unsubscribe from these emails</span>`;
   const reason = footerReason(f, name);
-  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + `<div style="margin-top:8px">${unsub}</div></td></tr>`;
+  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + (f.audience === "code_request" ? "" : `<div style="margin-top:8px">${unsub}</div>`) + `</td></tr>`;
 }
 function systemFooterText(f) {
   const name = str(f.practiceName, "", 200).trim();
@@ -17104,7 +17137,7 @@ function systemFooterText(f) {
     footerReason(f, name),
     str(f.practiceAddress, "", 400).trim(),
     str(f.practicePhone, "", 60).trim(),
-    f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
+    f.audience === "code_request" ? "" : f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
   ];
   return parts.filter(Boolean).join("\n");
 }
@@ -18725,6 +18758,15 @@ var TC_REFERRAL_ATTACHMENT_TYPES = [
 ];
 var TC_REFERRAL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 var TC_REFERRAL_ATTACHMENT_MAX_FILES = 5;
+var TC_REFERRAL_ATTACHMENT_SOURCES = ["staff", "specialist_page"];
+var TcReferralAttachmentSource = import_zod13.z.enum(TC_REFERRAL_ATTACHMENT_SOURCES);
+var TC_REFERRAL_FINDINGS_FILE_TYPES = ["application/pdf", "image/png", "image/jpeg"];
+var TC_REFERRAL_FINDINGS_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
+var TC_REFERRAL_FINDINGS_MAX_FILES = 5;
+var TC_REFERRAL_FINDINGS_NOTE_MAX = 2e3;
+var TC_REFERRAL_FINDINGS_STATUSES = ["sent", "acknowledged", "patient_seen"];
+var REFERRAL_SPECIALIST_FILES_HEADING = "From the specialist's office";
+var REFERRAL_EXTERNAL_FILE_TAG = "External file";
 var TC_REFERRAL_DIRECTORY_FORM_TYPES = ["application/pdf", "image/png", "image/jpeg"];
 var TcReferralDirectoryFormType = import_zod13.z.enum(TC_REFERRAL_DIRECTORY_FORM_TYPES);
 var TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
@@ -18741,6 +18783,48 @@ var TcReferralDirectoryFormResponse = import_zod13.z.object({
   success: import_zod13.z.literal(true),
   form: TcReferralDirectoryForm
 });
+var TC_REFERRAL_REQUESTED_ITEMS = [
+  "pa_xrays",
+  "bitewings",
+  "panoramic",
+  "full_mouth_xrays",
+  "cbct",
+  "perio_chart",
+  "photos",
+  "medical_history",
+  "medication_list",
+  "treatment_plan"
+];
+var TcReferralRequestedItem = import_zod13.z.enum(TC_REFERRAL_REQUESTED_ITEMS);
+var TC_REFERRAL_REQUESTED_ITEM_LABELS = {
+  pa_xrays: "PA X-rays",
+  bitewings: "Bitewings",
+  panoramic: "Panoramic X-ray",
+  full_mouth_xrays: "Full-mouth X-rays",
+  cbct: "3D scan (CBCT)",
+  perio_chart: "Perio charting",
+  photos: "Photos",
+  medical_history: "Medical history",
+  medication_list: "Medication list",
+  treatment_plan: "Treatment plan"
+};
+var REFERRAL_REQUESTED_ITEMS_AUTO_LINE = "Added to every emailed letter automatically from Open Dental: patient phone and email, date of birth, insurance on file.";
+var TcReferralRequestedItems = import_zod13.z.array(TcReferralRequestedItem).max(TC_REFERRAL_REQUESTED_ITEMS.length).refine((v) => new Set(v).size === v.length, "Each item may be listed only once");
+function orderRequestedItems(keys) {
+  const set = new Set(keys);
+  return TC_REFERRAL_REQUESTED_ITEMS.filter((k) => set.has(k));
+}
+function keepAskedFor(confirmed, asked) {
+  const askedSet = new Set(asked);
+  return orderRequestedItems(confirmed.filter((k) => askedSet.has(k)));
+}
+function uncheckedAskedFor(asked, confirmed) {
+  const ticked = new Set(confirmed);
+  return orderRequestedItems(asked.filter((k) => !ticked.has(k)));
+}
+function uncheckedConfirmText(unchecked) {
+  return `Not ticked: ${unchecked.map((k) => TC_REFERRAL_REQUESTED_ITEM_LABELS[k]).join(", ")}. Send anyway?`;
+}
 var DIRECTORY_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 var Field = (max) => import_zod13.z.string().trim().max(max);
 var TcReferralDirectoryInput = import_zod13.z.object({
@@ -18753,7 +18837,9 @@ var TcReferralDirectoryInput = import_zod13.z.object({
   fax: Field(40).default(""),
   notes: Field(2e3).default(""),
   preferredFormatNotes: Field(2e3).default(""),
-  active: import_zod13.z.boolean().default(true)
+  active: import_zod13.z.boolean().default(true),
+  /** RF-2: what this specialist asks for with a referral. */
+  requestedItems: TcReferralRequestedItems.default([])
 }).strict();
 var TcReferralDirectoryEntry = import_zod13.z.object({
   entryId: import_zod13.z.string().uuid(),
@@ -18768,6 +18854,8 @@ var TcReferralDirectoryEntry = import_zod13.z.object({
   notes: import_zod13.z.string(),
   preferredFormatNotes: import_zod13.z.string(),
   active: import_zod13.z.boolean(),
+  /** RF-2: what they ask for, in the fixed order. Defaults to [] for an older server. */
+  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
   createdBy: import_zod13.z.string(),
   createdAt: import_zod13.z.string(),
   updatedBy: import_zod13.z.string(),
@@ -18849,7 +18937,14 @@ var TcReferralInput = import_zod13.z.object({
   reason: import_zod13.z.string().trim().min(1, "Say why you are referring").max(2e3),
   teeth: TcReferralTeeth.default([]),
   urgency: TcReferralUrgency.default("routine"),
-  narrative: import_zod13.z.string().trim().max(8e3).default("")
+  narrative: import_zod13.z.string().trim().max(8e3).default(""),
+  /**
+   * RF-2: which of the chosen specialist's asked-for items are confirmed.
+   * The server keeps this only when every key is in that specialist's list
+   * at save time (any other key, or any key with no specialist chosen, is a
+   * 400). Never sent anywhere.
+   */
+  requestedItemsConfirmed: TcReferralRequestedItems.optional()
 }).strict();
 var TcReferralCreateRequest = import_zod13.z.object({
   source: import_zod13.z.union([
@@ -18900,9 +18995,22 @@ var TcReferralEventVerb = import_zod13.z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
 var TC_REFERRAL_CORRESPONDENCE_DIRECTIONS = ["to", "from"];
 var TC_REFERRAL_CORRESPONDENCE_PARTIES = ["specialist", "patient"];
 var TC_REFERRAL_CORRESPONDENCE_CHANNELS = ["phone", "email", "fax", "other"];
+var TC_REFERRAL_SECURE_PAGE_CHANNEL = "secure_page";
+var TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS = [
+  ...TC_REFERRAL_CORRESPONDENCE_CHANNELS,
+  TC_REFERRAL_SECURE_PAGE_CHANNEL
+];
 var TcReferralCorrespondenceDirection = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_DIRECTIONS);
 var TcReferralCorrespondenceParty = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_PARTIES);
-var TcReferralCorrespondenceChannel = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
+var TcReferralCorrespondenceChannel = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS);
+var TcReferralCorrespondenceStaffChannel = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
+var TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS = {
+  phone: "Phone",
+  email: "Email",
+  fax: "Fax",
+  other: "Other",
+  secure_page: "Secure page"
+};
 var TC_REFERRAL_CORRESPONDENCE_NOTE_MAX = 2e3;
 var TcReferralCorrespondenceKind = import_zod13.z.object({
   direction: TcReferralCorrespondenceDirection,
@@ -18910,6 +19018,8 @@ var TcReferralCorrespondenceKind = import_zod13.z.object({
   channel: TcReferralCorrespondenceChannel
 });
 var TcReferralCorrespondenceRequest = TcReferralCorrespondenceKind.extend({
+  // SP-1b: the staff list only — a request naming 'secure_page' is a 400.
+  channel: TcReferralCorrespondenceStaffChannel,
   note: import_zod13.z.string().trim().min(1, "Say what was said").max(TC_REFERRAL_CORRESPONDENCE_NOTE_MAX)
 }).strict();
 var TcReferralLastCorrespondence = TcReferralCorrespondenceKind.extend({
@@ -18984,6 +19094,7 @@ var TcReferralPatientEmailRecord = import_zod13.z.object({
   at: import_zod13.z.string()
 });
 var TcReferralViewed = import_zod13.z.object({ at: import_zod13.z.string() });
+var TcReferralFindingsReceived = import_zod13.z.object({ at: import_zod13.z.string() });
 var TcReferral = import_zod13.z.object({
   referralId: import_zod13.z.string().uuid(),
   officeId: OfficeKeySchema,
@@ -19060,6 +19171,12 @@ var TcReferral = import_zod13.z.object({
    */
   viewed: TcReferralViewed.nullable().optional(),
   /**
+   * SP-1b: the specialist sent findings through the secure page since the
+   * referral was last sent — the latest submission. null when none. On list
+   * reads.
+   */
+  findings: TcReferralFindingsReceived.nullable().optional(),
+  /**
    * R6.9: the latest correspondence staff logged (whatever the status since).
    * null when none was logged. On list reads.
    */
@@ -19076,7 +19193,15 @@ var TcReferral = import_zod13.z.object({
    * (see referralQuiet). Derived on every list read; nothing stores it and
    * nothing is sent because of it. Absent = not quiet.
    */
-  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional()
+  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional(),
+  /**
+   * RF-2: what the chosen specialist asks for, read LIVE from their directory
+   * entry ([] when none is chosen), and which of those were confirmed when the
+   * referral was last saved (from the row). On list, detail, sign-off and
+   * hygiene-visit reads. Default [] for an older server.
+   */
+  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
+  requestedItemsConfirmed: import_zod13.z.array(TcReferralRequestedItem).default([])
 });
 var REFERRAL_QUIET_DAYS = 7;
 var REFERRAL_QUIET_CHIP = "No reply 7+ days";
@@ -19344,6 +19469,22 @@ function referralViewed(events) {
   const view = list.slice(start).find((e) => e.verb === "page_viewed");
   return view ? { at: view.at } : null;
 }
+function referralIsFindingsEvent(e) {
+  return e.verb === "correspondence" && e.correspondence?.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL;
+}
+function referralFindings(events) {
+  const list = events ?? [];
+  let start = 0;
+  list.forEach((e, i) => {
+    const intoSent = e.verb ? SENT_VERBS.includes(e.verb) : e.toStatus === "sent" && e.fromStatus !== "sent";
+    if (intoSent) start = i;
+  });
+  const last = [...list.slice(start)].reverse().find(referralIsFindingsEvent);
+  return last ? { at: last.at } : null;
+}
+function referralCanReceiveFindings(status) {
+  return TC_REFERRAL_FINDINGS_STATUSES.includes(status);
+}
 var REFERRAL_CORRESPONDENCE_STATUSES = TcReferralStatus.options.filter(
   (s) => s !== "draft"
 );
@@ -19359,19 +19500,23 @@ var CORRESPONDENCE_CHANNEL_NOUNS = {
   phone: "Phone call",
   email: "Email",
   fax: "Fax",
-  other: "Contact"
+  other: "Contact",
+  secure_page: TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS.secure_page
 };
+var REFERRAL_FINDINGS_LABEL = `From specialist \xB7 ${TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS.secure_page}`;
 var CORRESPONDENCE_PARTY_WORDS = {
   specialist: "specialist's office",
   patient: "the patient"
 };
 function referralCorrespondenceLabel(k) {
+  if (k.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL) return REFERRAL_FINDINGS_LABEL;
   return `${CORRESPONDENCE_CHANNEL_NOUNS[k.channel]} ${k.direction} ${CORRESPONDENCE_PARTY_WORDS[k.party]}`;
 }
 function referralLastContactLine(last, timeZone) {
   if (!last) return null;
   const d = new Date(last.at);
   const day = Number.isNaN(d.getTime()) ? last.at : d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...timeZone ? { timeZone } : {} });
+  if (last.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL) return `Last contact: ${REFERRAL_FINDINGS_LABEL}, ${day}`;
   return `Last contact: ${last.channel} ${last.direction} ${last.party}, ${day}`;
 }
 function referralDateLabel(ymd) {
@@ -19484,6 +19629,9 @@ function referralResponseBadges(r) {
 function referralViewedBadge(r) {
   return r.viewed ? `Viewed ${referralViewedDate(r.viewed.at)}` : null;
 }
+function referralFindingsBadge(r) {
+  return r.findings ? `Findings received ${referralViewedDate(r.findings.at)}` : null;
+}
 function referralReturnedLine(returned) {
   return returned ? `Returned by Dr. \u2014 ${returned.note}` : null;
 }
@@ -19582,8 +19730,20 @@ var TcReferralAttachment = import_zod13.z.object({
   contentType: import_zod13.z.enum(TC_REFERRAL_ATTACHMENT_TYPES),
   sizeBytes: import_zod13.z.number().int().positive(),
   uploadedBy: import_zod13.z.string(),
-  uploadedAt: import_zod13.z.string()
+  uploadedAt: import_zod13.z.string(),
+  /**
+   * SP-1b: 'specialist_page' = sent by the specialist from the secure page —
+   * an EXTERNAL file, only ever downloaded (never opened inline). Absent on
+   * an older answer = 'staff'.
+   */
+  source: TcReferralAttachmentSource.default("staff")
 });
+function staffAttachments(files) {
+  return files.filter((f) => (f.source ?? "staff") === "staff");
+}
+function specialistAttachments(files) {
+  return files.filter((f) => f.source === "specialist_page");
+}
 var REFERRAL_ATTACHMENT_HINT = "Press Win+Shift+S to snip the X-ray, then drag it here.";
 function attachmentProblem(file, alreadyChosen) {
   if (alreadyChosen >= TC_REFERRAL_ATTACHMENT_MAX_FILES) {
@@ -21602,7 +21762,9 @@ function odToothText(tooth) {
   REFERRAL_EDITABLE_STATUSES,
   REFERRAL_EMAIL_MISSING_COPY,
   REFERRAL_EMAIL_UNAVAILABLE_COPY,
+  REFERRAL_EXTERNAL_FILE_TAG,
   REFERRAL_FIELD_EDITABLE_STATUSES,
+  REFERRAL_FINDINGS_LABEL,
   REFERRAL_LINK_ACTORS,
   REFERRAL_MARK_LABELS,
   REFERRAL_NO_EMAIL_COPY,
@@ -21612,6 +21774,8 @@ function odToothText(tooth) {
   REFERRAL_QUIET_IGNORED_VERBS,
   REFERRAL_READY_TO_EMAIL_COPY,
   REFERRAL_READY_TO_SEND_COPY,
+  REFERRAL_REQUESTED_ITEMS_AUTO_LINE,
+  REFERRAL_SPECIALIST_FILES_HEADING,
   REFERRAL_TEMPLATE_BLANK,
   REFERRAL_TEMPLATE_BODY_MAX,
   REFERRAL_TEMPLATE_KINDS,
@@ -21657,6 +21821,7 @@ function odToothText(tooth) {
   TC_REFERRAL_ALL_EVENT_VERBS,
   TC_REFERRAL_ATTACHMENT_MAX_BYTES,
   TC_REFERRAL_ATTACHMENT_MAX_FILES,
+  TC_REFERRAL_ATTACHMENT_SOURCES,
   TC_REFERRAL_ATTACHMENT_TYPES,
   TC_REFERRAL_CHART_MILESTONES,
   TC_REFERRAL_CHART_MILESTONE_LABELS,
@@ -21664,14 +21829,21 @@ function odToothText(tooth) {
   TC_REFERRAL_CHART_NOTE_MAX,
   TC_REFERRAL_CHIP_LABELS,
   TC_REFERRAL_CORRESPONDENCE_CHANNELS,
+  TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS,
   TC_REFERRAL_CORRESPONDENCE_DIRECTIONS,
   TC_REFERRAL_CORRESPONDENCE_EVENT_VERBS,
   TC_REFERRAL_CORRESPONDENCE_NOTE_MAX,
   TC_REFERRAL_CORRESPONDENCE_PARTIES,
+  TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS,
   TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES,
   TC_REFERRAL_DIRECTORY_FORM_TYPES,
   TC_REFERRAL_DOCTOR_NOTE_MAX,
   TC_REFERRAL_EVENT_VERBS,
+  TC_REFERRAL_FINDINGS_FILE_TYPES,
+  TC_REFERRAL_FINDINGS_MAX_BYTES,
+  TC_REFERRAL_FINDINGS_MAX_FILES,
+  TC_REFERRAL_FINDINGS_NOTE_MAX,
+  TC_REFERRAL_FINDINGS_STATUSES,
   TC_REFERRAL_HUB_GROUPS,
   TC_REFERRAL_LINK_EVENT_VERBS,
   TC_REFERRAL_MARK_SENT_NOTE_MAX,
@@ -21681,6 +21853,9 @@ function odToothText(tooth) {
   TC_REFERRAL_R5_EVENT_VERBS,
   TC_REFERRAL_R610_EVENT_VERBS,
   TC_REFERRAL_R69_EVENT_VERBS,
+  TC_REFERRAL_REQUESTED_ITEMS,
+  TC_REFERRAL_REQUESTED_ITEM_LABELS,
+  TC_REFERRAL_SECURE_PAGE_CHANNEL,
   TC_REFERRAL_SEND_EVENT_VERBS,
   TC_REFERRAL_SENT_METHODS,
   TC_REFERRAL_SENT_METHOD_LABELS,
@@ -21769,6 +21944,7 @@ function odToothText(tooth) {
   TcProviderListResponse,
   TcReferral,
   TcReferralAttachment,
+  TcReferralAttachmentSource,
   TcReferralChartMilestone,
   TcReferralChartNoteAvailability,
   TcReferralChartNoteRecord,
@@ -21778,6 +21954,7 @@ function odToothText(tooth) {
   TcReferralCorrespondenceKind,
   TcReferralCorrespondenceParty,
   TcReferralCorrespondenceRequest,
+  TcReferralCorrespondenceStaffChannel,
   TcReferralCreateRequest,
   TcReferralDeclineRequest,
   TcReferralDeleteResponse,
@@ -21792,6 +21969,7 @@ function odToothText(tooth) {
   TcReferralEvent,
   TcReferralEventVerb,
   TcReferralFieldsEdit,
+  TcReferralFindingsReceived,
   TcReferralHubQuery,
   TcReferralInput,
   TcReferralLastCorrespondence,
@@ -21803,6 +21981,8 @@ function odToothText(tooth) {
   TcReferralPolicy,
   TcReferralReceived,
   TcReferralReopenRequest,
+  TcReferralRequestedItem,
+  TcReferralRequestedItems,
   TcReferralReturnRequest,
   TcReferralSendOutcome,
   TcReferralSendRequest,
@@ -21876,6 +22056,7 @@ function odToothText(tooth) {
   isPrintTemplateType,
   isReferralTemplateKind,
   isVoiceHandoffDetail,
+  keepAskedFor,
   layoutPrintDocument,
   libraryTemplateId,
   nextTouchByCase,
@@ -21888,6 +22069,7 @@ function odToothText(tooth) {
   nurtureTrack,
   odToothText,
   openQuestionCount,
+  orderRequestedItems,
   ownerInitials,
   parseLibraryTemplateId,
   pickNextTouch,
@@ -21902,6 +22084,7 @@ function odToothText(tooth) {
   readBlock,
   readBlocks,
   referralCanLogCorrespondence,
+  referralCanReceiveFindings,
   referralChartMilestones,
   referralChartNoteDraft,
   referralChartNoteOdSafe,
@@ -21911,7 +22094,10 @@ function odToothText(tooth) {
   referralDateLabel,
   referralDeleteBlocker,
   referralEditSummary,
+  referralFindings,
+  referralFindingsBadge,
   referralHubGroup,
+  referralIsFindingsEvent,
   referralLastContactLine,
   referralLastCorrespondence,
   referralLastReturn,
@@ -21935,12 +22121,16 @@ function odToothText(tooth) {
   scheduleCapViolations,
   signoffModeRequiresSignoff,
   simulationToRow,
+  specialistAttachments,
+  staffAttachments,
   teethText,
   templateBody,
   templateToRow,
   textWidth,
   toothLabel,
   toothText,
+  uncheckedAskedFor,
+  uncheckedConfirmText,
   unpricedCheckoutPhases,
   userMapEntryToRow,
   validateEmailLibraryAnswers,

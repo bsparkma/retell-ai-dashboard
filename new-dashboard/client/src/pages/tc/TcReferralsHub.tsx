@@ -124,6 +124,8 @@ import { LogCorrespondence } from "@/features/tc/referrals/LogCorrespondence";
 import { ChartNotes } from "@/features/tc/referrals/ChartNotes";
 import {
   AttachmentList,
+  SpecialistFileList,
+  downloadAttachment,
   ReferralResponseSignals,
   ReferralStatusBadge,
   teethLabel,
@@ -132,6 +134,7 @@ import {
 import { AddAttachments } from "@/features/tc/referrals/AddAttachments";
 import { NewHubReferral } from "@/features/tc/referrals/NewHubReferral";
 import { ReferralFieldsForm, type ReferralFieldsChange } from "@/features/tc/referrals/ReferralFieldsForm";
+import { RequestedItemsLine } from "@/features/tc/referrals/RequestedItems";
 import { ReferralTimeline } from "@/features/tc/referrals/ReferralTimeline";
 import { listActiveProviders } from "@/features/tc/providers/providersApi";
 import { OfficeId as OfficeIdSchema, type OfficeId } from "@shared/tc/contract";
@@ -147,13 +150,17 @@ import {
   TcReferralSourceKind,
   TcReferralStatus,
   referralDateLabel,
+  referralFindings,
   referralHubGroup,
   referralLastContactLine,
   referralNextStatus,
   referralResponseBadges,
+  referralResponses,
   referralReturnedLine,
   referralSendBlocker,
   referralStatusAge,
+  referralViewed,
+  staffAttachments,
   type TcReferral,
   type TcReferralSentMethod,
   type TcReferralAttachment,
@@ -1044,6 +1051,21 @@ export function HubDetail({
               </SheetDescription>
             </SheetHeader>
 
+            {/* The responses, as the card shows them — derived from this read's own history (SP-1b adds "Findings received"). */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="tc-hub-detail-responses">
+              <ReferralResponseSignals
+                referral={{
+                  received: referralResponses(r.events).received,
+                  scheduledDate: r.scheduledDate,
+                  patientEmail: null,
+                  viewed: referralViewed(r.events),
+                  findings: referralFindings(r.events),
+                }}
+                hideReceived={r.status === "acknowledged"}
+                withPatientEmail={false}
+              />
+            </div>
+
             {returned && (
               <p className="rounded-md bg-amber-50 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200" data-testid="tc-hub-detail-returned">
                 {returned}
@@ -1061,6 +1083,8 @@ export function HubDetail({
               <dd>{TC_REFERRAL_URGENCY_LABELS[r.urgency]}</dd>
               <dt className="text-muted-foreground">Referring</dt>
               <dd>{r.referringProvider || "—"}</dd>
+              {/* RF-2: what the specialist asks for (live), and what was confirmed. Read only. */}
+              <RequestedItemsLine requested={r.requestedItems ?? []} confirmed={r.requestedItemsConfirmed ?? []} />
               <dt className="text-muted-foreground">Notes</dt>
               <dd className="whitespace-pre-wrap">{r.narrative || "—"}</dd>
               {r.doctorNote && (
@@ -1089,6 +1113,15 @@ export function HubDetail({
                 )
               }
             />
+            {/* SP-1b: the specialist's files — download only (the sign-off route never lists them). */}
+            {!viaSignoff && (
+              <SpecialistFileList
+                attachments={files}
+                onDownload={(a) =>
+                  void downloadAttachment(() => openReferralAttachment(office, r.referralId, a.attachmentId), a.fileName)
+                }
+              />
+            )}
 
             {editing ? (
               <>
@@ -1113,7 +1146,7 @@ export function HubDetail({
                 {/* R6.2: files only where staff may edit (draft / awaiting sign-off), never on a reopen. */}
                 {editing === "fields" && editable && (
                   <AddAttachments
-                    alreadyAttached={files.length}
+                    alreadyAttached={staffAttachments(files).length}
                     upload={(f) => uploadReferralAttachment(office, r.referralId, f)}
                     onDone={reloadFiles}
                     disabled={busy}
@@ -1184,7 +1217,7 @@ export function HubDetail({
                     autosend={autosend}
                     // The doctor's edit (with their note) where the staff edit is not offered.
                     doctorEdit={!editable}
-                    filesAttached={files.length}
+                    filesAttached={staffAttachments(files).length}
                     onFilesChanged={reloadFiles}
                     onEdited={(next) => {
                       setR(next);
@@ -1236,7 +1269,7 @@ export function HubDetail({
                 )}
                 {canAddFiles && (
                   <AddAttachments
-                    alreadyAttached={files.length}
+                    alreadyAttached={staffAttachments(files).length}
                     upload={(f) => uploadReferralAttachment(office, r.referralId, f)}
                     onDone={reloadFiles}
                     disabled={busy}
@@ -1246,7 +1279,7 @@ export function HubDetail({
                   <LogCorrespondence
                     office={office}
                     referral={r}
-                    filesAttached={files.length}
+                    filesAttached={staffAttachments(files).length}
                     onLogged={(next) => {
                       setR(next);
                       onChanged();
