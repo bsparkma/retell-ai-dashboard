@@ -284,6 +284,15 @@ export default function HygVisit() {
    */
   const pendingSlip = useRef<HygSlip | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
+  /**
+   * VD-1: bumped by EVERY slip edit — saved, debounced or held — so run() can
+   * tell whether the draft moved while its action was out. A pending/in-flight
+   * check alone cannot: a debounced save that fires mid-action clears the
+   * pending slip while the action's answer still predates the edit.
+   */
+  const slipEditSeq = useRef(0);
+  /** An edit held back (SRP with no quad yet): on screen, deliberately not stored. */
+  const heldSlip = useRef<HygSlip | null>(null);
   const [tab, setTab] = useState<"visit" | "ortho">("visit");
   const [orthoSending, setOrthoSending] = useState(false);
   const [orthoError, setOrthoError] = useState<string | null>(null);
@@ -325,6 +334,8 @@ export default function HygVisit() {
       try {
         const next = await fetchVisit(office, aptNum, date, signal);
         setPage(next);
+        // A reload replaces the draft wholesale, so nothing is held any more.
+        heldSlip.current = null;
         setDraft(
           withSuggestedType(next.visit ? next.visit.slip : emptySlip(), next.appointment),
         );
@@ -694,12 +705,24 @@ export default function HygVisit() {
         const unsaved = pendingSlip.current;
         pendingSlip.current = null;
         if (!page.visit) await openVisit(office, aptNum, date);
-        if (unsaved) adopt(await saveSlip(office, aptNum, unsaved));
+        if (unsaved) {
+          try {
+            adopt(await saveSlip(office, aptNum, unsaved));
+          } catch (err) {
+            // The slip save is a courtesy to the action, not its precondition:
+            // say so, keep the edit pending (the draft is not replaced below and
+            // the next save or action carries it), and still do what she tapped.
+            pendingSlip.current = unsaved;
+            if (err instanceof HygApiError) setError(err);
+          }
+        }
+        const seq = slipEditSeq.current;
         const res = await fn();
         adopt(res);
-        // An edit made WHILE the mutation was out is newer than the slip in its
-        // answer, and its own save is already queued: keep it on screen.
-        if (pendingSlip.current === null) {
+        // The answer's slip replaces the draft ONLY when nothing on screen is
+        // newer: no edit while the action was out (whether or not its save has
+        // fired since), no edit still waiting to be stored, none held back.
+        if (slipEditSeq.current === seq && pendingSlip.current === null && heldSlip.current === null) {
           // Through the same helper: adding a treatment item before touching the
           // slip must not silently un-pick the visit type she can see.
           setDraft(withSuggestedType(res.visit.slip, page.appointment));
@@ -739,6 +762,8 @@ export default function HygVisit() {
   const onSlipChange = useCallback(
     (next: HygSlip) => {
       setDraft(next);
+      slipEditSeq.current += 1;
+      heldSlip.current = null;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // SRP WITH NO QUAD YET IS HELD, NOT SENT. The server refuses that pair
       // (400) — rightly — and the moment between tapping SRP and tapping a quad
@@ -747,6 +772,7 @@ export default function HygVisit() {
       if (srpQuadsProblem(next.visitType, next.srpQuads)) {
         saveTimer.current = null;
         pendingSlip.current = null;
+        heldSlip.current = next;
         return;
       }
       pendingSlip.current = next;

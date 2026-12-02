@@ -75,6 +75,10 @@ const server = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; args: unknown[] }>,
   mints: 0,
   mint: null as null | (() => Promise<unknown>),
+  /** When set, unstageWrite waits for it — an action that is slow to answer. */
+  unstageGate: null as null | Promise<void>,
+  /** When > 0, that many saveSlip calls fail. */
+  failSaves: 0,
 }));
 
 interface Recognized {
@@ -216,6 +220,10 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     saveSlip: vi.fn(async (o: string, a: number, slip: HygSlip) => {
       record("saveSlip", [o, a, slip]);
+      if (server.failSaves > 0) {
+        server.failSaves -= 1;
+        throw new real.HygApiError("CareIN could not save the slip", 503, "SAVE_FAILED");
+      }
       server.saved.push(slip);
       server.visit = { ...(server.visit as HygVisitRow), slip };
       return payload();
@@ -228,7 +236,10 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     unstageWrite: vi.fn(async (o: string, a: number, kind: string) => {
       record("unstageWrite", [o, a, kind]);
-      const v = server.visit as HygVisitRow;
+      // The answer is built from what was stored when the action STARTED.
+      const before = server.visit as HygVisitRow;
+      if (server.unstageGate) await server.unstageGate;
+      const v = { ...before, stagedWrites: (server.visit as HygVisitRow).stagedWrites };
       server.visit = { ...v, stagedWrites: v.stagedWrites.filter((w) => w.kind !== kind) };
       return payload();
     }),
@@ -265,6 +276,8 @@ beforeEach(() => {
   server.calls = [];
   server.mints = 0;
   server.mint = null;
+  server.unstageGate = null;
+  server.failSaves = 0;
   speech.starts = [];
   speech.handlers = null;
   speech.stop.mockClear();
@@ -897,5 +910,54 @@ describe("on the visit page", () => {
     expect((server.saved[0] as HygSlip).additionalNotes).toBe("Calculus on the lingual of the lower anteriors.");
     // …and the action's answer did not take them off the screen.
     expect(box().value).toBe("Calculus on the lingual of the lower anteriors.");
+  });
+
+  it("words dictated WHILE a slow action is out survive its answer, even after their own save has fired", async () => {
+    authState.hygVoice = true;
+    server.visit = baseVisit(emptySlip(), [stagedNote("Staged", "router")]);
+    let open: () => void = () => {};
+    server.unstageGate = new Promise<void>((resolve) => (open = resolve));
+    renderVisit();
+    await screen.findByTestId("hyg-notes-dictation-toggle");
+    await startDictating();
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(true));
+    final("Bitewings taken today.");
+    // The 800 ms autosave fires while the action is still out.
+    await waitFor(() => expect(server.saved.length).toBe(1), { timeout: 3000 });
+    open();
+    await settle();
+    // The action answered with the slip from before the words; the screen keeps them.
+    expect(box().value).toBe("Bitewings taken today.");
+  });
+
+  it("a slip save that fails before an action does not block the action, and the words stay on screen", async () => {
+    authState.hygVoice = true;
+    server.visit = baseVisit(emptySlip(), [stagedNote("Staged", "router")]);
+    renderVisit();
+    await screen.findByTestId("hyg-notes-dictation-toggle");
+    await startDictating();
+    final("Fluoride varnish applied.");
+    server.failSaves = 1;
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(true));
+    await settle();
+    expect(box().value).toBe("Fluoride varnish applied.");
+  });
+
+  it("words dictated while an SRP edit is held back (no quad yet) are not wiped by an action's answer", async () => {
+    authState.hygVoice = true;
+    // Stored SRP with no quad: every slip edit is held on screen, not saved.
+    server.visit = baseVisit({ ...emptySlip(), visitType: "srp", visitTypeSource: "manual", srpQuads: [] }, [
+      stagedNote("Staged", "router"),
+    ]);
+    renderVisit();
+    await screen.findByTestId("hyg-notes-dictation-toggle");
+    await startDictating();
+    final("Scaling and root planing discussed.");
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(true));
+    await settle();
+    expect(box().value).toBe("Scaling and root planing discussed.");
   });
 });

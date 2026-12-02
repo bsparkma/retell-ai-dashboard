@@ -236,7 +236,11 @@ function NotesWithDictation({
         { dictation: true },
       );
       if (!live()) {
-        await session.stop();
+        // A late session is closed like any other, and a next start waits for it.
+        const closed = session.stop();
+        closing.current = closed;
+        await closed;
+        if (closing.current === closed) closing.current = null;
         return;
       }
       sessionRef.current = session;
