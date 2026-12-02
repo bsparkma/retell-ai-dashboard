@@ -159,7 +159,24 @@ async function messageRow(client, messageId) {
  * BEGIN/COMMIT-wrapping helper runs its statements inline in our transaction.
  */
 function wire(client) {
-  const handle = { query: (sql, params) => client.query(sql, params) };
+  /** @type {{ beforeClaim: null | (() => Promise<void>), claims: number[] }} */
+  const probe = { beforeClaim: null, claims: [] };
+  const handle = {
+    // (fix round 1) The claim (`UPDATE tc_messages SET status = 'sending'`)
+    // can be preceded by a probe action — a pause committed at that instant —
+    // and how many rows each claim took is recorded.
+    query: async (sql, params) => {
+      const isClaim = /^\s*UPDATE tc_messages SET status = 'sending'/.test(sql);
+      if (isClaim && probe.beforeClaim) {
+        const act = probe.beforeClaim;
+        probe.beforeClaim = null;
+        await act();
+      }
+      const res = await client.query(sql, params);
+      if (isClaim) probe.claims.push(res.rows.length);
+      return res;
+    },
+  };
   const sent = [];
   const saved = { withTenantDb: tenantDb.withTenantDb };
   tenantDb.withTenantDb = async (_req, fn) => fn(handle);
@@ -181,6 +198,7 @@ function wire(client) {
   messaging.setClockForTests(() => NOW);
   return {
     sent,
+    probe,
     restore() {
       tenantDb.withTenantDb = saved.withTenantDb;
       publicLinkIndex.resetBackendForTests();
@@ -250,6 +268,37 @@ async function partA(client) {
       assert.equal(out.lostClaim, 1);
       assert.equal((await messageRow(client, b.messageId)).status, 'scheduled');
       assert.equal(w.sent.length, 1);
+    });
+
+    // (fix round 1) The claim requires an ACTIVE campaign in the same
+    // statement (the correlated EXISTS), parsed and answered by real Postgres.
+    await step('the approved-path claim takes NO row while the campaign is paused, and ONE when it is active', async () => {
+      const p = await seedCampaign(client, { email: 'verify.paused@fixture.invalid' });
+      // Earlier steps left one approval that can never match (microseconds):
+      // take it out of the way so this pass sees only the new row.
+      await client.query("UPDATE tc_messages SET status = 'skipped', skip_reason = 'manual' WHERE status = 'scheduled' AND message_id <> $1", [p.messageId]);
+      // The pause lands AFTER the pass re-read the enrollment as active, at the
+      // instant of the claim: only the claim's own EXISTS can refuse it.
+      w.probe.claims.length = 0;
+      w.probe.beforeClaim = async () => {
+        await client.query("UPDATE tc_nurture_enrollments SET status = 'paused' WHERE enrollment_id = $1", [p.enrollmentId]);
+      };
+      const before = w.sent.length;
+      const held = await sender.runForOffice({ tenant: TENANT, office: 'roland', now: NOW, tz: TZ });
+      assert.deepEqual(w.probe.claims, [0], 'paused: the claim took no row');
+      assert.equal(held.sent, 0, JSON.stringify(held));
+      assert.equal(held.paused, 1);
+      const row = await messageRow(client, p.messageId);
+      assert.equal(row.status, 'scheduled');
+      assert.equal(row.approved_by, APPROVER);
+      assert.equal(row.send_claimed_at, null);
+      assert.equal(w.sent.length, before, 'nothing reached the adapter');
+      await client.query("UPDATE tc_nurture_enrollments SET status = 'active' WHERE enrollment_id = $1", [p.enrollmentId]);
+      const sent = await sender.runForOffice({ tenant: TENANT, office: 'roland', now: NOW, tz: TZ });
+      assert.deepEqual(w.probe.claims, [0, 1], 'active: the claim took exactly one row');
+      assert.equal(sent.sent, 1, JSON.stringify(sent));
+      assert.equal((await messageRow(client, p.messageId)).status, 'sent');
+      assert.equal(w.sent.length, before + 1);
     });
 
     await step('tc_messages_send_claim_check: no claim time on a draft or a scheduled row', async () => {

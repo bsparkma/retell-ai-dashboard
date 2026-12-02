@@ -93,6 +93,7 @@ Evaluated in this order, inside Mon–Fri 08:00–17:00 office time on a non-hol
 | Per-run ceiling (25 attempts) reached | Pass stops; logged | unchanged (next run, 15 min) |
 | Not `channel = 'email'` / not a library email (e.g. a scheduled SMS) | Left alone, counted `sms_untouched` | unchanged |
 | Enrollment `paused` | Nothing sent | unchanged (`scheduled`) |
+| **Paused during a pass** (fix round 1): Pause or "Patient replied" lands after the pass read its rows | Caught by the re-read just before the send; or, if it lands after that, the claim (which needs an **active** campaign in the same statement) takes no row. Counted `paused`; the pass writes nothing | unchanged (`scheduled`, approval intact); next pass waits; after Resume it sends per the existing resume rule |
 | Enrollment `stopped` | Existing stop rule (`cancelWaiting`) | `skipped` with `case_terminal` / `opted_out` / `stopped_by_user` |
 | Enrollment `completed` (with a waiting row) or missing | Left alone, counted as a problem | unchanged |
 | Case terminal | Existing rule (`hooks.stopForTerminalCase`): campaign stopped | `skipped` (`case_terminal`), timeline event |
@@ -214,7 +215,7 @@ The Admin → Office settings entry has no shot (that page needs its panels' API
 | 3 | A stale approval surviving an edit-then-re-approve | `approved_at` changes on re-approval, so the selected snapshot no longer matches; the new approval is judged on its own at the next run (tested). |
 | 4 | Sending twice (double run, two processes, crash) | In-process guard; conditional claim (one winner, tested with two runners); a crashed `sending` row is never touched again automatically; ACS `Operation-Id = message_id` dedups even a manual "send again". |
 | 5 | Sending after an opt-out or unsubscribe | `sendMessage`'s consent gate (address opt-out and case flag); the refusal skips the row and stops the campaign; any opt-out already stops campaigns at record time (existing hooks). |
-| 6 | Sending after the case closed, a stop, or a pause | Re-checked at send time from the stored enrollment and case: stop rules skip, pause waits. |
+| 6 | Sending after the case closed, a stop, or a pause | Re-checked from the snapshot AND re-read just before each send (fix round 1); the claim itself requires an active campaign (fix round 1), so a pause landing at any instant before the claim sends nothing. |
 | 7 | Sending at night, on a weekend or a holiday | The window check comes before any read; DST-safe local time; tested at the edges. |
 | 8 | Flooding a patient | Caps re-checked at send time against every message on the case, hand-sent included; a breach defers. |
 | 9 | Flooding an office (bad data, big backlog) | 25 per run and 200 per local day per office, constants, logged. |
@@ -246,5 +247,57 @@ The Admin → Office settings entry has no shot (that page needs its panels' API
 7. **Switch it off and clean up.** Write `setOfficeSetting(… 'tc_nurture_send_enabled', false …)`; the line returns to "off". Stop the campaign (its waiting emails are skipped) and restore the case's email.
 
 ---
+
+---
+
+## Fix round 1 (PM review of 80d24db)
+
+**Finding (confirmed):** a pause was not honoured once a pass had started. `runForOffice` read the enrollments once. Pause and "Patient replied" change only `tc_nurture_enrollments.status`. The claim checked only the message row. So a pause landing between the snapshot and that row's claim still sent the email.
+
+**Fix 1: the claim needs an active campaign.**
+- `sendMessage`'s approved-path claim now adds `AND EXISTS (SELECT 1 FROM tc_nurture_enrollments e WHERE e.office_id = tc_messages.office_id AND e.enrollment_id = tc_messages.enrollment_id AND e.status = 'active')` in the same UPDATE.
+- The hand-send (draft) claim is unchanged.
+- When the claim loses, the sender re-reads: a paused campaign counts as `paused` (row left `scheduled`, the pass writes nothing); anything else goes to the existing `lostClaim` handling.
+- **No migration needed:** this is a condition on an existing statement.
+
+**Fix 2: re-read just before each send.**
+- Right before calling `sendMessage`, the pass re-reads the enrollment's status and its case's status: one office-scoped query, `tc_nurture_enrollments e LEFT JOIN tc_cases c`.
+- That result runs the same rules as the snapshot (they are now one helper, `settledWithoutSend`): paused waits, stopped skips with the existing reason, a terminal case runs `hooks.stopForTerminalCase`.
+- Fix 1 stays the authority for anything landing after this read.
+
+**What "writes nothing" means precisely:** when the claim loses, `sendMessage` has already written its own `tc_message.send_attempt` audit row (it audits before anything can leave, by design) and registered an unsubscribe-link hash that no row holds (pre-existing behaviour for any lost claim). The pass itself writes no skip, status or audit row. A pause caught by Fix 2's re-read reaches neither.
+
+**Tests** (new file `backend/services/tcNurtureSender/tcNurtureSenderPause.test.js`, 5 tests). All run through the real sender, the real claim, the real email adapter over a fake ACS, and the **real routes** for the pause:
+1. **Pause committed after the pass selected and re-read its rows, immediately before the claim:**
+   - zero emails reach ACS;
+   - the row is still `scheduled` with its approval intact;
+   - the enrollment is paused;
+   - no skip is recorded;
+   - counted `paused`, not `lostClaim`;
+   - the next pass (still paused) sends nothing;
+   - after Resume, it sends on a later pass at its re-planned time (the existing rule re-plans the late email to the first allowed instant from now).
+2. **The same for "Patient replied"** (`stop_reason = patient_replied`).
+3. A pause landing right after the due rows are selected is caught by the re-read: `sendMessage` is never called (no attempt audit).
+4. A stop and a closed case landing after selection are caught by the re-read with the existing rules (`stopped_by_user` / `case_terminal`).
+5. The in-memory store models the claim's condition: an active campaign claims, a paused one does not.
+
+**Real Postgres:** new verifier step. Through the real pass, a pause is committed at the claim statement: **the claim takes 0 rows**, the pass counts it paused, the row stays scheduled, and nothing reaches the adapter. Then, active: **the claim takes 1 row** and the email is sent. Locally: `tc nurture send verification passed: 9 checks`; every down/up, nested and control part verified.
+
+**The test bites:** with the `EXISTS` line removed from `services/messaging/index.js`, tests 1 and 2 fail (`# pass 0, # fail 2`). The file was restored byte-for-byte (`cmp`) and they pass again.
+
+**Unchanged and passing unedited:** the race tests (unapprove, edit, re-approval), the dark-week proof, the source pins (`messagingGuards.test.js`: the sender is still the only `approved` caller; the verifier makes no direct `sendMessage` call), the golden emails, and the window / ceiling / cap / needs-review / switch tests.
+- Backend: **5,436 tests: 5,433 pass, 0 fail, 3 skipped.**
+- No client file changed this round.
+
+**Disclosed test-infra edit:** `backend/routes/tc/tcTestUtils.js` (`FakeTenantDb`, not a test). It now:
+- evaluates a correlated `EXISTS (SELECT 1 FROM <t> <a> WHERE …)` term inside a WHERE;
+- captures an UPDATE's SET list lazily, so a `WHERE` inside the subquery is not mistaken for the statement's own;
+- answers the one new re-read statement.
+
+Required by "the in-memory store must model the same condition". No existing test file was edited.
+
+**Migrations at push:** develop's newest are still tenant `1796300000000` and control `1789900000000`. The branch holding tenant `1796400000000` (#376, `hyg_note_line_placement`) has **not merged**.
+- **For the verify script:** nothing to change today. While this PR's `1796500000000` sits directly above `1796300000000`, its part B nests SP-1b's part B.
+- **If #376 merges first:** this PR's CI on the merge ref will **fail loudly** at "with 1796500000000 down, 1796300000000 is the newest" (never a silent skip). The fix is to nest #376's part B there instead.
 
 **Not merged.** It ships alone in its own train.
