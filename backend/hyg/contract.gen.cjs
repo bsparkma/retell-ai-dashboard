@@ -14824,6 +14824,8 @@ var require_zod = __commonJS({
 var contract_entry_exports = {};
 __export(contract_entry_exports, {
   ADDENDUM_TEXT_MAX: () => ADDENDUM_TEXT_MAX,
+  ADDITIONAL_NOTES_HEADING: () => ADDITIONAL_NOTES_HEADING,
+  ADDITIONAL_NOTES_MAX: () => ADDITIONAL_NOTES_MAX,
   AddendumCreateRequestSchema: () => AddendumCreateRequestSchema,
   AddendumSendRequestSchema: () => AddendumSendRequestSchema,
   AddendumStateSchema: () => AddendumStateSchema,
@@ -15070,6 +15072,8 @@ __export(contract_entry_exports, {
   XRAY_OPTIONS: () => XRAY_OPTIONS,
   YesNoSchema: () => YesNoSchema,
   ZodError: () => import_zod11.ZodError,
+  additionalNotesBody: () => additionalNotesBody,
+  additionalNotesLines: () => additionalNotesLines,
   bleedSupPlaqCalcBits: () => bleedSupPlaqCalcBits,
   chartingOrder: () => chartingOrder,
   collectAtCheckoutLabels: () => collectAtCheckoutLabels,
@@ -15307,6 +15311,36 @@ function sampleDoneTodayFor(lines) {
   };
   const on = new Set(lines.map((l) => l.trigger));
   return HYG_NOTE_LINE_TRIGGERS.filter((t) => on.has(t)).map((t) => CHIP[t]);
+}
+
+// shared/hyg/additionalNotes.ts
+var ADDITIONAL_NOTES_HEADING = "Additional notes:";
+function additionalNotesBody(text) {
+  if (typeof text !== "string" || text.trim() === "") return [];
+  const raw = text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+$/, ""));
+  const body = [];
+  let blanks = 0;
+  const flushBlanks = () => {
+    const keep = blanks >= 3 ? 1 : blanks;
+    for (let i = 0; i < keep; i += 1) body.push("");
+    blanks = 0;
+  };
+  for (const l of raw) {
+    if (l === "") {
+      blanks += 1;
+      continue;
+    }
+    if (body.length > 0) flushBlanks();
+    else blanks = 0;
+    body.push(l);
+  }
+  return body;
+}
+function additionalNotesLines(text, previous) {
+  const body = additionalNotesBody(text);
+  if (body.length === 0) return [];
+  const gap = previous === void 0 || previous.trim() === "" ? [] : [""];
+  return [...gap, ADDITIONAL_NOTES_HEADING, ...body];
 }
 
 // shared/hyg/noteTemplates.ts
@@ -16004,6 +16038,7 @@ function renderVisitNote(input) {
   }
   const office = officeLinesFor(input, out);
   if (office.length > 0) placeOfficeLines(out, template, lineEnds, office);
+  out.push(...additionalNotesLines(input.additionalNotes, out[out.length - 1]));
   return out;
   function renderLine(l) {
     switch (l.t) {
@@ -16958,6 +16993,7 @@ function paDetailsLine(slip) {
   const text = paDetailsText(slip);
   return text ? `PA details: ${text}` : null;
 }
+var ADDITIONAL_NOTES_MAX = 2e4;
 var MEDICAL_HISTORY_MAX = 1e3;
 var MedicalHistorySchema = import_zod6.z.discriminatedUnion("status", [
   import_zod6.z.object({ status: import_zod6.z.literal("no_changes") }).strict(),
@@ -17101,7 +17137,19 @@ var HygSlipSchema = import_zod6.z.object({
    * under X-rays taken. Defaulted for the same load-bearing reason as above.
    * Prints only through `paDetailsLine`, which also requires PAs to be picked.
    */
-  paDetails: import_zod6.z.string().max(PA_DETAILS_MAX).default("")
+  paDetails: import_zod6.z.string().max(PA_DETAILS_MAX).default(""),
+  /**
+   * HN-2: the hygienist's long free-form notes about the patient. Prints at
+   * the END of the chart note, under "Additional notes:" (additionalNotes.ts),
+   * on every visit type — and nowhere else: not the Router, not the TC
+   * handoff, not the checkout card.
+   *
+   * Defaulted for the same load-bearing reason as above: a slip saved before
+   * this field parses and gains "". Over the cap is a REFUSAL naming the
+   * field (400 INVALID_BODY), never a truncation — what she wrote is either
+   * stored whole or not stored.
+   */
+  additionalNotes: import_zod6.z.string().max(ADDITIONAL_NOTES_MAX, `Additional notes can be at most ${ADDITIONAL_NOTES_MAX.toLocaleString("en-US")} characters`).default("")
 }).strict().superRefine((slip, ctx) => {
   const problem = srpQuadsProblem(slip.visitType, slip.srpQuads);
   if (problem) ctx.addIssue({ code: "custom", path: ["srpQuads"], message: problem });
@@ -17132,7 +17180,8 @@ function emptySlip() {
     medicalHistory: null,
     collectAtCheckout: emptyCollectAtCheckout(),
     srpQuads: [],
-    paDetails: ""
+    paDetails: "",
+    additionalNotes: ""
   };
 }
 function slipNoteField(slip, id) {
@@ -17195,9 +17244,10 @@ var StagedWriteSchema = import_zod6.z.object({
    *   medical_history  the medical-history answer changed (note only)
    *   handoff          what TC would receive changed: the items, the records,
    *                    the existing answers or the collect-at-checkout list
+   *   additional_notes the Additional notes box changed (note only, HN-2)
    * Absent whenever the flag is false, and from a server that predates it.
    */
-  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff"]).optional()
+  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff", "additional_notes"]).optional()
 });
 var ExistingTxSaveViewSchema = ExistingTxSaveResponseSchema.extend({
   stagedWrites: import_zod6.z.array(StagedWriteSchema)
@@ -18842,6 +18892,8 @@ function odToothText(tooth) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   ADDENDUM_TEXT_MAX,
+  ADDITIONAL_NOTES_HEADING,
+  ADDITIONAL_NOTES_MAX,
   AddendumCreateRequestSchema,
   AddendumSendRequestSchema,
   AddendumStateSchema,
@@ -19088,6 +19140,8 @@ function odToothText(tooth) {
   XRAY_OPTIONS,
   YesNoSchema,
   ZodError,
+  additionalNotesBody,
+  additionalNotesLines,
   bleedSupPlaqCalcBits,
   chartingOrder,
   collectAtCheckoutLabels,

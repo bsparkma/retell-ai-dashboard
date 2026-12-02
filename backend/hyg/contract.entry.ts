@@ -72,3 +72,6 @@ export { z, ZodError } from "zod";
 // How a stored tooth prints: "#30", or a primary tooth as its bare letter.
 // One home for the encoding, shared with the client's tooth picker.
 export * from "../../new-dashboard/shared/hyg/teeth";
+// HN-2: the Additional notes box's note lines. noteTemplates.ts imports this
+// file without re-exporting it, so nothing here is exported twice.
+export * from "../../new-dashboard/shared/hyg/additionalNotes";

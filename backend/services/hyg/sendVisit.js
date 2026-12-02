@@ -124,6 +124,9 @@ const PAYLOAD_SCHEMAS = {
       // Checkout v2: the digest of the medical-history line it prints. Optional,
       // so every note staged before it still sends.
       medicalHistoryDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      // HN-2: the digest of the Additional notes it prints. Optional, so every
+      // note staged before it (and every note with the box empty) still sends.
+      additionalNotesDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .strict(),
   router: contract.z
@@ -349,6 +352,7 @@ async function checkStagedCurrent(pool, { office, visit, rows }) {
         kind: row.kind,
         existingTxDigest: typeof payload.existingTxDigest === 'string' ? payload.existingTxDigest : null,
         medicalHistoryDigest: typeof payload.medicalHistoryDigest === 'string' ? payload.medicalHistoryDigest : null,
+        additionalNotesDigest: typeof payload.additionalNotesDigest === 'string' ? payload.additionalNotesDigest : null,
         preview: Array.isArray(row.preview) ? row.preview : [],
       },
       { visit, existingTx }
@@ -371,6 +375,7 @@ const STALE_WORDS = Object.freeze({
   existing_tx: 'The existing-treatment answers changed',
   medical_history: 'The medical-history answer changed',
   handoff: 'What the treatment coordinator would receive changed',
+  additional_notes: 'The Additional notes changed',
 });
 
 /**

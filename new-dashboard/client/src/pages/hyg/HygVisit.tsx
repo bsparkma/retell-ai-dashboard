@@ -113,6 +113,7 @@ import type { HygPerioSendResponse } from "@shared/hyg/perioSend";
 import { perioProvNumOf } from "@/features/hyg/perio/PerioSendConfirm";
 import { RouterSlip } from "@/features/hyg/visit/RouterSlip";
 import { VisitNoteFields } from "@/features/hyg/visit/VisitNoteFields";
+import { AdditionalNotesField } from "@/features/hyg/visit/AdditionalNotesField";
 import { StagedWritesTray, type TrayPerio } from "@/features/hyg/visit/StagedWritesTray";
 import { TreatmentItems } from "@/features/hyg/visit/TreatmentItems";
 import { ExistingTreatment, type ExistingTxState } from "@/features/hyg/visit/ExistingTreatment";
@@ -138,6 +139,8 @@ const SAVE_DEBOUNCE_MS = 800;
 const EXISTING_TX_UNAVAILABLE = "Couldn't load existing treatment from Open Dental";
 /** The staged-write states that lock the existing-treatment answers (the server's rule). */
 const EXISTING_TX_LOCKING: ReadonlySet<string> = new Set(["Sending", "Written", "Failed", "Amending"]);
+/** HN-2: the note states that lock the Additional notes box — every state whose words are fixed. */
+const ADDITIONAL_NOTES_LOCKING: ReadonlySet<string> = new Set(["Staged", "Sending", "Written", "Failed"]);
 /** The staged writes that carry the existing-treatment answers (the server's FREEZING_KINDS). */
 const EXISTING_TX_CARRIERS: ReadonlySet<string> = new Set(["router", "note", "tc-handoff"]);
 
@@ -1009,6 +1012,14 @@ export default function HygVisit() {
   const existingLocked = staged.some(
     (w) => EXISTING_TX_CARRIERS.has(w.kind) && EXISTING_TX_LOCKING.has(w.state),
   );
+  // HN-2: the Additional notes box locks once the NOTE — the one write that
+  // prints it — is staged, sending, sent or failed (a Failed row's Retry
+  // re-sends its stored words). To change it, she removes the staged note. The
+  // server backs this: a change saved anyway makes the staged note out of date
+  // (staleReason 'additional_notes') and its send refuses with PREVIEW_CHANGED.
+  const additionalNotesLocked = staged.some(
+    (w) => w.kind === "note" && ADDITIONAL_NOTES_LOCKING.has(w.state),
+  );
   const existingTxShown: ExistingTxState =
     existingTx.status === "ready" && existingLocked && !existingTx.data.frozen
       ? { ...existingTx, data: { ...existingTx.data, frozen: true } }
@@ -1144,6 +1155,13 @@ export default function HygVisit() {
                 doctorOptions={page.doctorOptions}
                 suggestion={suggestion}
                 onChange={onSlipChange}
+              />
+              {/* HN-2: every visit type, between the note fields and the Router.
+                  Locked once a note is staged or sent (see additionalNotesLocked). */}
+              <AdditionalNotesField
+                value={draft.additionalNotes}
+                onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
+                disabled={additionalNotesLocked}
               />
               <RouterSlip slip={draft} recordsNeeded={page.recordsNeeded} onChange={onSlipChange} />
               {/* In-app only: Rx needed + pharmacy, for the checkout card. Never sent to Open Dental. */}

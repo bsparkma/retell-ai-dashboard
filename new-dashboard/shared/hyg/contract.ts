@@ -939,6 +939,17 @@ export function paDetailsLine(slip: { xrayTypes: readonly string[]; paDetails?: 
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ADDITIONAL NOTES (HN-2)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The most characters the visit's Additional notes box holds. Long enough that
+ * a hygienist never feels limited; the whole note still fits well inside the
+ * send's own 60,000-character check (sendVisit.PAYLOAD_SCHEMAS.note).
+ */
+export const ADDITIONAL_NOTES_MAX = 20000;
+
+// ─────────────────────────────────────────────────────────────────────────────
 // MEDICAL HISTORY + COLLECT AT CHECKOUT (checkout v2)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1154,6 +1165,22 @@ export const HygSlipSchema = z
      * Prints only through `paDetailsLine`, which also requires PAs to be picked.
      */
     paDetails: z.string().max(PA_DETAILS_MAX).default(""),
+
+    /**
+     * HN-2: the hygienist's long free-form notes about the patient. Prints at
+     * the END of the chart note, under "Additional notes:" (additionalNotes.ts),
+     * on every visit type — and nowhere else: not the Router, not the TC
+     * handoff, not the checkout card.
+     *
+     * Defaulted for the same load-bearing reason as above: a slip saved before
+     * this field parses and gains "". Over the cap is a REFUSAL naming the
+     * field (400 INVALID_BODY), never a truncation — what she wrote is either
+     * stored whole or not stored.
+     */
+    additionalNotes: z
+      .string()
+      .max(ADDITIONAL_NOTES_MAX, `Additional notes can be at most ${ADDITIONAL_NOTES_MAX.toLocaleString("en-US")} characters`)
+      .default(""),
   })
   .strict()
   .superRefine((slip, ctx) => {
@@ -1196,6 +1223,7 @@ export function emptySlip(): HygSlip {
     collectAtCheckout: emptyCollectAtCheckout(),
     srpQuads: [],
     paDetails: "",
+    additionalNotes: "",
   };
 }
 
@@ -1323,9 +1351,10 @@ export const StagedWriteSchema = z.object({
    *   medical_history  the medical-history answer changed (note only)
    *   handoff          what TC would receive changed: the items, the records,
    *                    the existing answers or the collect-at-checkout list
+   *   additional_notes the Additional notes box changed (note only, HN-2)
    * Absent whenever the flag is false, and from a server that predates it.
    */
-  staleReason: z.enum(["existing_tx", "medical_history", "handoff"]).optional(),
+  staleReason: z.enum(["existing_tx", "medical_history", "handoff", "additional_notes"]).optional(),
 });
 export type StagedWrite = z.infer<typeof StagedWriteSchema>;
 export type StaleReason = NonNullable<StagedWrite["staleReason"]>;

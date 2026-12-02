@@ -221,7 +221,37 @@ function noteTemplateLines(visit, officeNoteLines) {
     // '' unless PAs is picked — the one predicate every surface shares.
     paDetails: contract.paDetailsText(slip),
     officeNoteLines: Array.isArray(officeNoteLines) ? officeNoteLines : [],
+    // HN-2: printed last, after the template and the office lines.
+    additionalNotes: typeof slip.additionalNotes === 'string' ? slip.additionalNotes : '',
   });
+}
+
+/**
+ * HN-2: the slip's Additional notes as the note prints them — the heading and
+ * her lines, no leading gap — or [] when the box is empty. The same lines both
+ * notes print and the digest below is taken over.
+ * @param {Record<string, any>|undefined} slip
+ * @returns {string[]}
+ */
+function additionalNotesPrinted(slip) {
+  const text = slip && typeof slip.additionalNotes === 'string' ? slip.additionalNotes : '';
+  return contract.additionalNotesLines(text);
+}
+
+/**
+ * The digest of the Additional notes a note PRINTS, or null when it prints
+ * none (HN-2). The medical-history digest's twin: the box can still be saved
+ * after the note is staged (a direct PUT, an older tab), and a note staged
+ * before that change would otherwise send her OLD words under a preview she
+ * approved. existingTxStale.staleReason compares it, so the tray says "Out of
+ * date" and sendVisit refuses with PREVIEW_CHANGED, writing nothing.
+ * @param {Record<string, any>|undefined} slip
+ * @returns {string|null}
+ */
+function additionalNotesDigest(slip) {
+  const printed = additionalNotesPrinted(slip);
+  if (printed.length === 0) return null;
+  return crypto.createHash('sha256').update(printed.map(line).join('\n')).digest('hex');
 }
 
 /**
@@ -558,10 +588,21 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
     // prints nothing: no line is not the same as "no changes".
     const medical = contract.medicalHistoryLine(slip.medicalHistory);
     if (medical) lines.splice(slip.visitType && lines.length > 0 ? 1 : 0, 0, medical);
+    // HN-2: her Additional notes, LAST before the treatment block. The template
+    // already printed them (renderVisitNote); the generic note appends the same
+    // lines here, through the same function. Empty prints nothing.
+    const additional = additionalNotesPrinted(slip);
+    if (!slip.visitType && additional.length > 0) {
+      lines.push(...contract.additionalNotesLines(slip.additionalNotes, lines[lines.length - 1]));
+    }
+    // Section breaks before the blocks below: after a template (as before), and
+    // after her notes, so the treatment block never reads as her next paragraph.
+    // With the box empty this is `slip.visitType` exactly — byte-identical.
+    const sectioned = Boolean(slip.visitType) || additional.length > 0;
     if (items.length > 0) {
       // A blank line first when a template ran, so the treatment block reads as
       // its own section rather than as one more graded row.
-      if (slip.visitType) lines.push('');
+      if (sectioned) lines.push('');
       lines.push(`Treatment identified today (${items.length}):`);
       for (const item of items) lines.push('  ' + itemLine(item));
     }
@@ -569,7 +610,7 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
     const existing = existingNoteLines(existingTx);
     if (existing.length > 0) {
       // The same section break the treatment block takes after a template.
-      if (slip.visitType) lines.push('');
+      if (sectioned) lines.push('');
       lines.push(...existing);
     }
     const noteDigest = existingTxDigest('note', existingTx);
@@ -607,6 +648,9 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
         // Checkout v2: which medical-history answer these words print, so an
         // answer changed after staging reads as out of date (existingTxStale.js).
         ...(medical ? { medicalHistoryDigest: medicalHistoryDigest(slip) } : {}),
+        // HN-2: which Additional notes these words print. Only when it prints
+        // some, so a note with the box empty stages exactly the payload it did.
+        ...(additional.length > 0 ? { additionalNotesDigest: additionalNotesDigest(slip) } : {}),
       },
     };
   }
@@ -809,4 +853,6 @@ module.exports = {
   existingNoteLine,
   existingTxDigest,
   medicalHistoryDigest,
+  // HN-2.
+  additionalNotesDigest,
 };
