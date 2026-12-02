@@ -183,7 +183,7 @@ function LineRow({
               onDraft({ ...draft, placement: next.data });
             }}
             aria-label={`${HYG_NOTE_LINE_TRIGGER_LABELS[draft.trigger]} line placement`}
-            className="h-8 max-w-[16rem] rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 max-w-[24rem] rounded-md border border-border bg-background px-2 text-xs text-foreground"
             data-testid={`note-line-placement-${draft.trigger}`}
           >
             {HYG_NOTE_LINE_PLACEMENTS.map((p) => (
