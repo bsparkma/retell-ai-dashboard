@@ -81,8 +81,11 @@ test('K: the address is a field inside tc_email_identity — still ten per-offic
   // SP-1a (disclosed edit): eleven keys — the eleventh is the secure page
   // switch, not an address. The point of this test (the address is a FIELD of
   // tc_email_identity, never its own key) is unchanged.
-  assert.equal(OFFICE_SETTING_KEYS.length, 11);
+  // EL-2d (disclosed edit): twelve — the twelfth is the scheduled nurture
+  // sender's switch, also not an address.
+  assert.equal(OFFICE_SETTING_KEYS.length, 12);
   assert.equal(OFFICE_SETTING_KEYS[10], 'tc_referral_secure_page_enabled');
+  assert.equal(OFFICE_SETTING_KEYS[11], 'tc_nurture_send_enabled');
   assert.equal(KIND.tc_email_identity, 'identity');
   assert.ok(!OFFICE_SETTING_KEYS.some((k) => /address/i.test(k)));
   assert.ok(emailIdentity.STORED_FIELDS.includes('practiceAddress'));

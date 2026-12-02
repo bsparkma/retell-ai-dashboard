@@ -115,7 +115,10 @@ test('tenant: grants — no blanket UPDATE; only the named columns', () => {
 test('control: the office_setting key CHECK names officeSettingKeys; the index kind gains referral_page, which must expire', () => {
   const up = capture(controlMig);
   const [key] = checks(up, 'office_setting_key_vocabulary');
-  assert.deepEqual(inList(key).sort(), [...keys.OFFICE_SETTING_KEYS].sort());
+  // EL-2d (disclosed edit): 1790000000000 adds tc_nurture_send_enabled after
+  // this migration, so THIS literal is the vocabulary minus that one key
+  // (officeSettingsSeed.test.js pins the newest migration's literal == all of them).
+  assert.deepEqual(inList(key).sort(), keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled').sort());
   assert.equal(keys.KIND.tc_referral_secure_page_enabled, 'switch');
   const [kind] = checks(up, 'public_link_index_kind_check');
   assert.deepEqual(inList(kind), [...publicLinkIndex.KINDS]);
