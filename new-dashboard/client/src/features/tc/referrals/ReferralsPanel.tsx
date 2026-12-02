@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { teethText } from "@shared/hyg/teeth";
 import { toast } from "sonner";
-import { Loader2, Paperclip, Plus, Send } from "lucide-react";
+import { Download, Loader2, Paperclip, Plus, Send } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,8 +60,10 @@ import { listActiveProviders } from "@/features/tc/providers/providersApi";
 import type { OfficeId } from "@shared/tc/contract";
 import type { TcProviderEntry } from "@shared/tc/providers";
 import {
+  REFERRAL_EXTERNAL_FILE_TAG,
   REFERRAL_QUIET_CHIP,
   REFERRAL_READY_TO_SEND_COPY,
+  REFERRAL_SPECIALIST_FILES_HEADING,
   TC_REFERRAL_CHIP_LABELS,
   TC_REFERRAL_STATUS_LABELS,
   TC_REFERRAL_URGENCY_LABELS,
@@ -69,10 +71,13 @@ import {
   TcReferralUrgency,
   keepAskedFor,
   referralChipTop,
+  referralFindingsBadge,
   referralLastContactLine,
   referralResponseBadges,
   referralViewedBadge,
   referralReturnedLine,
+  specialistAttachments,
+  staffAttachments,
   uncheckedAskedFor,
   uncheckedConfirmText,
   type TcReferral,
@@ -107,25 +112,26 @@ const STATUS_TONE: Partial<Record<TcReferralStatus, string>> = {
  * the server on read; it sends nothing). Renders nothing when there is
  * nothing to say. `hideReceived` drops the badge where the status already
  * says "Acknowledged"; `withPatientEmail` false leaves the line out where
- * there is no room.
+ * there is no room. SP-1b adds "Findings received <date>": the specialist
+ * sent findings back through the secure page since the send.
  */
 export function ReferralResponseSignals({
   referral,
   hideReceived = false,
   withPatientEmail = true,
 }: {
-  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail" | "quiet" | "viewed">;
+  referral: Pick<TcReferral, "received" | "scheduledDate" | "patientEmail" | "quiet" | "viewed" | "findings">;
   hideReceived?: boolean;
   withPatientEmail?: boolean;
 }) {
-  const b = { ...referralResponseBadges(referral), viewed: referralViewedBadge(referral) };
+  const b = { ...referralResponseBadges(referral), viewed: referralViewedBadge(referral), findings: referralFindingsBadge(referral) };
   const received = hideReceived ? null : b.received;
   const line = withPatientEmail ? b.patientEmail : null;
   const quiet = referral.quiet ?? null;
-  if (!received && !b.scheduled && !b.viewed && !line && !quiet) return null;
+  if (!received && !b.scheduled && !b.viewed && !b.findings && !line && !quiet) return null;
   return (
     <>
-      {(received || b.scheduled || b.viewed || quiet) && (
+      {(received || b.scheduled || b.viewed || b.findings || quiet) && (
         <span className="inline-flex flex-wrap items-center gap-1.5">
           {quiet && (
             <Badge
@@ -145,6 +151,16 @@ export function ReferralResponseSignals({
               data-testid="referral-response-viewed"
             >
               {b.viewed}
+            </Badge>
+          )}
+          {b.findings && (
+            <Badge
+              variant="outline"
+              className="border-transparent bg-violet-100 text-violet-900 dark:bg-violet-950 dark:text-violet-300"
+              title="The specialist's office sent findings back through the secure referral page"
+              data-testid="referral-response-findings"
+            >
+              {b.findings}
             </Badge>
           )}
           {received && (
@@ -258,7 +274,32 @@ export async function viewAttachment(open: () => Promise<string>) {
   }
 }
 
-/** A referral's files, each a View button. */
+/**
+ * SP-1b: save one EXTERNAL file (sent by the specialist from the secure page)
+ * as a download — never opened in a tab, never embedded. The bytes come
+ * through the same audited view (`open`); the server also answers it with
+ * `Content-Disposition: attachment`, `nosniff` and `CSP: sandbox`.
+ */
+export async function downloadAttachment(open: () => Promise<string>, fileName: string) {
+  try {
+    const url = await open();
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (e) {
+    toast.error(tcErrorMessage(e));
+  }
+}
+
+/**
+ * A referral's files, each a View button. STAFF files only (SP-1b): a file the
+ * specialist sent is never viewed inline — SpecialistFileList downloads it.
+ */
 export function AttachmentList({
   attachments,
   onView,
@@ -266,10 +307,11 @@ export function AttachmentList({
   attachments: readonly TcReferralAttachment[];
   onView: (a: TcReferralAttachment) => void;
 }) {
-  if (attachments.length === 0) return null;
+  const own = staffAttachments(attachments);
+  if (own.length === 0) return null;
   return (
     <ul className="flex flex-wrap gap-1.5" data-testid="referral-attachments">
-      {attachments.map((a) => (
+      {own.map((a) => (
         <li key={a.attachmentId}>
           <Button
             type="button"
@@ -284,6 +326,52 @@ export function AttachmentList({
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * SP-1b: the files the specialist sent from the secure page, in their own
+ * group, "From the specialist's office", each tagged "External file" and
+ * offered ONLY as a download. They are never virus-scanned: the download is
+ * the safety rule. Renders nothing when there are none.
+ */
+export function SpecialistFileList({
+  attachments,
+  onDownload,
+}: {
+  attachments: readonly TcReferralAttachment[];
+  onDownload: (a: TcReferralAttachment) => void;
+}) {
+  const theirs = specialistAttachments(attachments);
+  if (theirs.length === 0) return null;
+  return (
+    <section className="space-y-1.5" data-testid="referral-specialist-files">
+      <p className="text-xs font-medium text-muted-foreground">{REFERRAL_SPECIALIST_FILES_HEADING}</p>
+      <ul className="flex flex-wrap gap-1.5">
+        {theirs.map((a) => (
+          <li key={a.attachmentId} className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 text-xs"
+              onClick={() => onDownload(a)}
+              aria-label={`Download ${a.fileName}`}
+            >
+              <Download className="w-3 h-3" /> {a.fileName}
+            </Button>
+            <Badge
+              variant="outline"
+              className="border-transparent bg-amber-50 text-amber-900 text-[10px] dark:bg-amber-950 dark:text-amber-300"
+              title="Sent from outside the practice through the secure referral page. Not virus-scanned; it downloads, it is never opened here."
+              data-testid="referral-external-file-tag"
+            >
+              {REFERRAL_EXTERNAL_FILE_TAG}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -813,7 +901,7 @@ export function ReferralsPanel({ office, source, compact = false }: ReferralsPan
         setDialogOpen(false);
         setEditing(null);
       }}
-      alreadyAttached={editing ? (files[editing.referralId]?.length ?? 0) : 0}
+      alreadyAttached={editing ? staffAttachments(files[editing.referralId] ?? []).length : 0}
       onSave={(input, submit, chosen) => void save(input, submit, chosen)}
     />
   );
@@ -912,6 +1000,10 @@ export function ReferralsPanel({ office, source, compact = false }: ReferralsPan
           <AttachmentList
             attachments={files[r.referralId] ?? []}
             onView={(a) => void viewAttachment(() => openReferralAttachment(office, r.referralId, a.attachmentId))}
+          />
+          <SpecialistFileList
+            attachments={files[r.referralId] ?? []}
+            onDownload={(a) => void downloadAttachment(() => openReferralAttachment(office, r.referralId, a.attachmentId), a.fileName)}
           />
           {r.status === "approved" && (
             <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">

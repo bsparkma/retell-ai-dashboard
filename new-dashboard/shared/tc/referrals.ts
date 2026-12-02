@@ -69,6 +69,31 @@ export const TC_REFERRAL_ATTACHMENT_TYPES = [
 export const TC_REFERRAL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const TC_REFERRAL_ATTACHMENT_MAX_FILES = 5;
 
+// ── SP-1b: findings the specialist sends back through the secure page ───────
+
+/**
+ * Where an attachment came from, in CHECK order (1796300000000):
+ *   staff            every R4 upload (and every row before SP-1b)
+ *   specialist_page  findings a verified specialist sent from the secure page
+ * The two never count toward each other's cap.
+ */
+export const TC_REFERRAL_ATTACHMENT_SOURCES = ["staff", "specialist_page"] as const;
+export const TcReferralAttachmentSource = z.enum(TC_REFERRAL_ATTACHMENT_SOURCES);
+export type TcReferralAttachmentSource = z.infer<typeof TcReferralAttachmentSource>;
+/** A specialist's files: PDF, PNG or JPEG only, by the BYTES. The DB CHECK carries the same three. */
+export const TC_REFERRAL_FINDINGS_FILE_TYPES = ["application/pdf", "image/png", "image/jpeg"] as const;
+/** 10 MB a file, as R4. */
+export const TC_REFERRAL_FINDINGS_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
+/** At most 5 specialist files per referral IN TOTAL, across every submission. */
+export const TC_REFERRAL_FINDINGS_MAX_FILES = 5;
+/** The specialist's note, in characters. */
+export const TC_REFERRAL_FINDINGS_NOTE_MAX = 2000;
+/** The statuses in which the page takes findings. Closed / cancelled never. */
+export const TC_REFERRAL_FINDINGS_STATUSES = ["sent", "acknowledged", "patient_seen"] as const;
+/** The staff-side group's heading and tag. */
+export const REFERRAL_SPECIALIST_FILES_HEADING = "From the specialist's office";
+export const REFERRAL_EXTERNAL_FILE_TAG = "External file";
+
 // ── RF-1: a specialist's own referral form, on the directory ────────────────
 
 /**
@@ -602,13 +627,46 @@ export type TcReferralEventVerb = z.infer<typeof TcReferralEventVerb>;
  */
 export const TC_REFERRAL_CORRESPONDENCE_DIRECTIONS = ["to", "from"] as const;
 export const TC_REFERRAL_CORRESPONDENCE_PARTIES = ["specialist", "patient"] as const;
+/**
+ * The channels STAFF may log (the R6.9 four). Frozen: it is also exactly
+ * 1793100000000's CHECK, and that migration's test pins it. Staff can never
+ * log 'secure_page' — only the secure page itself writes it.
+ */
 export const TC_REFERRAL_CORRESPONDENCE_CHANNELS = ["phone", "email", "fax", "other"] as const;
+/**
+ * SP-1b: findings a specialist sent through the secure referral page. Written
+ * ONLY by the page (actor system:specialist-page, direction 'from', party
+ * 'specialist'); the CHECK of 1796300000000 says so too.
+ */
+export const TC_REFERRAL_SECURE_PAGE_CHANNEL = "secure_page" as const;
+/**
+ * Every channel a stored correspondence row may carry, in CHECK order:
+ * exactly 1796300000000's correspondence_channel CHECK (that migration's
+ * test pins them equal).
+ */
+export const TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS = [
+  ...TC_REFERRAL_CORRESPONDENCE_CHANNELS,
+  TC_REFERRAL_SECURE_PAGE_CHANNEL,
+] as const;
 export const TcReferralCorrespondenceDirection = z.enum(TC_REFERRAL_CORRESPONDENCE_DIRECTIONS);
 export type TcReferralCorrespondenceDirection = z.infer<typeof TcReferralCorrespondenceDirection>;
 export const TcReferralCorrespondenceParty = z.enum(TC_REFERRAL_CORRESPONDENCE_PARTIES);
 export type TcReferralCorrespondenceParty = z.infer<typeof TcReferralCorrespondenceParty>;
-export const TcReferralCorrespondenceChannel = z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
+/** Any stored channel (what a read may carry), 'secure_page' included. */
+export const TcReferralCorrespondenceChannel = z.enum(TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS);
 export type TcReferralCorrespondenceChannel = z.infer<typeof TcReferralCorrespondenceChannel>;
+/** What staff may pick when they log a contact: never 'secure_page'. */
+export const TcReferralCorrespondenceStaffChannel = z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
+export type TcReferralCorrespondenceStaffChannel = z.infer<typeof TcReferralCorrespondenceStaffChannel>;
+
+/** Each stored channel's display label ("Secure page"). */
+export const TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS: Record<TcReferralCorrespondenceChannel, string> = {
+  phone: "Phone",
+  email: "Email",
+  fax: "Fax",
+  other: "Other",
+  secure_page: "Secure page",
+};
 
 /** The note's cap, in characters; the server refuses longer (zod) and so does the database (CHECK). */
 export const TC_REFERRAL_CORRESPONDENCE_NOTE_MAX = 2000;
@@ -627,6 +685,8 @@ export type TcReferralCorrespondenceKind = z.infer<typeof TcReferralCorresponden
  * office is the request's server-derived one; the time is the server's clock.
  */
 export const TcReferralCorrespondenceRequest = TcReferralCorrespondenceKind.extend({
+  // SP-1b: the staff list only — a request naming 'secure_page' is a 400.
+  channel: TcReferralCorrespondenceStaffChannel,
   note: z.string().trim().min(1, "Say what was said").max(TC_REFERRAL_CORRESPONDENCE_NOTE_MAX),
 }).strict();
 export type TcReferralCorrespondenceRequest = z.infer<typeof TcReferralCorrespondenceRequest>;
@@ -767,6 +827,10 @@ export type TcReferralPatientEmailRecord = z.infer<typeof TcReferralPatientEmail
 export const TcReferralViewed = z.object({ at: z.string() });
 export type TcReferralViewed = z.infer<typeof TcReferralViewed>;
 
+/** SP-1b: the latest findings the specialist sent through the secure page since the last send (see TcReferral.findings). */
+export const TcReferralFindingsReceived = z.object({ at: z.string() });
+export type TcReferralFindingsReceived = z.infer<typeof TcReferralFindingsReceived>;
+
 /** A referral, as the API returns it. */
 export const TcReferral = z.object({
   referralId: z.string().uuid(),
@@ -846,6 +910,12 @@ export const TcReferral = z.object({
    * nobody has. On list reads.
    */
   viewed: TcReferralViewed.nullable().optional(),
+  /**
+   * SP-1b: the specialist sent findings through the secure page since the
+   * referral was last sent — the latest submission. null when none. On list
+   * reads.
+   */
+  findings: TcReferralFindingsReceived.nullable().optional(),
   /**
    * R6.9: the latest correspondence staff logged (whatever the status since).
    * null when none was logged. On list reads.
@@ -1393,6 +1463,32 @@ export function referralViewed(events: readonly TcReferralEvent[] | undefined): 
   return view ? { at: view.at } : null;
 }
 
+/** SP-1b: is this a findings submission from the secure page? Pure. */
+export function referralIsFindingsEvent(e: Pick<TcReferralEvent, "verb" | "correspondence">): boolean {
+  return e.verb === "correspondence" && e.correspondence?.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL;
+}
+
+/**
+ * SP-1b: the LATEST findings the specialist sent through the secure page since
+ * the referral was last sent, or null. Events are oldest first. Pure; the
+ * server derives the list field with it.
+ */
+export function referralFindings(events: readonly TcReferralEvent[] | undefined): TcReferralFindingsReceived | null {
+  const list = events ?? [];
+  let start = 0;
+  list.forEach((e, i) => {
+    const intoSent = e.verb ? SENT_VERBS.includes(e.verb) : e.toStatus === "sent" && e.fromStatus !== "sent";
+    if (intoSent) start = i;
+  });
+  const last = [...list.slice(start)].reverse().find(referralIsFindingsEvent);
+  return last ? { at: last.at } : null;
+}
+
+/** SP-1b: may the secure page take findings for a referral in `status`? Pure; the server asks the same. */
+export function referralCanReceiveFindings(status: TcReferralStatus): boolean {
+  return (TC_REFERRAL_FINDINGS_STATUSES as readonly string[]).includes(status);
+}
+
 // ── R6.9: correspondence ────────────────────────────────────────────────────
 
 /**
@@ -1422,7 +1518,11 @@ const CORRESPONDENCE_CHANNEL_NOUNS: Record<TcReferralCorrespondenceChannel, stri
   email: "Email",
   fax: "Fax",
   other: "Contact",
+  secure_page: TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS.secure_page,
 };
+
+/** SP-1b: the line a findings submission reads as, on the history and the card. */
+export const REFERRAL_FINDINGS_LABEL = `From specialist · ${TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS.secure_page}`;
 const CORRESPONDENCE_PARTY_WORDS: Record<TcReferralCorrespondenceParty, string> = {
   specialist: "specialist's office",
   patient: "the patient",
@@ -1430,6 +1530,8 @@ const CORRESPONDENCE_PARTY_WORDS: Record<TcReferralCorrespondenceParty, string> 
 
 /** The history's label: "Phone call from specialist's office", "Email to the patient". Pure. */
 export function referralCorrespondenceLabel(k: TcReferralCorrespondenceKind): string {
+  // SP-1b: "From specialist · Secure page".
+  if (k.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL) return REFERRAL_FINDINGS_LABEL;
   return `${CORRESPONDENCE_CHANNEL_NOUNS[k.channel]} ${k.direction} ${CORRESPONDENCE_PARTY_WORDS[k.party]}`;
 }
 
@@ -1447,6 +1549,7 @@ export function referralLastContactLine(
   const day = Number.isNaN(d.getTime())
     ? last.at
     : d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(timeZone ? { timeZone } : {}) });
+  if (last.channel === TC_REFERRAL_SECURE_PAGE_CHANNEL) return `Last contact: ${REFERRAL_FINDINGS_LABEL}, ${day}`;
   return `Last contact: ${last.channel} ${last.direction} ${last.party}, ${day}`;
 }
 
@@ -1636,6 +1739,11 @@ export function referralResponseBadges(r: {
 /** SP-1a: the card's "Viewed <date>" badge, or null when the secure page was not opened since the send. Pure. */
 export function referralViewedBadge(r: { viewed?: TcReferralViewed | null }): string | null {
   return r.viewed ? `Viewed ${referralViewedDate(r.viewed.at)}` : null;
+}
+
+/** SP-1b: the card's "Findings received <date>" badge, or null when none came through the secure page since the send. Pure. */
+export function referralFindingsBadge(r: { findings?: TcReferralFindingsReceived | null }): string | null {
+  return r.findings ? `Findings received ${referralViewedDate(r.findings.at)}` : null;
 }
 
 /** The submitter's line for a referral the doctor sent back. Pure. */
@@ -1846,8 +1954,24 @@ export const TcReferralAttachment = z.object({
   sizeBytes: z.number().int().positive(),
   uploadedBy: z.string(),
   uploadedAt: z.string(),
+  /**
+   * SP-1b: 'specialist_page' = sent by the specialist from the secure page —
+   * an EXTERNAL file, only ever downloaded (never opened inline). Absent on
+   * an older answer = 'staff'.
+   */
+  source: TcReferralAttachmentSource.default("staff"),
 });
 export type TcReferralAttachment = z.infer<typeof TcReferralAttachment>;
+
+/** SP-1b: the files staff attached (R4's cap counts these only). Pure. */
+export function staffAttachments<T extends { source?: TcReferralAttachmentSource }>(files: readonly T[]): T[] {
+  return files.filter((f) => (f.source ?? "staff") === "staff");
+}
+
+/** SP-1b: the files the specialist sent from the secure page. Pure. */
+export function specialistAttachments<T extends { source?: TcReferralAttachmentSource }>(files: readonly T[]): T[] {
+  return files.filter((f) => f.source === "specialist_page");
+}
 
 /** The helper text under the upload zone — exactly as the PM specified. */
 export const REFERRAL_ATTACHMENT_HINT = "Press Win+Shift+S to snip the X-ray, then drag it here.";

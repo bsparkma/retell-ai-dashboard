@@ -422,15 +422,20 @@ test('S: the letter, the secure-page notice and the patient notice are identical
 test('S: the email send, the letter, and the secure referral page files are byte-untouched and never name the checklist', () => {
   // sha256 of each file on origin/develop at 23cf671 (after #369, which changed
   // the two secure-page files), before this slice. This slice touches none of them.
+  // (SP-1b, disclosed edit) The two secure-page files are changed on purpose
+  // by SP-1b (the findings form and route), so their byte pins — RF-2's own
+  // "this slice touches none of them" — are retired; the checklist rule below
+  // still holds for all four. The send and the letter stay byte-pinned (SP-1b
+  // must not touch them either; tcReferralPageFindings.test.js pins them too).
   const PINS = {
     'routes/tc/referralSend.js': 'b8452541e6b2761bfe02498e1f5f6b7ae10482f5a06cdeb79ac20da0aa226773',
     'routes/tc/referralLetterText.js': '0f329e2dc90777a204e28d0fbb7fb06bc1bfe6d9082a95fd6e1f1b74fb81468c',
-    'routes/referralPageWebhooks.js': 'dfc84a18efd892be80af49886eabb91d1a69de3d28f34f5eca4cad56dbf634c6',
-    'routes/tc/referralPageStore.js': 'ed6acf780df1272282b8013a3f412c193cd3d003e4c37b8d1c41c7cbe40f7731',
+    'routes/referralPageWebhooks.js': null,
+    'routes/tc/referralPageStore.js': null,
   };
   for (const [rel, sha] of Object.entries(PINS)) {
     const bytes = fs.readFileSync(path.join(__dirname, '..', '..', rel));
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), sha, `${rel} changed`);
+    if (sha) assert.equal(createHash('sha256').update(bytes).digest('hex'), sha, `${rel} changed`);
     assert.doesNotMatch(bytes.toString('utf8'), /requested_?items|requestedItems/i, `${rel} names the checklist`);
   }
 });

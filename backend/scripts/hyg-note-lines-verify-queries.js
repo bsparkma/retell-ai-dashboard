@@ -240,7 +240,15 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('hyg note lines verification FAILED:', err && err.stack ? err.stack : err);
-  process.exit(1);
-});
+// (SP-1b) A LATER tenant migration's verifier nests this part B inside its own
+// down/up — exactly as this part B nests requested items (and they the secure
+// page parts F and B) — so none of them SKIPs because a newer migration
+// landed. Run directly, this script behaves as before.
+module.exports = { SELF, partB };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('hyg note lines verification FAILED:', err && err.stack ? err.stack : err);
+    process.exit(1);
+  });
+}

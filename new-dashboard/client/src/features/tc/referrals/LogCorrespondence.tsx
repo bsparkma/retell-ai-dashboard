@@ -39,7 +39,7 @@ import {
   TC_REFERRAL_CORRESPONDENCE_CHANNELS,
   TC_REFERRAL_CORRESPONDENCE_NOTE_MAX,
   type TcReferral,
-  type TcReferralCorrespondenceChannel,
+  type TcReferralCorrespondenceStaffChannel,
   type TcReferralCorrespondenceDirection,
   type TcReferralCorrespondenceParty,
 } from "@shared/tc/referrals";
@@ -49,7 +49,7 @@ export const CORRESPONDENCE_FILE_LOCKED_COPY =
   "Files can be added only while a referral is a draft, awaiting sign-off, sent, acknowledged, or the patient has been seen, so this note goes in without one.";
 export const CORRESPONDENCE_FILE_FULL_COPY = `A referral can carry at most ${TC_REFERRAL_ATTACHMENT_MAX_FILES} files, so this note goes in without one.`;
 
-const CHANNEL_LABELS: Record<TcReferralCorrespondenceChannel, string> = {
+const CHANNEL_LABELS: Record<TcReferralCorrespondenceStaffChannel, string> = {
   phone: "Phone",
   email: "Email",
   fax: "Fax",
@@ -88,7 +88,7 @@ export function LogCorrespondence({
 }) {
   const [open, setOpen] = useState(false);
   const [who, setWho] = useState<WhoKey>("from:specialist");
-  const [channel, setChannel] = useState<TcReferralCorrespondenceChannel>("phone");
+  const [channel, setChannel] = useState<TcReferralCorrespondenceStaffChannel>("phone");
   const [note, setNote] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -222,7 +222,7 @@ export function LogCorrespondence({
             id="corr-channel"
             className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
             value={channel}
-            onChange={(e) => setChannel(e.target.value as TcReferralCorrespondenceChannel)}
+            onChange={(e) => setChannel(e.target.value as TcReferralCorrespondenceStaffChannel)}
             disabled={busy}
           >
             {TC_REFERRAL_CORRESPONDENCE_CHANNELS.map((c) => (
