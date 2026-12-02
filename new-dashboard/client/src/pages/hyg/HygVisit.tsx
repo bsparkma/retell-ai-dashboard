@@ -114,6 +114,8 @@ import { perioProvNumOf } from "@/features/hyg/perio/PerioSendConfirm";
 import { RouterSlip } from "@/features/hyg/visit/RouterSlip";
 import { VisitNoteFields } from "@/features/hyg/visit/VisitNoteFields";
 import { AdditionalNotesField } from "@/features/hyg/visit/AdditionalNotesField";
+import { DictatedAdditionalNotes } from "@/features/hyg/visit/NoteDictation";
+import { useAuth } from "@/contexts/AuthContext";
 import { StagedWritesTray, type TrayPerio } from "@/features/hyg/visit/StagedWritesTray";
 import { TreatmentItems } from "@/features/hyg/visit/TreatmentItems";
 import { ExistingTreatment, type ExistingTxState } from "@/features/hyg/visit/ExistingTreatment";
@@ -257,6 +259,11 @@ export default function HygVisit() {
   const query = useMemo(() => new URLSearchParams(search), [search]);
   const office = query.get("office");
   const date = query.get("date") ?? todayIso();
+
+  // VD-1: the notes box's microphone renders only when /auth/me says voice is
+  // on for this server — the same switch the perio sheet reads.
+  const auth = useAuth();
+  const hygVoice = auth.status === "authenticated" && auth.user.hygVoice === true;
 
   const [page, setPage] = useState<HygVisitPage | null>(null);
   const [error, setError] = useState<HygApiError | null>(null);
@@ -1157,12 +1164,25 @@ export default function HygVisit() {
                 onChange={onSlipChange}
               />
               {/* HN-2: every visit type, between the note fields and the Router.
-                  Locked once a note is staged or sent (see additionalNotesLocked). */}
-              <AdditionalNotesField
-                value={draft.additionalNotes}
-                onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
-                disabled={additionalNotesLocked}
-              />
+                  Locked once a note is staged or sent (see additionalNotesLocked).
+                  VD-1: with voice on, it carries a dictation microphone, keyed
+                  by visit so every visit starts with it off. */}
+              {isOfficeId(office) ? (
+                <DictatedAdditionalNotes
+                  key={`${office}:${aptNum}`}
+                  office={office}
+                  voice={hygVoice}
+                  value={draft.additionalNotes}
+                  onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
+                  disabled={additionalNotesLocked}
+                />
+              ) : (
+                <AdditionalNotesField
+                  value={draft.additionalNotes}
+                  onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
+                  disabled={additionalNotesLocked}
+                />
+              )}
               <RouterSlip slip={draft} recordsNeeded={page.recordsNeeded} onChange={onSlipChange} />
               {/* In-app only: Rx needed + pharmacy, for the checkout card. Never sent to Open Dental. */}
               {isOfficeId(office) && page.visit ? <VisitPrescriptions office={office} aptNum={aptNum} /> : null}

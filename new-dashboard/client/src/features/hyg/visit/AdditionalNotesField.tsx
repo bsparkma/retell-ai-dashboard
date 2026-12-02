@@ -8,6 +8,14 @@
  * a dictation button beside it without this component learning about audio.
  * The page owns the slip, the autosave and the lock; this owns the typing.
  *
+ * VD-1 added the dictation seam WITHOUT teaching this box about audio: an
+ * optional `ref` exposing one function, `insert(text)`, an optional
+ * `listening` flag that only changes how the box looks, and `children`, a slot
+ * under the box for the microphone button. The box still knows nothing about
+ * microphones, tokens or Azure; whatever is inserted goes through the SAME
+ * cap and lock rules as typing and reaches the slip through the SAME
+ * `onChange` (and from there the page's autosave). No other door exists.
+ *
  * ═════════════════════════════════════════════════════════════════════════════
  * THE CAP STOPS HER, IT NEVER CUTS HER TEXT
  * ═════════════════════════════════════════════════════════════════════════════
@@ -31,7 +39,7 @@
  * `readOnly` rather than `disabled`, so a long note can still be scrolled and
  * read.
  */
-import { useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ADDITIONAL_NOTES_MAX } from "@shared/hyg/contract";
 import { cn } from "@/lib/utils";
 
@@ -39,15 +47,61 @@ import { cn } from "@/lib/utils";
 const COUNTER_FROM = Math.floor(ADDITIONAL_NOTES_MAX * 0.8);
 const MAX_LABEL = ADDITIONAL_NOTES_MAX.toLocaleString("en-US");
 
+/** What `insert` did. Nothing is ever partly inserted. */
+export type NotesInsertOutcome = "inserted" | "over_cap" | "locked" | "empty";
+
+/** VD-1: the one thing a caller beside the box may do to it. */
+export interface AdditionalNotesHandle {
+  /**
+   * Put `phrase` in at the caret when the box is focused, or at the end when it
+   * is not, with one space either side where the neighbours need it. Refused
+   * WHOLE (the box keeps what it had and says why) when it would pass the cap,
+   * exactly as an over-long paste is.
+   */
+  insert: (phrase: string) => NotesInsertOutcome;
+}
+
+/** No space goes before these: they attach to the word in front. */
+const ATTACHES_LEFT = /^[.,;:!?%)\]}'’]/;
+
+/**
+ * The text with `phrase` placed between [start, end), and where the caret lands.
+ * Pure, so the spacing rule is tested on its own.
+ */
+export function spliceDictated(
+  text: string,
+  start: number,
+  end: number,
+  phrase: string,
+): { next: string; caret: number } | null {
+  const words = phrase.trim();
+  if (words === "") return null;
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const lead = before !== "" && !/\s$/.test(before) && !ATTACHES_LEFT.test(words) ? " " : "";
+  const trail = after !== "" && !/^\s/.test(after) && !ATTACHES_LEFT.test(after) ? " " : "";
+  const inserted = lead + words + trail;
+  return { next: before + inserted + after, caret: before.length + lead.length + words.length };
+}
+
 export function AdditionalNotesField({
   value,
   onChange,
   disabled,
+  listening = false,
+  children,
+  ref,
 }: {
   value: string;
   onChange: (next: string) => void;
   /** True once the note is staged or sent: the box is read-only. */
   disabled: boolean;
+  /** VD-1: the microphone beside the box is live. Looks only — the box does nothing different. */
+  listening?: boolean;
+  /** VD-1: a slot under the box (the dictation controls). */
+  children?: ReactNode;
+  /** VD-1: the insert handle (see AdditionalNotesHandle). */
+  ref?: Ref<AdditionalNotesHandle>;
 }) {
   // The box keeps its own text so a save's read-back arriving mid-sentence
   // cannot rewind what she is typing; the slip still receives every keystroke
@@ -56,6 +110,12 @@ export function AdditionalNotesField({
   const [text, setText] = useState(value);
   const [refused, setRefused] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  // The text as of the last change, for `insert`: two finals in one tick must
+  // each see the text the one before left, not the last render's.
+  const textRef = useRef(text);
+  textRef.current = text;
+  /** Where the caret goes after an insert into the focused box. */
+  const pendingCaret = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (document.activeElement !== box.current) setText(value);
   }, [value]);
@@ -67,6 +127,10 @@ export function AdditionalNotesField({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
+    if (pendingCaret.current !== null && document.activeElement === el) {
+      el.setSelectionRange(pendingCaret.current, pendingCaret.current);
+    }
+    pendingCaret.current = null;
   }, [text]);
 
   const typed = (next: string) => {
@@ -79,15 +143,42 @@ export function AdditionalNotesField({
       return;
     }
     setRefused(false);
+    textRef.current = next;
     setText(next);
     onChange(next);
   };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insert: (phrase: string): NotesInsertOutcome => {
+        if (disabled) return "locked";
+        const el = box.current;
+        const current = textRef.current;
+        const focused = el !== null && document.activeElement === el;
+        const start = focused ? el.selectionStart : current.length;
+        const end = focused ? el.selectionEnd : current.length;
+        const spliced = spliceDictated(current, start, end, phrase);
+        if (spliced === null) return "empty";
+        if (spliced.next.length > ADDITIONAL_NOTES_MAX) {
+          // The same rule as an over-long paste: nothing of it goes in.
+          setRefused(true);
+          return "over_cap";
+        }
+        if (focused) pendingCaret.current = spliced.caret;
+        typed(spliced.next);
+        return "inserted";
+      },
+    }),
+    // No dependency list: the handle is rebuilt each render, so it always
+    // sees this render's `disabled` and `onChange`.
+  );
 
   const length = text.length;
   const atCap = length >= ADDITIONAL_NOTES_MAX;
 
   return (
-    <section className="space-y-1.5" data-testid="hyg-additional-notes">
+    <section className="space-y-1.5" data-testid="hyg-additional-notes" data-listening={listening ? "true" : "false"}>
       <label htmlFor="hyg-additional-notes-text" className="block text-sm font-semibold uppercase tracking-wide text-muted-foreground">
         Additional notes
       </label>
@@ -109,9 +200,11 @@ export function AdditionalNotesField({
         data-testid="hyg-additional-notes-text"
         className={cn(
           "block min-h-32 max-h-[70vh] w-full resize-none overflow-y-auto rounded-lg border border-border bg-background p-3 text-base leading-relaxed",
+          listening && "border-2 border-red-600 ring-4 ring-red-600/25",
           disabled && "cursor-default bg-muted/40 text-muted-foreground",
         )}
       />
+      {children}
       <div id="hyg-additional-notes-status" aria-live="polite" className="space-y-0.5">
         {disabled ? (
           <p className="text-xs text-muted-foreground" data-testid="hyg-additional-notes-locked">
