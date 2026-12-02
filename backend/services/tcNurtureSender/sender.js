@@ -222,6 +222,62 @@ async function stopOptedOut(q, office, e, now) {
   return cancelled;
 }
 
+/**
+ * (fix round 1) The enrollment's status and its case's status AS THEY ARE
+ * NOW — one small office-scoped read just before a send. Null when the
+ * enrollment is gone.
+ * @returns {Promise<{ status: string, stop_reason: string|null, case_status: string|null }|null>}
+ */
+async function freshStateOf(req, office, enrollmentId) {
+  const r = await tenantDb.withTenantDb(req, (q) =>
+    q.query(
+      `SELECT e.status, e.stop_reason, c.status AS case_status
+         FROM tc_nurture_enrollments e
+         LEFT JOIN tc_cases c ON c.office_id = e.office_id AND c.case_id = e.case_id
+        WHERE e.office_id = $1 AND e.enrollment_id = $2`,
+      [office, enrollmentId]
+    )
+  );
+  return r.rows.length ? r.rows[0] : null;
+}
+
+/**
+ * Steps 1 and 2 for one row: is its campaign still running and its case still
+ * open? When not, does what the existing rules say — paused waits (nothing
+ * written), stopped skips with the existing reason, a terminal case stops the
+ * campaign — counts it, and returns true (do not send). Run on the pass's
+ * snapshot and again on the fresh re-read just before the send.
+ * @param {Record<string, any>} e the enrollment (status / stop_reason as of the read)
+ * @param {string|null} caseStatus
+ */
+async function settledWithoutSend(req, office, e, caseStatus, out, now) {
+  if (e.status === 'paused') {
+    out.paused += 1;
+    return true;
+  }
+  if (e.status !== 'active') {
+    if (e.status === 'stopped') {
+      const ids = await txn(req, (q) =>
+        store.cancelWaiting(q, office, e.enrollment_id, { reason: skipReasonFor(e.stop_reason), actor: ACTOR })
+      );
+      out.skipped += ids.length;
+      await auditIds(req, office, 'tc_message.skipped', ids);
+    } else {
+      out.problems += 1; // 'completed' with a waiting row: left alone, counted
+    }
+    return true;
+  }
+  if (caseStatus && TERMINAL.has(caseStatus)) {
+    const stopped = await txn(req, (q) =>
+      hooks.stopForTerminalCase(q, { office, caseId: e.case_id, newStatus: caseStatus, actor: ACTOR, now })
+    );
+    out.skipped += 1;
+    await auditIds(req, office, 'tc_nurture_enrollment.stop', stopped);
+    return true;
+  }
+  return false;
+}
+
 /** Audit rows for what the pass changed. Ids only. A failed write is logged, not thrown (the change stands). */
 async function auditIds(req, office, resourceType, ids, extra = {}) {
   for (const id of ids) {
@@ -357,45 +413,14 @@ async function runForOffice({ tenant, office, now, tz }) {
         out.smsUntouched += 1;
         continue;
       }
-      // 1. The enrollment.
+      // 1 + 2. The enrollment and the case, from the pass's snapshot.
       const e = row.enrollment_id ? enrollments.get(row.enrollment_id) : null;
       if (!e || e.office_id !== office) {
         out.problems += 1;
         continue;
       }
-      if (e.status === 'paused') {
-        out.paused += 1;
-        continue;
-      }
-      if (e.status !== 'active') {
-        if (e.status === 'stopped') {
-          const ids = await txn(req, (q) =>
-            store.cancelWaiting(q, office, e.enrollment_id, { reason: skipReasonFor(e.stop_reason), actor: ACTOR })
-          );
-          out.skipped += ids.length;
-          await auditIds(req, office, 'tc_message.skipped', ids);
-        } else {
-          out.problems += 1; // 'completed' with a waiting row: left alone, counted
-        }
-        continue;
-      }
-      // 2. The case.
       const tcCase = row.case_id ? cases.get(row.case_id) : null;
-      if (tcCase && TERMINAL.has(tcCase.status)) {
-        const stopped = await txn(req, async (q) => {
-          const ids = await hooks.stopForTerminalCase(q, {
-            office,
-            caseId: tcCase.case_id,
-            newStatus: tcCase.status,
-            actor: ACTOR,
-            now,
-          });
-          return ids;
-        });
-        out.skipped += 1;
-        await auditIds(req, office, 'tc_nurture_enrollment.stop', stopped);
-        continue;
-      }
+      if (await settledWithoutSend(req, office, e, tcCase ? tcCase.status : null, out, now)) continue;
       // 3. Still as approved, aimed at the case's current address.
       if (sendProblemOf(row, tcCase ?? null)) {
         out.problems += 1;
@@ -405,6 +430,20 @@ async function runForOffice({ tenant, office, now, tz }) {
       const breach = await tenantDb.withTenantDb(req, (q) => capBreach(q, office, row, tz, now));
       if (breach) {
         out.deferred += 1;
+        continue;
+      }
+
+      // (fix round 1) RE-READ, DON'T TRUST THE SNAPSHOT: the enrollment and
+      // case as they are NOW, just before the send. A pause, stop or closed
+      // case that landed since the pass read its rows is honoured here with
+      // the same rules. The claim inside sendMessage (active campaign, same
+      // statement) stays the authority for anything landing after this read.
+      const fresh = await freshStateOf(req, office, e.enrollment_id);
+      if (!fresh) {
+        out.problems += 1;
+        continue;
+      }
+      if (await settledWithoutSend(req, office, { ...e, status: fresh.status, stop_reason: fresh.stop_reason }, fresh.case_status, out, now)) {
         continue;
       }
 
@@ -434,7 +473,12 @@ async function runForOffice({ tenant, office, now, tz }) {
           continue;
         }
         if (err.code === 'MESSAGE_NOT_SENDABLE' || err.code === 'MESSAGE_NOT_FOUND') {
-          out.lostClaim += 1;
+          // (fix round 1) Tell the reasons apart by re-reading: the campaign
+          // paused between the re-read and the claim → paused, the row left
+          // scheduled, nothing written by the pass. Anything else → lost claim.
+          const after = await freshStateOf(req, office, e.enrollment_id);
+          if (after && after.status === 'paused') out.paused += 1;
+          else out.lostClaim += 1;
           continue;
         }
         if (err.code === 'FEATURE_DISABLED') {

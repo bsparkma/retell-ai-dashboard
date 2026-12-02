@@ -777,7 +777,10 @@ async function sendMessage(req, office, messageId, opts = {}) {
   // tabs) cannot both proceed: exactly one UPDATE matches.
   // (EL-2d) An approved email: scheduled → sending, conditional on the SAME
   // approval the sender selected (two runners, or an unapprove racing the
-  // send, match nothing). Either way the claim's time is stamped
+  // send, match nothing) AND (fix round 1) on its campaign being ACTIVE at
+  // this instant, in the same statement: a Pause (or "patient replied")
+  // changes only the enrollment row, so without this a pause landing after
+  // the sender read its rows would still send. Either way the claim's time is stamped
   // (send_claimed_at), so a send that dies after this line is later told
   // apart from one in flight, and is never re-sent without a person.
   const claimed = await db(req, (q) =>
@@ -785,6 +788,7 @@ async function sendMessage(req, office, messageId, opts = {}) {
       ? q.query(
           `UPDATE tc_messages SET status = 'sending', sent_by = $1, unsubscribe_token_hash = $4, send_claimed_at = now()
             WHERE office_id = $2 AND message_id = $3 AND status = 'scheduled' AND approved_by = $5 AND approved_at = $6
+              AND EXISTS (SELECT 1 FROM tc_nurture_enrollments e WHERE e.office_id = tc_messages.office_id AND e.enrollment_id = tc_messages.enrollment_id AND e.status = 'active')
             RETURNING ${MESSAGE_COLS.join(', ')}`,
           [actor, office, messageId, unsubscribeHash, approved.approvedBy, approved.approvedAt]
         )
