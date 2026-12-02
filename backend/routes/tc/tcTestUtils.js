@@ -88,10 +88,37 @@ class FakeTenantDb {
   }
 
   /** Predicate for a WHERE clause over the supported term shapes. */
-  wherePredicate(clause, params) {
+  wherePredicate(clause, params, outerTable = null) {
+    // (EL-2d fix round 1) A correlated EXISTS — `EXISTS (SELECT 1 FROM <t> <a>
+    // WHERE <a>.<col> = <outer>.<col> AND <a>.<col> = '<lit>' …)`, as the
+    // scheduled-send claim uses it — is lifted out BEFORE the AND split (its
+    // inner ANDs belong to it) and evaluated against the current store, the
+    // way Postgres evaluates it inside the one UPDATE.
+    /** @type {Array<(r: Record<string, unknown>) => boolean>} */
+    const existsChecks = [];
+    clause = clause.replace(/EXISTS \(SELECT 1 FROM (\w+) (\w+) WHERE ([^()]+)\)/gi, (_all, table, alias, inner) => {
+      const innerTerms = inner.split(/ AND /i).map((t) => t.trim());
+      const parts = innerTerms.map((t) => {
+        let im;
+        if ((im = t.match(new RegExp(`^${alias}\\.(\\w+) = (\\w+)\\.(\\w+)$`))) && (!outerTable || im[2] === outerTable)) {
+          const [, col, , outerCol] = im;
+          return (row, outer) => row[col] === outer[outerCol];
+        }
+        if ((im = t.match(new RegExp(`^${alias}\\.(\\w+) = '([^']*)'$`)))) {
+          const [, col, lit] = im;
+          return (row) => row[col] === lit;
+        }
+        throw new Error(`FakeTenantDb: unsupported EXISTS term: ${t}`);
+      });
+      existsChecks.push((outer) => this.table(table).some((row) => parts.every((p) => p(row, outer))));
+      return `__EXISTS_${existsChecks.length - 1}__`;
+    });
     const terms = clause.split(/ AND /i).map((t) => t.trim());
     const checks = terms.map((term) => {
       let m;
+      if ((m = term.match(/^__EXISTS_(\d+)__$/))) {
+        return existsChecks[Number(m[1])];
+      }
       if ((m = term.match(/^\(\s*(\w+) = \$(\d+) OR (\w+) = \$(\d+)\s*\)$/))) {
         const [, a, ai, b, bi] = m;
         return (r) => r[a] === params[ai - 1] || r[b] === params[bi - 1];
@@ -236,6 +263,17 @@ class FakeTenantDb {
       return { rows: inGallery || inSims ? [{ '?column?': 1 }] : [] };
     }
 
+    // (EL-2d fix round 1) The scheduled sender's just-before-send re-read:
+    // one enrollment's status and its case's status (LEFT JOIN: a missing
+    // case reads as null), office-scoped.
+    if (/^SELECT e\.status, e\.stop_reason, c\.status AS case_status FROM tc_nurture_enrollments e LEFT JOIN tc_cases c ON c\.office_id = e\.office_id AND c\.case_id = e\.case_id WHERE e\.office_id = \$1 AND e\.enrollment_id = \$2$/.test(text)) {
+      const [office, enrollmentId] = params;
+      const e = this.table('tc_nurture_enrollments').find((r) => r.office_id === office && r.enrollment_id === enrollmentId);
+      if (!e) return { rows: [] };
+      const c = this.table('tc_cases').find((r) => r.office_id === e.office_id && r.case_id === e.case_id);
+      return { rows: [{ status: e.status, stop_reason: e.stop_reason ?? null, case_status: c ? c.status : null }] };
+    }
+
     // Upsert (tc_library_config).
     if (
       (m = text.match(
@@ -293,9 +331,9 @@ class FakeTenantDb {
     }
 
     // UPDATE.
-    if ((m = text.match(/^UPDATE (\w+) SET (.+) WHERE (.+?)(?: RETURNING (.+))?$/i))) {
+    if ((m = text.match(/^UPDATE (\w+) SET (.+?) WHERE (.+?)(?: RETURNING (.+))?$/i))) {
       const table = m[1];
-      const pred = this.wherePredicate(m[3], params);
+      const pred = this.wherePredicate(m[3], params, table);
       const matched = this.table(table).filter(pred);
       for (const row of matched) this.applySets(row, m[2], params);
       return { rows: m[4] ? matched.map((r) => ({ ...r })) : [], rowCount: matched.length };

@@ -44,6 +44,8 @@ const HTTP_STATUS = Object.freeze({
   TIME_IN_PAST: 409,
   OUT_OF_ORDER: 409,
   CAP_WOULD_EXCEED: 409,
+  // EL-2d: only an email stuck in 'sending' can be settled by a person.
+  MESSAGE_NOT_STUCK: 409,
   EMAIL_TEXT_INVALID: 400,
 });
 

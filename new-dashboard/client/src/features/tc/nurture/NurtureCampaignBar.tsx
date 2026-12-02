@@ -21,8 +21,9 @@
  * person approves each email word for word. The strip then reads "Library:
  * Dental Crown · Warm · 3 of 10 approved · 0 sent · next Dec 1", with Review
  * and "Patient replied" (email replies never reach the app, so a person marks
- * it: the campaign pauses and nothing is cancelled), and says in words that
- * automatic sending is not switched on: approved emails wait.
+ * it: the campaign pauses and nothing is cancelled), and says in words what
+ * scheduled sending will do (EL-2d): approved emails send by themselves on
+ * their date while it runs for the office, and will NOT while it does not.
  *
  * The cadence is not editable here or anywhere: the office's dial picks one of
  * three frozen schedules. Every touch the campaign produces is a DRAFT that a
@@ -37,7 +38,7 @@ import type { OfficeId } from "@shared/tc/contract";
 import type { EmailLibraryCatalogResponse } from "@shared/tc/emailLibrary";
 import {
   isLibrarySequenceTrack,
-  NURTURE_AUTOMATIC_SENDING_NOTE,
+  NURTURE_AUTO_SEND_ON_NOTE,
   NURTURE_PAUSE_PATIENT_REPLIED,
   NURTURE_TRACKS,
   NurtureLibraryVariant,
@@ -72,6 +73,7 @@ import {
   INTENSITY_LABEL,
   LIBRARY_TONE_LABEL,
   UNAVAILABLE_COPY,
+  autoSendLine,
   nurtureErrorText,
   officeShortDate,
   shortDate,
@@ -149,6 +151,8 @@ export function NurtureCampaignBar({ office, caseId, onCaseChanged }: NurtureCam
           enrollment={open}
           catalog={library.catalog}
           busy={busy}
+          automaticSending={data.automaticSending}
+          automaticSendingReason={data.automaticSendingReason}
           onPause={() => void act(() => pauseNurture(office, open.enrollmentId), "Campaign paused. No new drafts until it's resumed.")}
           onResume={() =>
             void act(() => resumeNurture(office, open.enrollmentId), "Campaign resumed. The next draft is scheduled from today.")
@@ -233,6 +237,8 @@ function EnrollmentChip({
   enrollment,
   catalog,
   busy,
+  automaticSending,
+  automaticSendingReason,
   onPause,
   onResume,
   onStop,
@@ -242,6 +248,9 @@ function EnrollmentChip({
   enrollment: TcNurtureEnrollment;
   catalog: EmailLibraryCatalogResponse | null;
   busy: boolean;
+  /** EL-2d: is scheduled sending running for this office (NurtureCaseResponse)? */
+  automaticSending: boolean;
+  automaticSendingReason: NurtureCaseResponse["automaticSendingReason"];
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -296,8 +305,12 @@ function EnrollmentChip({
         </span>
       )}
       {approveUpFront && (
-        <span className="basis-full text-xs text-muted-foreground" data-testid="nurture-strip-auto-note">
-          {NURTURE_AUTOMATIC_SENDING_NOTE}
+        <span
+          className="basis-full text-xs text-muted-foreground"
+          data-testid="nurture-strip-auto-note"
+          data-on={automaticSending ? "true" : "false"}
+        >
+          {automaticSending ? NURTURE_AUTO_SEND_ON_NOTE : autoSendLine(false, automaticSendingReason, null).text}
         </span>
       )}
       <div className="ml-auto flex items-center gap-1">

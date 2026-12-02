@@ -449,7 +449,7 @@ export interface RunbookSwitchState {
   offices: string[];
   switches: Array<{
     office: string;
-    settingKey: "tc_nurture_enabled" | "tc_opportunities_sync";
+    settingKey: "tc_nurture_enabled" | "tc_nurture_send_enabled" | "tc_opportunities_sync";
     enabled: boolean;
     updatedAt: string | null;
     updatedBy: string | null;

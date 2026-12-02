@@ -691,6 +691,90 @@ export const NurtureRescheduleBody = z
   .strict();
 export type NurtureRescheduleBody = z.infer<typeof NurtureRescheduleBody>;
 
+// ── Scheduled sending (EL-2d) ───────────────────────────────────────────────
+
+/**
+ * THE RULING (Beau, 2026-11-25): nothing sends that a human has not approved
+ * word for word; an approved campaign email sends on its scheduled date unless
+ * a stop condition fires. EL-2d is the sender. It is per office, OFF by
+ * default, and it only ever sends an email exactly as it was approved, through
+ * the one send path (services/messaging sendMessage) with every gate it runs.
+ */
+
+/** The actor every automatic send is recorded under. Not a person. */
+export const NURTURE_SENDER_ACTOR = "system:nurture-sender";
+
+/**
+ * WHEN THE SCHEDULED SENDER MAY SEND: Monday–Friday from 08:00 up to (not
+ * including) 17:00 office time, and never on a US federal holiday
+ * (services/tcNurtureSender/window.js holds the holiday rules). An email that
+ * comes due outside the window waits for the next opening — it is never
+ * skipped for that. Wider than the PLANNING window (NURTURE_SEND_WINDOW,
+ * 09:00–16:00), so a planned time is always inside it unless it lands on a
+ * holiday.
+ */
+export const NURTURE_AUTO_SEND_WINDOW = Object.freeze({
+  weekdays: Object.freeze([1, 2, 3, 4, 5] as const),
+  /** First allowed minute (inclusive): 08:00. */
+  startMinute: 8 * 60,
+  /** First closed minute (exclusive): 17:00. 16:59 sends, 17:00 waits. */
+  endMinute: 17 * 60,
+});
+
+/** A row in 'sending' longer than this is "needs review" (a live send takes seconds). */
+export const NURTURE_NEEDS_REVIEW_AFTER_MINUTES = 10;
+
+/**
+ * Why scheduled sending is not running for an office. Any one of them means
+ * nothing is sent AND nothing is skipped: approved emails simply wait.
+ *   switched_off         the office's tc_nurture_send_enabled is not on
+ *   killed               TC_NURTURE_SEND_ENABLED=false (break-glass)
+ *   nurture_off          the office's nurture campaigns switch is off
+ *   email_off            the email channel is not connected for the office
+ *   identity_incomplete  the office's name or phone is not set (library
+ *                        emails sign with both)
+ *   unknown              the switches could not be read (fails closed)
+ */
+export const NurtureAutoSendOffReason = z.enum([
+  "switched_off",
+  "killed",
+  "nurture_off",
+  "email_off",
+  "identity_incomplete",
+  "unknown",
+]);
+export type NurtureAutoSendOffReason = z.infer<typeof NurtureAutoSendOffReason>;
+
+/**
+ * What an APPROVED email has wrong with it, for the scheduled sender. The row
+ * is left exactly as approved; a person fixes it.
+ *   address_changed  the case's email is no longer the address it was
+ *                    approved for (changed or removed). It is not sent to
+ *                    either; skip it and start the campaign again.
+ *   no_case          the email is no longer attached to a case.
+ */
+export const NurtureSendProblem = z.enum(["address_changed", "no_case"]);
+export type NurtureSendProblem = z.infer<typeof NurtureSendProblem>;
+
+/** The one sentence beside the switch, and on the screens while it runs. */
+export const NURTURE_AUTO_SEND_ON_NOTE = "Approved campaign emails send by themselves on their scheduled date.";
+
+/**
+ * Said plainly wherever approved emails are shown while scheduled sending is
+ * not running for the office.
+ */
+export const NURTURE_AUTOMATIC_SENDING_NOTE =
+  "Scheduled sending is off for this office. Approved emails will NOT send by themselves yet — they wait until a person sends them.";
+
+/** POST /api/tc/nurture/messages/:id/review — a person settles a stuck send. */
+export const NurtureReviewBody = z
+  .object({
+    /** mark_sent: it did go out (checked elsewhere). send_again: back to a draft, to approve or send by hand. */
+    action: z.enum(["mark_sent", "send_again"]),
+  })
+  .strict();
+export type NurtureReviewBody = z.infer<typeof NurtureReviewBody>;
+
 /** The longest body a library email may be edited to (tc_messages.body's contract max). */
 export const NURTURE_EMAIL_BODY_MAX = 8000;
 
@@ -791,6 +875,9 @@ export const NurtureCaseResponse = z.object({
   enabled: z.boolean(),
   enrollments: z.array(TcNurtureEnrollment),
   tracks: z.array(NurtureTrackAvailability),
+  /** EL-2d: is the scheduled sender running for this case's office? (the campaign strip says so) */
+  automaticSending: z.boolean().default(false),
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null),
 });
 export type NurtureCaseResponse = z.infer<typeof NurtureCaseResponse>;
 
@@ -851,22 +938,49 @@ export const NurtureCampaignEmail = z.object({
   /** 0-based position in the enrollment's sequence. */
   stepIndex: z.number().int().min(0),
   consentBlockedHint: NurtureConsentHint.nullable(),
+  /**
+   * EL-2d: the row is stuck in 'sending' — claimed more than
+   * NURTURE_NEEDS_REVIEW_AFTER_MINUTES ago with no answer recorded (the
+   * process died mid-send). It may or may not have gone out, so it is NEVER
+   * re-sent automatically: a person chooses "it went out" or "send it again"
+   * (POST /messages/:id/review).
+   */
+  needsReview: z.boolean().default(false),
+  /**
+   * EL-2d: why the scheduled sender will not send this APPROVED email as it
+   * stands; null when nothing is wrong. Derived at read time from the row and
+   * its case — the row itself is left exactly as approved.
+   */
+  sendProblem: NurtureSendProblem.nullable().default(null),
 });
 export type NurtureCampaignEmail = z.infer<typeof NurtureCampaignEmail>;
 
-/**
- * Whether anything sends approved emails for this office. ALWAYS false in
- * EL-2c (there is no sender), so the screens can say so in words.
- */
-export const NURTURE_AUTOMATIC_SENDING_NOTE =
-  "Automatic sending is not switched on for this office. Approved emails will wait.";
+/** One sentence per reason scheduled sending is not running. Never PHI. */
+export const NURTURE_AUTO_SEND_OFF_REASONS: Readonly<Record<NurtureAutoSendOffReason, string>> = Object.freeze({
+  switched_off: "Scheduled sending is not switched on for this office.",
+  killed: "Scheduled sending is switched off for every office right now.",
+  nurture_off: "Nurture campaigns are switched off for this office.",
+  email_off: "Email sending is not connected for this office.",
+  identity_incomplete: "This office's name or phone is not set in Practice info & email identity.",
+  unknown: "The scheduled-sending switches could not be read just now.",
+});
+
+/** Words for a send problem. Never PHI. */
+export const NURTURE_SEND_PROBLEM_WORDS: Readonly<Record<NurtureSendProblem, string>> = Object.freeze({
+  address_changed:
+    "The case's email changed after this was approved, so it will not be sent. Skip it, and start the campaign again for the new address.",
+  no_case: "This email is no longer attached to a case, so it will not be sent.",
+});
 
 /** GET /api/tc/nurture/enrollments/:id/campaign */
 export const NurtureCampaignResponse = z.object({
   enrollment: TcNurtureEnrollment,
   patientName: z.string().max(200).nullable(), // PHI
   emails: z.array(NurtureCampaignEmail),
+  /** EL-2d: is the scheduled sender running for this office right now? */
   automaticSending: z.boolean(),
+  /** EL-2d: why not, when it is not. */
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null),
 });
 export type NurtureCampaignResponse = z.infer<typeof NurtureCampaignResponse>;
 
@@ -896,8 +1010,10 @@ export const NurtureOutboxResponse = z.object({
   groups: z.array(NurtureOutboxGroup),
   /** EL-2c: library campaigns, grouped per case, sorted by their next planned time. */
   campaigns: z.array(NurtureOutboxCampaign).default([]),
-  /** EL-2c: always false — nothing sends approved emails yet. */
+  /** EL-2d: is the scheduled sender running for this office right now? (false = approved emails wait) */
   automaticSending: z.boolean().default(false),
+  /** EL-2d: why not, when it is not. */
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null),
 });
 export type NurtureOutboxResponse = z.infer<typeof NurtureOutboxResponse>;
 

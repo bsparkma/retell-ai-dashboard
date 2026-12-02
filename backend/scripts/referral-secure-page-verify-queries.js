@@ -716,7 +716,10 @@ async function main() {
 // (RF-2) A LATER tenant migration's verifier nests parts F and B inside its
 // own down/up, exactly as part F nests part B — so neither SKIPs just because
 // a newer migration landed. Run directly, this script behaves as before.
-module.exports = { TENANT_SELF, TENANT_FIX3, newest, partB, partF };
+// (EL-2d, disclosed edit) …and a LATER control migration's verifier nests part
+// D the same way (scripts/tc-nurture-send-verify-queries.js), so the control
+// down/up does not SKIP now that 1790000000000 is the newest control migration.
+module.exports = { TENANT_SELF, TENANT_FIX3, CONTROL_SELF, newest, partB, partF, partD };
 
 if (require.main === module) {
   main().catch((err) => {
