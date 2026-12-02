@@ -420,6 +420,25 @@ jobs:
         env:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
         run: node scripts/hyg-note-line-placement-verify-queries.js
+      # EL-2d, the scheduled nurture sender: tenant migration 1796500000000
+      # (tc_messages.send_claimed_at + its CHECK and index) and control
+      # migration 1790000000000 (the tc_nurture_send_enabled key). In one
+      # rolled-back transaction, the REAL sender pass and the REAL sendMessage
+      # (only the email adapter is a recorder — nothing reaches ACS): the due
+      # selection, the day ceiling, the cap read, the claim conditional on the
+      # approval READ BACK from Postgres, the claim CHECK, "send again" / "it
+      # went out", and the app role writing the new column. Then the REAL
+      # down() and up() of both migrations when each is the newest, with the
+      # SP-1b tenant part B (which nests HN-1, requested items and the secure
+      # page F and B) and SP-1a's control part D NESTED while they are down, so
+      # none of them SKIPs now that EL-2d is the newest. Leaves both schemas as
+      # it found them.
+      - name: tc nurture scheduled sender verification (real claim, CHECK, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/tc-nurture-send-verify-queries.js
 
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend

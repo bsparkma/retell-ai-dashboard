@@ -65,6 +65,9 @@ async function bootstrap() {
   // Requiring it runs the nurture preset/cap assertion: a preset that breaks a
   // hard cap stops the server here, at boot (config/tcNurture.js).
   const tcNurtureGenerator = require('./services/tcNurture/scheduler');
+  // EL-2d: the scheduled sender for APPROVED library campaign emails. Dark by
+  // default (office_setting tc_nurture_send_enabled, no row = off).
+  const tcNurtureSender = require('./services/tcNurtureSender/scheduler');
   const hygPilot = require('./config/hygPilot');
   const tcSms = require('./config/tcSms');
   const tcEmail = require('./config/tcEmail');
@@ -706,6 +709,14 @@ async function bootstrap() {
     //    first. No pass at boot. See services/tcNurture/scheduler.js.
     tcNurtureGenerator.start();
 
+    // 9. Arm the TC nurture SCHEDULED SENDER (every 15 minutes, EL-2d). It
+    //    sends only emails a person approved word for word, through
+    //    messaging.sendMessage and every gate it runs, Mon–Fri 08:00–17:00
+    //    office time, never on a federal holiday. DARK: an office runs only
+    //    when its office_setting tc_nurture_send_enabled is true AND nurture
+    //    and email are on. No pass at boot. See services/tcNurtureSender/.
+    tcNurtureSender.start();
+
     // (M3) The startup `transcribeUntranscribedMango` backfill was removed: it keyed on
     // `recording_path`, which the API ingest path never sets, so it found zero candidates
     // on every run (diagnosis H2). Re-transcribing an already-ingested call is M4's
@@ -724,6 +735,7 @@ async function bootstrap() {
     hygDayWarm.stop();
     tcOpportunitiesSync.stop();
     tcNurtureGenerator.stop();
+    tcNurtureSender.stop();
     hygPilot.stopRefreshTimer();
     tcSms.stopRefreshTimer();
     tcEmail.stopRefreshTimer();
@@ -739,6 +751,7 @@ async function bootstrap() {
     hygDayWarm.stop();
     tcOpportunitiesSync.stop();
     tcNurtureGenerator.stop();
+    tcNurtureSender.stop();
     hygPilot.stopRefreshTimer();
     tcSms.stopRefreshTimer();
     tcEmail.stopRefreshTimer();
