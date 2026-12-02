@@ -195,7 +195,7 @@ function visitTypeLabel(visitType) {
  * said.
  *
  * @param {{ slip: Record<string, any> }} visit
- * @param {ReadonlyArray<{ trigger: string, text: string }>} [officeNoteLines]
+ * @param {ReadonlyArray<{ trigger: string, text: string, placement?: string }>} [officeNoteLines]
  * @returns {string[]}
  */
 function noteTemplateLines(visit, officeNoteLines) {

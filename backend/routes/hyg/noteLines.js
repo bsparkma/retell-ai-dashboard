@@ -5,7 +5,8 @@
  *
  *   GET  /?office=            every trigger's line for the office (saved, or
  *                             an empty unsaved row), in trigger order
- *   PUT  /:trigger?office=    save one trigger's { text, enabled }
+ *   PUT  /:trigger?office=    save one trigger's { text, enabled, placement }
+ *                             (placement omitted = under_assessment, HN-1b)
  *
  * THE GATES. Mounted under /api/hyg, so requireModule('hyg') and
  * requireReadWrite('hyg.read', 'hyg.write') have already run: GET is hyg read
@@ -28,9 +29,11 @@
  * if what is stored is not what was asked.
  *
  * AUDIT: one row per save — resource_type 'hyg_note_line', resource_id
- * '<office>:<trigger>', prior_state '<was>:<now>_<length>' where was is
- * none | off | on and now is off | on (e.g. 'none:on_36'). Trigger, on/off and
- * length only — never the wording. A failed audit write after the save answers
+ * '<office>:<trigger>', prior_state '<was>:<now>_<length>_<placement>' where
+ * was is none | off | on, now is off | on and placement is the saved
+ * placement key (e.g. 'none:on_36_under_assessment'; the longest,
+ * 'off_200_under_assessment_spaced', is exactly the grammar's 31 after the
+ * colon). Trigger, on/off, length and placement only — never the wording. A failed audit write after the save answers
  * 500 SAVED_AUDIT_FAILED (the Practice staff page's pattern: the hyg harness and
  * routes run without a transaction). Reading is a config read, not audited.
  *
@@ -103,7 +106,7 @@ router.put(
       const field = issue && issue.path.length > 0 ? issue.path.join('.') : 'body';
       return fail(res, 400, `${field}: ${issue ? issue.message : 'is not valid'}`, 'INVALID_BODY', { field });
     }
-    const { text, enabled } = parsed.data;
+    const { text, enabled, placement } = parsed.data;
     // The platform's own sanitizer FIRST, so a smart quote or a long dash is
     // named for what it is: wording Open Dental would not receive unchanged.
     if (sanitizeForOd(text) !== text) {
@@ -119,9 +122,9 @@ router.put(
 
     const actor = actorEmail(req);
     const { prior, after } = await tenantDb.withTenantDb(req, (pool) =>
-      store.save(pool, { office, trigger: trigger.data, text, enabled, actor })
+      store.save(pool, { office, trigger: trigger.data, text, enabled, placement, actor })
     );
-    if (!after || after.text !== text || after.enabled !== enabled) {
+    if (!after || after.text !== text || after.enabled !== enabled || after.placement !== placement) {
       return fail(res, 500, 'The wording could not be read back as saved. Reload before trusting it.', 'SAVE_NOT_CONFIRMED');
     }
     try {
@@ -132,7 +135,7 @@ router.put(
         result: 'SUCCESS',
         office,
         sourceRef: null,
-        priorState: `${stateSlug(prior)}:${after.enabled ? 'on' : 'off'}_${text.length}`,
+        priorState: `${stateSlug(prior)}:${after.enabled ? 'on' : 'off'}_${text.length}_${after.placement}`,
       });
     } catch (err) {
       if (!(err instanceof AuditError)) throw err;

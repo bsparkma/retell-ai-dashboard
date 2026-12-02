@@ -416,11 +416,15 @@ class FakeHygDb extends FakeAuditDb {
   queryNoteLines(text, params) {
     const { STATEMENTS } = require('../../services/hyg/noteLineStore');
     const TRIGGERS = ['prophy', 'srp', 'add-pmt', 'laser', 'fluoride', 'sealants', 'irrigation', 'ofi', 'd4346', 'fmd', 'fine-scale'];
+    // 1796400000000_hyg_note_line_placement.js's CHECK, spelled the same way.
+    const PLACEMENTS = ['under_assessment', 'under_assessment_spaced', 'same_line', 'above_plan'];
     const pick = (r) => ({
       office_id: r.office_id,
       trigger: r.trigger,
       line_text: r.line_text,
       enabled: r.enabled,
+      // HN-1b (1796400000000): NOT NULL DEFAULT 'under_assessment'.
+      placement: r.placement ?? 'under_assessment',
       updated_at: r.updated_at,
       updated_by: r.updated_by,
     });
@@ -433,7 +437,7 @@ class FakeHygDb extends FakeAuditDb {
       return { rows: this.hyg_note_lines.filter((r) => r.office_id === office && r.trigger === trigger).map(pick) };
     }
     if (text === STATEMENTS.UPSERT) {
-      const [office, trigger, lineText, enabled, by] = params;
+      const [office, trigger, lineText, enabled, by, placement] = params;
       this.checkOffice(office);
       if (!TRIGGERS.includes(trigger)) throw new Error('hyg_note_lines_trigger_check violated: ' + trigger);
       if (
@@ -446,10 +450,11 @@ class FakeHygDb extends FakeAuditDb {
         throw new Error('hyg_note_lines_text_check violated');
       }
       if (typeof enabled !== 'boolean') throw new Error('hyg_note_lines.enabled must be boolean');
+      if (!PLACEMENTS.includes(placement)) throw new Error('hyg_note_lines_placement_check violated: ' + placement);
       const at = new Date(Date.now() + this.hyg_note_lines.length).toISOString();
       const existing = this.hyg_note_lines.find((r) => r.office_id === office && r.trigger === trigger);
-      if (existing) Object.assign(existing, { line_text: lineText, enabled, updated_by: by, updated_at: at });
-      else this.hyg_note_lines.push({ office_id: office, trigger, line_text: lineText, enabled, updated_by: by, updated_at: at });
+      if (existing) Object.assign(existing, { line_text: lineText, enabled, placement, updated_by: by, updated_at: at });
+      else this.hyg_note_lines.push({ office_id: office, trigger, line_text: lineText, enabled, placement, updated_by: by, updated_at: at });
       return { rows: [], rowCount: 1 };
     }
     throw new Error('[hygTestUtils] hyg_note_lines statement not taught to the fake: ' + text.trim().slice(0, 80));

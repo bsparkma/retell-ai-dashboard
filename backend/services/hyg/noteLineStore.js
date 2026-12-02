@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * hyg_note_lines — each office's own Done-today wording (HN-1).
+ * hyg_note_lines — each office's own Done-today wording (HN-1), and where in
+ * the note it prints (HN-1b, `placement`).
  *
  * Three FIXED statements, each with the office in its WHERE clause (or its
  * VALUES), so routes/hyg/hygTestUtils.js can dispatch on them and
@@ -17,20 +18,21 @@
 const contract = require('../../hyg/contract.gen.cjs');
 
 const SELECT_FOR_OFFICE =
-  'SELECT office_id, trigger, line_text, enabled, updated_at, updated_by\n' +
+  'SELECT office_id, trigger, line_text, enabled, placement, updated_at, updated_by\n' +
   '  FROM hyg_note_lines\n' +
   ' WHERE office_id = $1';
 
 const SELECT_ONE =
-  'SELECT office_id, trigger, line_text, enabled, updated_at, updated_by\n' +
+  'SELECT office_id, trigger, line_text, enabled, placement, updated_at, updated_by\n' +
   '  FROM hyg_note_lines\n' +
   ' WHERE office_id = $1 AND trigger = $2';
 
 const UPSERT =
-  'INSERT INTO hyg_note_lines (office_id, trigger, line_text, enabled, updated_by)\n' +
-  'VALUES ($1, $2, $3, $4, $5)\n' +
+  'INSERT INTO hyg_note_lines (office_id, trigger, line_text, enabled, updated_by, placement)\n' +
+  'VALUES ($1, $2, $3, $4, $5, $6)\n' +
   'ON CONFLICT (office_id, trigger) DO UPDATE\n' +
   '   SET line_text = EXCLUDED.line_text, enabled = EXCLUDED.enabled,\n' +
+  '       placement = EXCLUDED.placement,\n' +
   '       updated_by = EXCLUDED.updated_by, updated_at = now()';
 
 /** @param {unknown} v */
@@ -50,6 +52,9 @@ function stateOf(row) {
     trigger: row.trigger,
     text: row.line_text,
     enabled: row.enabled === true,
+    // HN-1b. NOT NULL with a CHECK past 1796400000000; read through the
+    // contract's one default so a row can never surface without a placement.
+    placement: contract.placementOf({ placement: row.placement ?? undefined }),
     saved: true,
     updatedAt: iso(row.updated_at),
     updatedBy: row.updated_by ?? null,
@@ -58,7 +63,15 @@ function stateOf(row) {
 
 /** @param {string} trigger */
 function unsaved(trigger) {
-  return { trigger, text: '', enabled: false, saved: false, updatedAt: null, updatedBy: null };
+  return {
+    trigger,
+    text: '',
+    enabled: false,
+    placement: contract.DEFAULT_HYG_NOTE_LINE_PLACEMENT,
+    saved: false,
+    updatedAt: null,
+    updatedBy: null,
+  };
 }
 
 /**
@@ -78,7 +91,7 @@ async function listForOffice(pool, office) {
  * passes into the composer for THIS office — never another's.
  * @param {{ query: Function }} pool
  * @param {string} office
- * @returns {Promise<Array<{ trigger: string, text: string }>>}
+ * @returns {Promise<Array<{ trigger: string, text: string, placement: string }>>}
  */
 async function onLinesFor(pool, office) {
   const lines = await listForOffice(pool, office);
@@ -96,14 +109,16 @@ async function rowFor(pool, office, trigger) {
 }
 
 /**
- * Save one trigger's wording and switch. Answers what was there before (for
- * the audit slug) and what is there now, READ BACK.
+ * Save one trigger's wording, switch and placement. Answers what was there
+ * before (for the audit slug) and what is there now, READ BACK. `placement`
+ * omitted is the contract default — HN-1's position.
  * @param {{ query: Function }} pool
- * @param {{ office: string, trigger: string, text: string, enabled: boolean, actor: string }} input
+ * @param {{ office: string, trigger: string, text: string, enabled: boolean, placement?: string, actor: string }} input
  */
-async function save(pool, { office, trigger, text, enabled, actor }) {
+async function save(pool, { office, trigger, text, enabled, placement, actor }) {
   const prior = await rowFor(pool, office, trigger);
-  await pool.query(UPSERT, [office, trigger, text, enabled, actor]);
+  const where = placement === undefined ? contract.DEFAULT_HYG_NOTE_LINE_PLACEMENT : placement;
+  await pool.query(UPSERT, [office, trigger, text, enabled, actor, where]);
   const after = await rowFor(pool, office, trigger);
   return { prior, after };
 }

@@ -99,8 +99,10 @@ async function partA(client) {
     await step('onLinesFor: ON lines only, for that office only', async () => {
       await store.save(client, { office: 'roland', trigger: 'prophy', text: 'Roland prophy.', enabled: true, actor: ACTOR });
       await store.save(client, { office: 'valley', trigger: 'prophy', text: 'Valley prophy.', enabled: true, actor: ACTOR });
-      assert.deepEqual(await store.onLinesFor(client, 'roland'), [{ trigger: 'prophy', text: 'Roland prophy.' }]);
-      assert.deepEqual(await store.onLinesFor(client, 'valley'), [{ trigger: 'prophy', text: 'Valley prophy.' }]);
+      // HN-1b (1796400000000): every line now carries its placement; saved
+      // without one, it is the default — HN-1's position.
+      assert.deepEqual(await store.onLinesFor(client, 'roland'), [{ trigger: 'prophy', text: 'Roland prophy.', placement: 'under_assessment' }]);
+      assert.deepEqual(await store.onLinesFor(client, 'valley'), [{ trigger: 'prophy', text: 'Valley prophy.', placement: 'under_assessment' }]);
     });
 
     await step('CHECKs: office format, closed trigger list, text 1–200 with no line break or control char; PK', async () => {

@@ -114,7 +114,12 @@ describe("page", () => {
 
     fireEvent.click(screen.getByTestId("note-line-save-fluoride"));
     await waitFor(() => expect(calls.save.length).toBe(1));
-    expect(calls.save[0]).toEqual({ office: "roland", trigger: "fluoride", body: { text: FLUORIDE, enabled: true } });
+    // HN-1b: the save carries the row's placement, untouched here → the default.
+    expect(calls.save[0]).toEqual({
+      office: "roland",
+      trigger: "fluoride",
+      body: { text: FLUORIDE, enabled: true, placement: "under_assessment" },
+    });
     expect(await screen.findByTestId("note-line-saved-fluoride")).toBeTruthy();
   });
 

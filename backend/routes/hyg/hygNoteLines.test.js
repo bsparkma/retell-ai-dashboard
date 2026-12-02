@@ -215,8 +215,9 @@ test('an admin save is read back, audited with ids and slugs only, and reaches n
     assert.deepEqual(
       rows.map((r) => [r.action, r.resource_id, r.office, r.prior_state, r.result]),
       [
-        ['CREATE', 'roland:fluoride', 'roland', 'none:on_35', 'SUCCESS'],
-        ['UPDATE', 'roland:fluoride', 'roland', 'on:off_35', 'SUCCESS'],
+        // HN-1b: the slug gains the saved placement key (omitted → the default).
+        ['CREATE', 'roland:fluoride', 'roland', 'none:on_35_under_assessment', 'SUCCESS'],
+        ['UPDATE', 'roland:fluoride', 'roland', 'on:off_35_under_assessment', 'SUCCESS'],
       ]
     );
     for (const r of rows) assert.ok(!JSON.stringify(r).includes('sodium'), 'the wording is never in the trail');
