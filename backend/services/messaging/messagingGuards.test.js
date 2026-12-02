@@ -6,10 +6,14 @@
  *   1. NO OPEN DENTAL WRITE. The consent gate's only OD verb is a GET
  *      (apiGetRaw). No file under services/messaging/ or the route may name a
  *      write transport.
- *   2. NO SEND WITHOUT A CLICK. Nothing under services/messaging/ schedules
- *      work (no timers, no cron) — so nothing can send on its own — and the
- *      only callers of sendMessage are the POST /:id/send route and (item 40)
- *      the legacy POST /api/tc/communications/send wrapper, ONE call each.
+ *   2. NO SEND WITHOUT A HUMAN'S APPROVAL. Nothing under services/messaging/
+ *      schedules work (no timers, no cron) — so nothing in it can send on its
+ *      own — and the only callers of sendMessage are the POST /:id/send route
+ *      and (item 40) the legacy POST /api/tc/communications/send wrapper, ONE
+ *      call each, both with no options (a click sends only a draft), and
+ *      (EL-2d, disclosed edit) the scheduled nurture sender, ONE call, the
+ *      only one that passes `approved` (an email a person approved word for
+ *      word ahead of its date; Beau's ruling of 2026-11-25).
  *      Item 40's ONE exception to "no timers": acs/client.js may AWAIT a
  *      pause (node:timers/promises) between two status reads inside the
  *      human's own Send request. That cannot start a send and never outlives
@@ -87,17 +91,28 @@ test('the only callers of sendMessage are POST /:id/send and the communications/
     }
   };
   walk(BACKEND);
+  // EL-2d (disclosed edit): + services/tcNurtureSender/sender.js, the
+  // scheduled sender of approved library emails (pinned below).
   assert.deepEqual(callers.sort(), [
     'routes/tc/communications.js',
     'routes/tc/messages.js',
     'services/messaging/index.js',
+    'services/tcNurtureSender/sender.js',
   ]);
   const route = fs.readFileSync(path.join(BACKEND, 'routes', 'tc', 'messages.js'), 'utf8');
   assert.equal((route.match(/messaging\.sendMessage\(/g) || []).length, 1);
   assert.match(route, /router\.post\(\s*'\/:id\/send'/);
+  // EL-2d: a click passes no options — only a draft can be sent by one.
+  assert.match(route, /messaging\.sendMessage\(req, req\.tcOffice, id\);/);
+  // EL-2d: the scheduled sender calls it ONCE, with the approval it selected,
+  // and is the only module anywhere that passes `approved`.
+  const sender = fs.readFileSync(path.join(BACKEND, 'services', 'tcNurtureSender', 'sender.js'), 'utf8');
+  assert.equal((sender.match(/messaging\.sendMessage\(/g) || []).length, 1);
+  assert.match(sender, /messaging\.sendMessage\(req, office, row\.message_id, \{\s*approved: \{ approvedBy: row\.approved_by, approvedAt: row\.approved_at \},\s*\}\)/);
   // item 40: the wrapper calls it once, inside POST /send, on a draft it just wrote.
   const comms = fs.readFileSync(path.join(BACKEND, 'routes', 'tc', 'communications.js'), 'utf8');
   assert.equal((comms.match(/messaging\.sendMessage\(/g) || []).length, 1);
+  assert.match(comms, /messaging\.sendMessage\(req, req\.tcOffice, draft\.messageId\);/, 'the wrapper passes no options');
   const sendRoute = comms.indexOf("'/send'");
   assert.ok(sendRoute !== -1 && comms.indexOf('messaging.sendMessage(') > sendRoute, 'only inside POST /send');
   assert.ok(comms.indexOf('messaging.draftMessage(') > sendRoute, 'and only on the draft it wrote');

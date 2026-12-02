@@ -6,10 +6,13 @@
  * ═════════════════════════════════════════════════════════════════════════════
  * REVIEW-THEN-SEND, FOR MESSAGES
  * ═════════════════════════════════════════════════════════════════════════════
- * A patient message is like a chart write: NOTHING SENDS WITHOUT A HUMAN
- * CLICKING SEND ON THAT SPECIFIC MESSAGE. There is no auto-send, no scheduled
- * send and no bulk send, and this file has no function that sends more than the
- * one message id it was handed by a request.
+ * A patient message is like a chart write: NOTHING SENDS THAT A HUMAN HAS NOT
+ * APPROVED, WORD FOR WORD, ON THAT SPECIFIC MESSAGE. Either a person clicks
+ * Send on it, or (EL-2d, Beau 2026-11-25) a person APPROVED a library campaign
+ * email ahead of time and the scheduled sender (services/tcNurtureSender)
+ * hands that one approved message to sendMessage on its date, through every
+ * gate below. There is no bulk send, and this file has no function that sends
+ * more than the one message id it was handed.
  *
  *   draftMessage   → a `draft` row. Address assembled from the CASE ROW.
  *   editDraft      → change a draft's text. Address is never editable.
@@ -38,10 +41,14 @@
  *   (EL-2c) approveNurtureEmail / approveAllNurtureEmails / unapproveNurtureEmail /
  *                    rescheduleNurtureEmail → a library campaign's emails are
  *                    approved word for word AHEAD of their planned time
- *                    (draft ⇄ scheduled) and re-dated. NOTHING SENDS THEM: a
- *                    'scheduled' row is not a draft, so sendMessage below
- *                    refuses it, and EL-2c has no sender. The function body of
- *                    sendMessage is unchanged by EL-2c.
+ *                    (draft ⇄ scheduled) and re-dated. A 'scheduled' row is
+ *                    not a draft, so a CLICK (sendMessage without opts) still
+ *                    refuses it.
+ *   (EL-2d) sendMessage(req, office, id, { approved }) → the scheduled sender's
+ *                    ONE call: the row must still be that exact approval, the
+ *                    claim is conditional on it, and every other gate is the
+ *                    same. resolveStuckNurtureEmail → a person settles a send
+ *                    that died after its claim ("it went out" / "send again").
  *   (item 47) recordInbound / recordOptOut / recordUnsubscribeLink also run
  *                    the nurture exit hooks: a reply PAUSES a running
  *                    enrollment, an opt-out STOPS it. Neither sends anything.
@@ -94,6 +101,8 @@ const publicLinkIndex = require('../../platform/publicLinkIndex');
 const nurtureStore = require('../tcNurture/store');
 const nurtureEngine = require('../tcNurture/engine');
 const nurtureCfg = require('../../config/tcNurture');
+// (EL-2d) the "needs review" threshold. Config only; nothing in it sends.
+const nurtureSendCfg = require('../../config/tcNurtureSend');
 const emailLibrary = require('../tcEmailLibrary');
 
 const MESSAGE_COLS = [
@@ -608,15 +617,57 @@ async function discardMessage(req, office, messageId) {
 // ── THE approval click ──────────────────────────────────────────────────────
 
 /**
- * Send ONE message, because a human clicked Send on it. See the header for
- * the exact order of checks.
+ * (EL-2d) Is `existing` exactly the approved library email the scheduled
+ * sender selected? The row must still be 'scheduled', carry an approval, be an
+ * outbound email of a library campaign, and carry the SAME approval (who and
+ * when) the sender read when it chose the row. An unapprove, an edit (which
+ * needs an unapprove first) or a re-approval between selection and send makes
+ * this false, and nothing is sent.
+ * @param {Record<string, any>} existing
+ * @param {{ approvedBy: string, approvedAt: unknown }} approved
+ */
+function isStillAsApproved(existing, approved) {
+  return (
+    existing.direction === 'outbound' &&
+    existing.status === 'scheduled' &&
+    existing.channel === 'email' &&
+    isLibraryEmailRow(existing) &&
+    Boolean(existing.approved_by) &&
+    existing.approved_at != null &&
+    existing.approved_by === approved.approvedBy &&
+    sameInstant(existing.approved_at, approved.approvedAt)
+  );
+}
+
+/** Do two timestamp values (Date or string) name the same instant? */
+function sameInstant(a, b) {
+  const ta = a instanceof Date ? a.getTime() : Date.parse(String(a));
+  const tb = b instanceof Date ? b.getTime() : Date.parse(String(b));
+  return Number.isFinite(ta) && ta === tb;
+}
+
+/**
+ * Send ONE message, because a human clicked Send on it — or (EL-2d) because
+ * a human APPROVED it word for word and its planned time has come. See the
+ * header for the exact order of checks; the second case runs every one of
+ * them too.
+ *
+ * `opts.approved` (EL-2d) is passed by exactly one caller,
+ * services/tcNurtureSender/sender.js (pinned by messagingGuards.test.js). It
+ * names the approval the sender read when it chose the row. With it, the row
+ * must still be that approved ('scheduled') library email instead of a draft,
+ * and the claim is conditional on the same approval — so an unapprove, edit or
+ * re-approval landing at any point before the claim sends nothing. Without it
+ * (every route), nothing changes: only a draft can be sent.
  * @param {import('express').Request} req
  * @param {'roland'|'valley'} office
  * @param {string} messageId
+ * @param {{ approved?: { approvedBy: string, approvedAt: unknown } }} [opts]
  */
-async function sendMessage(req, office, messageId) {
+async function sendMessage(req, office, messageId, opts = {}) {
   const actor = actorOf(req);
   const now = clock();
+  const approved = opts && opts.approved ? opts.approved : null;
 
   const existing = await db(req, (q) => loadMessage(q, office, messageId));
   if (!existing) throw new MessagingError('MESSAGE_NOT_FOUND', 'Message not found');
@@ -625,7 +676,13 @@ async function sendMessage(req, office, messageId) {
   // this write fails, AuditError propagates and nothing is sent.
   await auditMessage(req, 'UPDATE', 'tc_message.send_attempt', messageId, office);
 
-  if (existing.direction !== 'outbound' || existing.status !== 'draft') {
+  if (approved) {
+    if (!isStillAsApproved(existing, approved)) {
+      throw new MessagingError('MESSAGE_NOT_SENDABLE', 'This email is no longer approved as it was, so it was not sent.', {
+        status: existing.status,
+      });
+    }
+  } else if (existing.direction !== 'outbound' || existing.status !== 'draft') {
     throw new MessagingError('MESSAGE_NOT_SENDABLE', 'Only a draft can be sent.', { status: existing.status });
   }
   if (!existing.case_id) {
@@ -718,13 +775,25 @@ async function sendMessage(req, office, messageId) {
 
   // draft → sending. Conditional on still being a draft, so two clicks (or two
   // tabs) cannot both proceed: exactly one UPDATE matches.
+  // (EL-2d) An approved email: scheduled → sending, conditional on the SAME
+  // approval the sender selected (two runners, or an unapprove racing the
+  // send, match nothing). Either way the claim's time is stamped
+  // (send_claimed_at), so a send that dies after this line is later told
+  // apart from one in flight, and is never re-sent without a person.
   const claimed = await db(req, (q) =>
-    q.query(
-      `UPDATE tc_messages SET status = 'sending', sent_by = $1, unsubscribe_token_hash = $4
-        WHERE office_id = $2 AND message_id = $3 AND status = 'draft'
-        RETURNING ${MESSAGE_COLS.join(', ')}`,
-      [actor, office, messageId, unsubscribeHash]
-    )
+    approved
+      ? q.query(
+          `UPDATE tc_messages SET status = 'sending', sent_by = $1, unsubscribe_token_hash = $4, send_claimed_at = now()
+            WHERE office_id = $2 AND message_id = $3 AND status = 'scheduled' AND approved_by = $5 AND approved_at = $6
+            RETURNING ${MESSAGE_COLS.join(', ')}`,
+          [actor, office, messageId, unsubscribeHash, approved.approvedBy, approved.approvedAt]
+        )
+      : q.query(
+          `UPDATE tc_messages SET status = 'sending', sent_by = $1, unsubscribe_token_hash = $4, send_claimed_at = now()
+            WHERE office_id = $2 AND message_id = $3 AND status = 'draft'
+            RETURNING ${MESSAGE_COLS.join(', ')}`,
+          [actor, office, messageId, unsubscribeHash]
+        )
   );
   if (!claimed.rows.length) {
     throw new MessagingError('MESSAGE_NOT_SENDABLE', 'This message is already being sent.');
@@ -1284,7 +1353,9 @@ function txn(req, fn) {
   });
 }
 
-const NURTURE_MESSAGE_COLS = [...MESSAGE_COLS, 'enrollment_id', 'touch_key', 'consent_blocked_hint'];
+// (EL-2d) send_claimed_at: when a send was claimed, so a row stuck in
+// 'sending' can be shown as "needs review" (1796500000000_tc_messages_send_claim.js).
+const NURTURE_MESSAGE_COLS = [...MESSAGE_COLS, 'enrollment_id', 'touch_key', 'consent_blocked_hint', 'send_claimed_at'];
 
 /** "Mon–Fri 9:00 AM–4:00 PM office time" */
 const SEND_WINDOW_WORDS = 'Monday to Friday, 9:00 AM to 4:00 PM office time';
@@ -1622,6 +1693,85 @@ async function settleNurtureAfterSend(req, office, messageId) {
   }
 }
 
+/**
+ * (EL-2d) Is this row stuck in 'sending' — claimed long enough ago that no
+ * live send can still be holding it? A row with no claim time (claimed before
+ * 1796500000000) is stuck by definition: nothing live predates the column.
+ * @param {Record<string, any>} r a NURTURE_MESSAGE_COLS row
+ * @param {Date} now
+ */
+function isStuckSending(r, now) {
+  if (r.status !== 'sending') return false;
+  const at = nurtureStore.dateOrNull(r.send_claimed_at);
+  return !at || now.getTime() - at.getTime() >= nurtureSendCfg.NEEDS_REVIEW_AFTER_MS;
+}
+
+/**
+ * (EL-2d) A PERSON SETTLES A STUCK SEND. A library campaign email left in
+ * 'sending' (the process died between the claim and the provider's answer)
+ * may or may not have gone out, so nothing re-sends it on its own. Only a row
+ * that is stuck (isStuckSending) can be settled — a send in flight cannot.
+ *   mark_sent   it did go out (the person checked): sending → sent, at the
+ *               claim time (the best evidence of when). No provider id is
+ *               invented.
+ *   send_again  it did not: sending → draft, the approval and the claim
+ *               cleared, so a person approves it again or sends it by hand —
+ *               the ordinary Send, which carries the same message id to the
+ *               email service (its Operation-Id), so an email that DID reach
+ *               the service is not delivered twice.
+ * Either way the campaign is settled if that was its last open email, and the
+ * change is audited (ids only) with the state it replaced.
+ * @param {import('express').Request} req
+ * @param {'roland'|'valley'} office
+ * @param {string} messageId
+ * @param {'mark_sent'|'send_again'} action
+ */
+async function resolveStuckNurtureEmail(req, office, messageId, action) {
+  actorOf(req);
+  const now = clock();
+  const out = await txn(req, async (q) => {
+    const m = await loadOwnedNurtureMessage(q, office, messageId);
+    await libraryCampaignOf(q, m);
+    if (!isStuckSending(m, now)) {
+      throw new MessagingError(
+        'MESSAGE_NOT_STUCK',
+        m.status === 'sending'
+          ? 'This email is being sent right now. Refresh in a minute.'
+          : `This email is ${m.status}, so there is nothing to review.`,
+        { status: m.status }
+      );
+    }
+    const res =
+      action === 'mark_sent'
+        ? await q.query(
+            `UPDATE tc_messages SET status = 'sent', sent_at = $3
+              WHERE office_id = $1 AND message_id = $2 AND status = 'sending'
+              RETURNING ${MESSAGE_COLS.join(', ')}`,
+            [m.office_id, messageId, m.send_claimed_at ?? now.toISOString()]
+          )
+        : await q.query(
+            // One parameter per column: Postgres types each $n once, and a
+            // NULL shared by a text and a timestamptz column is refused.
+            `UPDATE tc_messages SET status = 'draft', approved_by = $3, approved_at = $4, sent_by = $5, unsubscribe_token_hash = $6, send_claimed_at = $7
+              WHERE office_id = $1 AND message_id = $2 AND status = 'sending'
+              RETURNING ${MESSAGE_COLS.join(', ')}`,
+            [m.office_id, messageId, null, null, null, null, null]
+          );
+    if (!res.rows.length) throw new MessagingError('MESSAGE_NOT_STUCK', 'This email changed while you were looking at it.');
+    if (action === 'mark_sent') await nurtureStore.completeIfFinished(q, m.office_id, m.enrollment_id, { now });
+    return { row: res.rows[0], office: m.office_id };
+  });
+  await audit(req, {
+    action: 'UPDATE',
+    resourceType: action === 'mark_sent' ? 'tc_message.review_marked_sent' : 'tc_message.review_send_again',
+    resourceId: messageId,
+    result: 'SUCCESS',
+    office: out.office,
+    priorState: 'sending',
+  });
+  return toMessage(out.row);
+}
+
 // ── the "new text" badge (item 39) ──────────────────────────────────────────
 
 /** Cap on the badge count; the nav shows "99+" past it. */
@@ -1719,6 +1869,9 @@ module.exports = {
   rescheduleNurtureEmail,
   replanLateEmails,
   settleNurtureAfterSend,
+  // EL-2d
+  isStuckSending,
+  resolveStuckNurtureEmail,
   isLibraryEmailRow,
   countUnseen,
   listUnseenOnCases,
