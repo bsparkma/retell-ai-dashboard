@@ -23,7 +23,8 @@
  *   /tc-referral-patient-email-offices[/:office]   tc   │ read-back and audit row
  *   /tc-referral-secure-page-offices[/:office]     tc   │ (SP-1a: the secure page)
  *   /hyg-offices[/:office]                         hyg  ┘
- *   GET /runbook-switches                          tc   nurture + opportunities, READ-ONLY
+ *   GET /runbook-switches                          tc   nurture, scheduled sending (EL-2d),
+ *                                                       opportunities — READ-ONLY
  *
  * NO NEW WRITE MECHANICS. Every write above is the existing persist() path
  * (registry.setPlatformSetting's dual-write + office_setting read-back), with
@@ -31,7 +32,8 @@
  * tenant's offices (404 INVALID_OFFICE otherwise, oracle-free — see
  * routes/officeSwitches.js).
  *
- * READ-ONLY, ON PURPOSE: tc_nurture_enabled and tc_opportunities_sync. Neither
+ * READ-ONLY, ON PURPOSE: tc_nurture_enabled, (EL-2d) tc_nurture_send_enabled
+ * and tc_opportunities_sync. None
  * has a write path anywhere today — they are switched on by the runbook in
  * docs/MT2A_OFFICE_SETTINGS.md — and giving them one would be a new writer,
  * which this slice does not add. The practice can SEE them; changing them is
@@ -50,6 +52,7 @@ const express = require('express');
 const { requireModule } = require('../middleware/tenantContext');
 const officeSettings = require('../platform/officeSettings');
 const tcNurture = require('../config/tcNurture');
+const tcNurtureSend = require('../config/tcNurtureSend');
 const tcOpportunities = require('../config/tcOpportunities');
 const { realOffices } = require('../config/tcOfficeSwitch');
 const { sessionTenantSlug } = require('../platform/sessionTenant');
@@ -71,8 +74,13 @@ router.use(TC_SWITCH_PATHS, requireModule('tc'));
 router.use('/hyg-offices', requireModule('hyg'));
 router.use('/runbook-switches', requireModule('tc'));
 
-/** The read-only keys, in the order the page shows them. */
-const RUNBOOK_KEYS = Object.freeze([tcNurture.SETTING_KEY, tcOpportunities.SETTING_KEY]);
+/**
+ * The read-only keys, in the order the page shows them. (EL-2d) the scheduled
+ * sender's switch sits right after the nurture switch it depends on, and is
+ * read-only for the same reason: it has no write route (the runbook writes it
+ * through registry.setOfficeSetting, the single writer).
+ */
+const RUNBOOK_KEYS = Object.freeze([tcNurture.SETTING_KEY, tcNurtureSend.SETTING_KEY, tcOpportunities.SETTING_KEY]);
 
 /**
  * GET /runbook-switches

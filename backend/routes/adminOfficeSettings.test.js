@@ -253,11 +253,15 @@ test('the nurture and opportunities switches are visible, read-only, and have no
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body.offices, ['roland', 'valley']);
   assert.equal(res.body.policyKnown, true);
+  // EL-2d (disclosed edit): the scheduled sender's switch is the third
+  // read-only switch, right after the nurture switch; no row = off.
   assert.deepEqual(
     res.body.switches.map((s) => [s.settingKey, s.office, s.enabled]),
     [
       ['tc_nurture_enabled', 'roland', true],
       ['tc_nurture_enabled', 'valley', false],
+      ['tc_nurture_send_enabled', 'roland', false],
+      ['tc_nurture_send_enabled', 'valley', false],
       // Only a literal true is ON; the string 'true' is not.
       ['tc_opportunities_sync', 'roland', false],
       ['tc_opportunities_sync', 'valley', true],
