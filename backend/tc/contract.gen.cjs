@@ -14913,11 +14913,17 @@ __export(contract_entry_exports, {
   MessageStatus: () => MessageStatus,
   NEXT_TOUCH_REQUIRED: () => NEXT_TOUCH_REQUIRED,
   NURTURE_AUTOMATIC_SENDING_NOTE: () => NURTURE_AUTOMATIC_SENDING_NOTE,
+  NURTURE_AUTO_SEND_OFF_REASONS: () => NURTURE_AUTO_SEND_OFF_REASONS,
+  NURTURE_AUTO_SEND_ON_NOTE: () => NURTURE_AUTO_SEND_ON_NOTE,
+  NURTURE_AUTO_SEND_WINDOW: () => NURTURE_AUTO_SEND_WINDOW,
   NURTURE_CAPS: () => NURTURE_CAPS,
   NURTURE_DEFAULT_INTENSITY: () => NURTURE_DEFAULT_INTENSITY,
   NURTURE_EMAIL_BODY_MAX: () => NURTURE_EMAIL_BODY_MAX,
   NURTURE_LIBRARY_PROCEDURE_MAX: () => NURTURE_LIBRARY_PROCEDURE_MAX,
+  NURTURE_NEEDS_REVIEW_AFTER_MINUTES: () => NURTURE_NEEDS_REVIEW_AFTER_MINUTES,
   NURTURE_PAUSE_PATIENT_REPLIED: () => NURTURE_PAUSE_PATIENT_REPLIED,
+  NURTURE_SENDER_ACTOR: () => NURTURE_SENDER_ACTOR,
+  NURTURE_SEND_PROBLEM_WORDS: () => NURTURE_SEND_PROBLEM_WORDS,
   NURTURE_SEND_WINDOW: () => NURTURE_SEND_WINDOW,
   NURTURE_SMS_STOP_SUFFIX: () => NURTURE_SMS_STOP_SUFFIX,
   NURTURE_STOP_CASE_TERMINAL: () => NURTURE_STOP_CASE_TERMINAL,
@@ -14926,6 +14932,7 @@ __export(contract_entry_exports, {
   NextTouchInput: () => NextTouchInput,
   NotesRevisionDetail: () => NotesRevisionDetail,
   NurtureApproveAllResponse: () => NurtureApproveAllResponse,
+  NurtureAutoSendOffReason: () => NurtureAutoSendOffReason,
   NurtureCadence: () => NurtureCadence,
   NurtureCampaignEmail: () => NurtureCampaignEmail,
   NurtureCampaignResponse: () => NurtureCampaignResponse,
@@ -14942,6 +14949,8 @@ __export(contract_entry_exports, {
   NurtureOutboxGroup: () => NurtureOutboxGroup,
   NurtureOutboxResponse: () => NurtureOutboxResponse,
   NurtureRescheduleBody: () => NurtureRescheduleBody,
+  NurtureReviewBody: () => NurtureReviewBody,
+  NurtureSendProblem: () => NurtureSendProblem,
   NurtureStopBody: () => NurtureStopBody,
   NurtureTrackAvailability: () => NurtureTrackAvailability,
   NurtureTrackConfig: () => NurtureTrackConfig,
@@ -17978,6 +17987,30 @@ var NurtureRescheduleBody = import_zod8.z.object({
   date: import_zod8.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   time: import_zod8.z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 }).strict();
+var NURTURE_SENDER_ACTOR = "system:nurture-sender";
+var NURTURE_AUTO_SEND_WINDOW = Object.freeze({
+  weekdays: Object.freeze([1, 2, 3, 4, 5]),
+  /** First allowed minute (inclusive): 08:00. */
+  startMinute: 8 * 60,
+  /** First closed minute (exclusive): 17:00. 16:59 sends, 17:00 waits. */
+  endMinute: 17 * 60
+});
+var NURTURE_NEEDS_REVIEW_AFTER_MINUTES = 10;
+var NurtureAutoSendOffReason = import_zod8.z.enum([
+  "switched_off",
+  "killed",
+  "nurture_off",
+  "email_off",
+  "identity_incomplete",
+  "unknown"
+]);
+var NurtureSendProblem = import_zod8.z.enum(["address_changed", "no_case"]);
+var NURTURE_AUTO_SEND_ON_NOTE = "Approved campaign emails send by themselves on their scheduled date.";
+var NURTURE_AUTOMATIC_SENDING_NOTE = "Scheduled sending is off for this office. Approved emails will NOT send by themselves yet \u2014 they wait until a person sends them.";
+var NurtureReviewBody = import_zod8.z.object({
+  /** mark_sent: it did go out (checked elsewhere). send_again: back to a draft, to approve or send by hand. */
+  action: import_zod8.z.enum(["mark_sent", "send_again"])
+}).strict();
 var NURTURE_EMAIL_BODY_MAX = 8e3;
 var EMAIL_TEXT_FORBIDDEN = new RegExp(
   `[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f${String.fromCharCode(8232, 8233)}\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]`
@@ -18055,7 +18088,10 @@ var NurtureTrackAvailability = import_zod8.z.object({
 var NurtureCaseResponse = import_zod8.z.object({
   enabled: import_zod8.z.boolean(),
   enrollments: import_zod8.z.array(TcNurtureEnrollment),
-  tracks: import_zod8.z.array(NurtureTrackAvailability)
+  tracks: import_zod8.z.array(NurtureTrackAvailability),
+  /** EL-2d: is the scheduled sender running for this case's office? (the campaign strip says so) */
+  automaticSending: import_zod8.z.boolean().default(false),
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null)
 });
 var NurtureEnrollBody = import_zod8.z.object({
   case_id: Uuid,
@@ -18091,15 +18127,43 @@ var NurtureCampaignEmail = import_zod8.z.object({
   stage: import_zod8.z.string().max(20),
   /** 0-based position in the enrollment's sequence. */
   stepIndex: import_zod8.z.number().int().min(0),
-  consentBlockedHint: NurtureConsentHint.nullable()
+  consentBlockedHint: NurtureConsentHint.nullable(),
+  /**
+   * EL-2d: the row is stuck in 'sending' — claimed more than
+   * NURTURE_NEEDS_REVIEW_AFTER_MINUTES ago with no answer recorded (the
+   * process died mid-send). It may or may not have gone out, so it is NEVER
+   * re-sent automatically: a person chooses "it went out" or "send it again"
+   * (POST /messages/:id/review).
+   */
+  needsReview: import_zod8.z.boolean().default(false),
+  /**
+   * EL-2d: why the scheduled sender will not send this APPROVED email as it
+   * stands; null when nothing is wrong. Derived at read time from the row and
+   * its case — the row itself is left exactly as approved.
+   */
+  sendProblem: NurtureSendProblem.nullable().default(null)
 });
-var NURTURE_AUTOMATIC_SENDING_NOTE = "Automatic sending is not switched on for this office. Approved emails will wait.";
+var NURTURE_AUTO_SEND_OFF_REASONS = Object.freeze({
+  switched_off: "Scheduled sending is not switched on for this office.",
+  killed: "Scheduled sending is switched off for every office right now.",
+  nurture_off: "Nurture campaigns are switched off for this office.",
+  email_off: "Email sending is not connected for this office.",
+  identity_incomplete: "This office's name or phone is not set in Practice info & email identity.",
+  unknown: "The scheduled-sending switches could not be read just now."
+});
+var NURTURE_SEND_PROBLEM_WORDS = Object.freeze({
+  address_changed: "The case's email changed after this was approved, so it will not be sent. Skip it, and start the campaign again for the new address.",
+  no_case: "This email is no longer attached to a case, so it will not be sent."
+});
 var NurtureCampaignResponse = import_zod8.z.object({
   enrollment: TcNurtureEnrollment,
   patientName: import_zod8.z.string().max(200).nullable(),
   // PHI
   emails: import_zod8.z.array(NurtureCampaignEmail),
-  automaticSending: import_zod8.z.boolean()
+  /** EL-2d: is the scheduled sender running for this office right now? */
+  automaticSending: import_zod8.z.boolean(),
+  /** EL-2d: why not, when it is not. */
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null)
 });
 var NurtureOutboxCampaign = import_zod8.z.object({
   enrollment: TcNurtureEnrollment,
@@ -18121,8 +18185,10 @@ var NurtureOutboxResponse = import_zod8.z.object({
   groups: import_zod8.z.array(NurtureOutboxGroup),
   /** EL-2c: library campaigns, grouped per case, sorted by their next planned time. */
   campaigns: import_zod8.z.array(NurtureOutboxCampaign).default([]),
-  /** EL-2c: always false — nothing sends approved emails yet. */
-  automaticSending: import_zod8.z.boolean().default(false)
+  /** EL-2d: is the scheduled sender running for this office right now? (false = approved emails wait) */
+  automaticSending: import_zod8.z.boolean().default(false),
+  /** EL-2d: why not, when it is not. */
+  automaticSendingReason: NurtureAutoSendOffReason.nullable().default(null)
 });
 var NurtureConfigResponse = import_zod8.z.object({
   enabled: import_zod8.z.boolean(),
@@ -21686,11 +21752,17 @@ function odToothText(tooth) {
   MessageStatus,
   NEXT_TOUCH_REQUIRED,
   NURTURE_AUTOMATIC_SENDING_NOTE,
+  NURTURE_AUTO_SEND_OFF_REASONS,
+  NURTURE_AUTO_SEND_ON_NOTE,
+  NURTURE_AUTO_SEND_WINDOW,
   NURTURE_CAPS,
   NURTURE_DEFAULT_INTENSITY,
   NURTURE_EMAIL_BODY_MAX,
   NURTURE_LIBRARY_PROCEDURE_MAX,
+  NURTURE_NEEDS_REVIEW_AFTER_MINUTES,
   NURTURE_PAUSE_PATIENT_REPLIED,
+  NURTURE_SENDER_ACTOR,
+  NURTURE_SEND_PROBLEM_WORDS,
   NURTURE_SEND_WINDOW,
   NURTURE_SMS_STOP_SUFFIX,
   NURTURE_STOP_CASE_TERMINAL,
@@ -21699,6 +21771,7 @@ function odToothText(tooth) {
   NextTouchInput,
   NotesRevisionDetail,
   NurtureApproveAllResponse,
+  NurtureAutoSendOffReason,
   NurtureCadence,
   NurtureCampaignEmail,
   NurtureCampaignResponse,
@@ -21715,6 +21788,8 @@ function odToothText(tooth) {
   NurtureOutboxGroup,
   NurtureOutboxResponse,
   NurtureRescheduleBody,
+  NurtureReviewBody,
+  NurtureSendProblem,
   NurtureStopBody,
   NurtureTrackAvailability,
   NurtureTrackConfig,

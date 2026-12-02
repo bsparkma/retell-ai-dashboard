@@ -35,6 +35,9 @@
  *                    now and comparing the fingerprint with the stored preview:
  *                    nothing in that preview depends on who is looking or on
  *                    the clock, so "would it print differently" is exact.
+ *   additional_notes  (HN-2) the NOTE prints the Additional notes box; its
+ *                    payload carries `additionalNotesDigest` of those lines,
+ *                    the medical-history digest's twin.
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
  */
 
@@ -49,10 +52,10 @@ const STALE_STATES = Object.freeze(['Staged', 'Failed']);
  * Why ONE staged write's stored words are out of date, or null when current.
  *
  * @param {{ kind: string, existingTxDigest: string|null, medicalHistoryDigest: string|null,
- *           preview: string[] }} row  the stored row's digests and preview
+ *           additionalNotesDigest?: string|null, preview: string[] }} row  the stored row's digests and preview
  * @param {{ visit: Record<string, any>, existingTx: object }} ctx  the visit as stored
  *   now (slip and items) and existingTxStore.loadForSend's answer
- * @returns {'existing_tx'|'medical_history'|'handoff'|null}
+ * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|null}
  */
 function staleReason(row, { visit, existingTx }) {
   if (row.kind === 'note' || row.kind === 'router') {
@@ -61,6 +64,11 @@ function staleReason(row, { visit, existingTx }) {
     }
     if (row.kind === 'note' && (row.medicalHistoryDigest || null) !== composer.medicalHistoryDigest(visit.slip)) {
       return 'medical_history';
+    }
+    // HN-2: the Additional notes box, the note only. A row staged before the
+    // box existed carries no digest and stays current while the box is empty.
+    if (row.kind === 'note' && (row.additionalNotesDigest || null) !== composer.additionalNotesDigest(visit.slip)) {
+      return 'additional_notes';
     }
     return null;
   }
@@ -93,7 +101,8 @@ async function staleKinds(pool, visit) {
   // the handoff's preview is already on the visit (stagedWrites).
   const staged = await pool.query(
     `SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,
-            payload->>'medicalHistoryDigest' AS medical_history_digest
+            payload->>'medicalHistoryDigest' AS medical_history_digest,
+            payload->>'additionalNotesDigest' AS additional_notes_digest
        FROM hyg_staged_write
       WHERE visit_id = $1 AND office = $2 AND kind = ANY($3::text[]) AND state = ANY($4::text[])`,
     [visit.visitId, visit.office, CARRIER_KINDS, STALE_STATES]
@@ -112,6 +121,7 @@ async function staleKinds(pool, visit) {
         kind: row.kind,
         existingTxDigest: typeof row.existing_tx_digest === 'string' ? row.existing_tx_digest : null,
         medicalHistoryDigest: typeof row.medical_history_digest === 'string' ? row.medical_history_digest : null,
+        additionalNotesDigest: typeof row.additional_notes_digest === 'string' ? row.additional_notes_digest : null,
         preview: previews.get(row.kind) || [],
       },
       { visit, existingTx }

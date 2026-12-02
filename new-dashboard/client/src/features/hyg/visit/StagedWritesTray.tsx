@@ -74,7 +74,9 @@ const TAP = "min-h-11 rounded-lg border px-3 text-sm font-medium transition-colo
  * which is the half a person actually checks.
  */
 function previewLineClass(line: string): string {
-  return cn(line.startsWith("  ") && "pl-3", line.trim() === "" && "h-3");
+  // `break-words`: an Additional notes paragraph can be one long unbroken run
+  // (HN-2), and it must wrap inside the tray rather than run off an iPad screen.
+  return cn("break-words", line.startsWith("  ") && "pl-3", line.trim() === "" && "h-3");
 }
 
 /**
@@ -86,6 +88,7 @@ const STALE_LABELS: Record<StaleReason, string> = {
   existing_tx: "answers changed",
   medical_history: "medical history changed",
   handoff: "what TC will receive changed",
+  additional_notes: "additional notes changed",
 };
 
 /** The same, as the Send button's reason says it. */
@@ -93,6 +96,7 @@ const STALE_SENTENCES: Record<StaleReason, string> = {
   existing_tx: "the existing-treatment answers changed",
   medical_history: "the medical-history answer changed",
   handoff: "what the treatment coordinator will receive changed",
+  additional_notes: "the Additional notes changed",
 };
 
 const KIND_LABELS: Record<StagedWriteKind, string> = {

@@ -132,7 +132,8 @@ describe("Review campaign", () => {
     const rows = await screen.findAllByTestId("nurture-review-email");
     expect(screen.getByTestId("nurture-auto-send-note").textContent).toContain(NURTURE_AUTOMATIC_SENDING_NOTE);
     expect(screen.getByTestId("nurture-review-progress").textContent).toBe("3 of 10 approved");
-    expect(within(rows[0]).getByTestId("nurture-review-chip").textContent).toBe("Approved, sends Dec 1");
+    // EL-2d (disclosed edit): the brief's wording, "Scheduled for <date>" (was "Approved, sends Dec 1").
+    expect(within(rows[0]).getByTestId("nurture-review-chip").textContent).toBe("Scheduled for Dec 1");
     expect(within(rows[3]).getByTestId("nurture-review-chip").textContent).toBe("Needs approval");
     // Planned times are office time: 2026-12-10 16:00Z is 10:00 AM in Chicago.
     expect(within(rows[3]).getByTestId("nurture-review-planned").textContent).toContain("Thu, Dec 10 · 10:00 AM");
@@ -182,7 +183,8 @@ describe("Review campaign", () => {
     );
     open();
     const rows = await screen.findAllByTestId("nurture-review-email");
-    expect(within(rows[4]).getByTestId("nurture-review-chip").textContent).toBe("Skipped: by a person");
+    // EL-2d (disclosed edit): "Skipped (<reason>)" (was "Skipped: by a person").
+    expect(within(rows[4]).getByTestId("nurture-review-chip").textContent).toBe("Skipped (by a person)");
     expect(within(rows[5]).getByTestId("nurture-review-chip").textContent).toBe("Sent");
     for (const r of [rows[4], rows[5]]) {
       expect(within(r).queryByTestId("nurture-review-approve")).toBeNull();

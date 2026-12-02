@@ -410,6 +410,37 @@ function mapCheckoutRow(r, checkoutScope) {
 /** Outbound statuses that mean the message actually went out. */
 const SENT_STATUSES = Object.freeze(['sent', 'delivered']);
 
+/** Office-time "Nov 30, 2026", for the automatic-send line (the nurture zone). */
+function approvedOn(at) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: require('../../config/tcNurture').timezone(),
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date(at));
+}
+
+/**
+ * (EL-2d) Who a message is shown as sent by. An email the scheduled sender
+ * sent (sent_by = contract.NURTURE_SENDER_ACTOR) reads "Sent automatically ·
+ * approved by <approver> on <date>" — the person who approved it word for
+ * word, not a click that never happened. Still a SYSTEM actor, so AT-2 never
+ * writes "by Sent automatically…" into a chart note.
+ */
+function messageActor(r) {
+  if (r.direction === 'inbound') return { display: 'Patient', email: null, system: false };
+  if (r.sent_by === contract.NURTURE_SENDER_ACTOR) {
+    const at = isoAt(r.approved_at);
+    const who = text(r.approved_by) ?? 'a person';
+    return {
+      display: `Sent automatically · approved by ${who}${at ? ` on ${approvedOn(at)}` : ''}`,
+      email: null,
+      system: true,
+    };
+  }
+  return actorOf(r.sent_by || r.created_by, { system: !(r.sent_by || r.created_by) });
+}
+
 /**
  * tc_messages row → feed item. `pending` (stripped by finalize) marks a message
  * that is not communication that happened yet — an outbound one not sent, or
@@ -421,10 +452,7 @@ const mapMessage = (scopeFor, unlinked) => (r) =>
     rowId: String(r.message_id),
     kind: `${r.channel === 'email' ? 'email' : 'sms'}_${r.direction === 'inbound' ? 'in' : 'out'}`,
     at: isoAt(r.direction === 'outbound' && r.sent_at ? r.sent_at : r.created_at),
-    actor:
-      r.direction === 'inbound'
-        ? { display: 'Patient', email: null, system: false }
-        : actorOf(r.sent_by || r.created_by, { system: !(r.sent_by || r.created_by) }),
+    actor: messageActor(r),
     audience: 'patient_facing',
     direction: r.direction === 'inbound' ? 'inbound' : 'outbound',
     title: unlinked
@@ -442,7 +470,9 @@ const mapMessage = (scopeFor, unlinked) => (r) =>
     pending: r.direction === 'inbound' ? r.status !== 'received' : !SENT_STATUSES.includes(String(r.status)),
   });
 
-const MSG_COLS = 'message_id, case_id, direction, channel, body, subject, status, created_by, sent_by, created_at, sent_at';
+// (EL-2d) approved_by / approved_at: who approved an automatically sent email.
+const MSG_COLS =
+  'message_id, case_id, direction, channel, body, subject, status, created_by, sent_by, created_at, sent_at, approved_by, approved_at';
 
 // ── AT-2: the chart overlay ─────────────────────────────────────────────────
 

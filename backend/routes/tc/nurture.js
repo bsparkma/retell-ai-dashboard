@@ -23,8 +23,16 @@
  *   POST /enrollments/:id/approve-all   every draft of one campaign, one transaction
  *   POST /enrollments/:id/replied       a person records that the patient replied: PAUSE
  * Stop (any reason, any kind of campaign) cancels every waiting email. An
- * approved email WAITS: nothing in EL-2c sends it, and these routes never call
- * sendMessage. The automatic sender is EL-2d.
+ * approved email WAITS for its planned time; these routes never call
+ * sendMessage.
+ *
+ * EL-2d — THE SCHEDULED SENDER is services/tcNurtureSender (a scheduler, not a
+ * route). These routes only SAY what it will do: `automaticSending` and its
+ * reason (state.officeSendState, the sender's own answer), and per email
+ * `needsReview` (stuck in 'sending') and `sendProblem` (approved, but aimed at
+ * an address the case no longer holds). And:
+ *   POST /messages/:messageId/review   { action: mark_sent | send_again } — a
+ *                                       person settles a stuck send
  *
  * NOTHING HERE SENDS. Approving a draft is the ordinary
  * POST /api/tc/messages/:id/send (services/messaging sendMessage), which is
@@ -76,6 +84,10 @@ const emailIdentity = require('../../config/emailIdentity');
 // EL-2c: the library campaign is written in full at Start, by the generator's
 // own renderer + insert (so Start and the #359 catch-up write identical rows).
 const generator = require('../../services/tcNurture/generator');
+// EL-2d: the scheduled sender's office answer and its per-email problem rule —
+// READ here, so the screens say what the sender will do. Nothing here sends.
+const { officeSendState } = require('../../services/tcNurtureSender/state');
+const { sendProblemOf } = require('../../services/tcNurtureSender/sender');
 
 const { z, Uuid, NurtureEnrollBody, NurtureStopBody, LibraryNurtureConfig } = contract;
 
@@ -735,7 +747,8 @@ router.get(
       return { enrollments, tracks };
     });
     if (!out) return notFound(res, 'case');
-    res.json({ success: true, ...contract.NurtureCaseResponse.parse({ enabled, ...out }) });
+    const sending = await automaticSendingOf(req, office);
+    res.json({ success: true, ...contract.NurtureCaseResponse.parse({ enabled, ...out, ...sending }) });
   })
 );
 
@@ -749,15 +762,17 @@ router.get(
     if (!parseBody(res, OfficeOnly, req.query)) return;
     const office = req.tcOffice;
     const enabled = await officeOn(req, office);
+    const now = clock();
     const { groups, campaigns } = await tenantDb.withTenantDb(req, async (q) => {
       // Hand-written drafts, and (EL-2c) library emails that are still
-      // waiting — drafts AND approved ones.
+      // waiting — drafts AND approved ones — and (EL-2d) any still 'sending',
+      // so one stuck after a crash is in front of a person ("needs review").
       const drafts = await q.query(
         `SELECT ${messaging.NURTURE_MESSAGE_COLS.join(', ')}
            FROM tc_messages
           WHERE office_id = $1 AND status = ANY($2) AND enrollment_id IS NOT NULL
           ORDER BY created_at`,
-        [office, [...nurtureStore.WAITING_STATUSES]]
+        [office, [...nurtureStore.WAITING_STATUSES, 'sending']]
       );
       if (!drafts.rows.length) return { groups: [], campaigns: [] };
       const enrollmentIds = [...new Set(drafts.rows.map((d) => d.enrollment_id))];
@@ -768,12 +783,13 @@ router.get(
       );
       const enrollmentOf = new Map(enr.rows.map((r) => [r.enrollment_id, r]));
       const cases = caseIds.length
-        ? await q.query(`SELECT case_id, patient_name FROM tc_cases WHERE office_id = $1 AND case_id = ANY($2)`, [
+        ? await q.query(`SELECT case_id, patient_name, email FROM tc_cases WHERE office_id = $1 AND case_id = ANY($2)`, [
             office,
             caseIds,
           ])
         : { rows: [] };
       const nameOf = new Map(cases.rows.map((r) => [r.case_id, r.patient_name ?? null]));
+      const caseOf = new Map(cases.rows.map((r) => [r.case_id, r]));
       const byTrack = new Map();
       /** @type {Map<string, Array<Record<string, any>>>} */
       const byCampaign = new Map();
@@ -810,7 +826,7 @@ router.get(
           .get(r.enrollment_id)
           .slice()
           .sort((a, b) => plannedMs(a) - plannedMs(b))
-          .map((d) => toCampaignEmail(d, steps));
+          .map((d) => toCampaignEmail(d, steps, caseOf.get(d.case_id) ?? null, now));
         return {
           enrollment: entities[k],
           patientName: nameOf.get(r.case_id) ?? null,
@@ -837,26 +853,41 @@ router.get(
       enabled: adapters.isChannelEnabled(channel, office),
       reason: adapters.channelUnavailableReason(channel, office),
     }));
+    const sending = await automaticSendingOf(req, office);
     res.json({
       success: true,
-      ...contract.NurtureOutboxResponse.parse({ enabled, channels, groups, campaigns, automaticSending: AUTOMATIC_SENDING }),
+      ...contract.NurtureOutboxResponse.parse({ enabled, channels, groups, campaigns, ...sending }),
     });
   })
 );
 
 /**
- * EL-2c: there is NO automatic sender in this slice, for any office. The
- * screens say so in words (contract.NURTURE_AUTOMATIC_SENDING_NOTE).
+ * EL-2d: is the scheduled sender running for this office right now, and if
+ * not, why — the SAME function the sender asks before it touches an office
+ * (services/tcNurtureSender/state.js), for the SESSION tenant. The screens say
+ * it in words (contract.NURTURE_AUTOMATIC_SENDING_NOTE when off).
+ * @returns {Promise<{ automaticSending: boolean, automaticSendingReason: string|null }>}
  */
-const AUTOMATIC_SENDING = false;
+async function automaticSendingOf(req, office) {
+  const s = await officeSendState(registry, sessionTenantSlug(req), office);
+  return { automaticSending: s.on, automaticSendingReason: s.on ? null : s.reason };
+}
 
-/** One tc_messages row (NURTURE_MESSAGE_COLS) → a campaign email, with its step. */
-function toCampaignEmail(d, steps) {
+/**
+ * One tc_messages row (NURTURE_MESSAGE_COLS) → a campaign email, with its step
+ * and (EL-2d) whether it needs a person: stuck in 'sending' (needsReview), or
+ * approved but not sendable as it stands (sendProblem, from its case).
+ * @param {Record<string, any>} d @param {ReadonlyArray<{ touch: string }>} steps
+ * @param {Record<string, any>|null} tcCase @param {Date} now
+ */
+function toCampaignEmail(d, steps, tcCase, now) {
   return {
     message: messaging.toMessage(d),
     stage: d.touch_key,
     stepIndex: Math.max(0, nurtureStore.stepIndexOf(steps, d.touch_key)),
     consentBlockedHint: d.consent_blocked_hint ?? null,
+    needsReview: messaging.isStuckSending(d, now),
+    sendProblem: d.status === 'scheduled' ? sendProblemOf(d, tcCase) : null,
   };
 }
 
@@ -866,6 +897,8 @@ router.get(
   '/enrollments/:id/campaign',
   h(async (req, res) => {
     if (!parseBody(res, OfficeOnly, req.query)) return;
+    const now = clock();
+    const sending = await automaticSendingOf(req, req.tcOffice);
     const out = await tenantDb.withTenantDb(req, async (q) => {
       const e = await loadOwned(q, req, res);
       if (!e) return null;
@@ -877,19 +910,20 @@ router.get(
           [e.office_id, e.enrollment_id]
         )
       ).rows;
-      const c = await q.query(`SELECT case_id, patient_name FROM tc_cases WHERE office_id = $1 AND case_id = $2`, [
+      const c = await q.query(`SELECT case_id, patient_name, email FROM tc_cases WHERE office_id = $1 AND case_id = $2`, [
         e.office_id,
         e.case_id,
       ]);
-      const emails = rows.map((d) => toCampaignEmail(d, steps)).sort((a, b) => a.stepIndex - b.stepIndex);
+      const tcCase = c.rows.length ? c.rows[0] : null;
+      const emails = rows.map((d) => toCampaignEmail(d, steps, tcCase, now)).sort((a, b) => a.stepIndex - b.stepIndex);
       const [enrollment] = await nurtureStore.toEnrollments(q, e.office_id, [e]);
       return {
         office: e.office_id,
         body: contract.NurtureCampaignResponse.parse({
           enrollment,
-          patientName: c.rows.length ? c.rows[0].patient_name ?? null : null,
+          patientName: tcCase ? tcCase.patient_name ?? null : null,
           emails,
-          automaticSending: AUTOMATIC_SENDING,
+          ...sending,
         }),
       };
     });
@@ -939,6 +973,20 @@ router.post(
     const body = parseBody(res, contract.NurtureRescheduleBody, req.body);
     if (!body) return;
     const message = await messaging.rescheduleNurtureEmail(req, req.tcOffice, id, body);
+    res.json({ success: true, message });
+  })
+);
+
+// EL-2d: a person settles an email stuck in 'sending' (the process died after
+// the claim). Never automatic. { action: 'mark_sent' | 'send_again' }.
+router.post(
+  '/messages/:messageId/review',
+  m(async (req, res) => {
+    const id = messageIdOf(req, res);
+    if (!id) return;
+    const body = parseBody(res, contract.NurtureReviewBody, req.body);
+    if (!body) return;
+    const message = await messaging.resolveStuckNurtureEmail(req, req.tcOffice, id, body.action);
     res.json({ success: true, message });
   })
 );

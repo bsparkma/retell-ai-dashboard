@@ -14824,6 +14824,8 @@ var require_zod = __commonJS({
 var contract_entry_exports = {};
 __export(contract_entry_exports, {
   ADDENDUM_TEXT_MAX: () => ADDENDUM_TEXT_MAX,
+  ADDITIONAL_NOTES_HEADING: () => ADDITIONAL_NOTES_HEADING,
+  ADDITIONAL_NOTES_MAX: () => ADDITIONAL_NOTES_MAX,
   AddendumCreateRequestSchema: () => AddendumCreateRequestSchema,
   AddendumSendRequestSchema: () => AddendumSendRequestSchema,
   AddendumStateSchema: () => AddendumStateSchema,
@@ -14836,6 +14838,7 @@ __export(contract_entry_exports, {
   CheckoutSendSchema: () => CheckoutSendSchema,
   CollectAtCheckoutIdSchema: () => CollectAtCheckoutIdSchema,
   CollectAtCheckoutSchema: () => CollectAtCheckoutSchema,
+  DEFAULT_HYG_NOTE_LINE_PLACEMENT: () => DEFAULT_HYG_NOTE_LINE_PLACEMENT,
   DONE_TODAY_OPTIONS: () => DONE_TODAY_OPTIONS,
   DRAFT_VISIT_TYPES: () => DRAFT_VISIT_TYPES,
   DX_LABELS: () => DX_LABELS,
@@ -14873,6 +14876,8 @@ __export(contract_entry_exports, {
   HYG_DAY_SCOPES: () => HYG_DAY_SCOPES,
   HYG_ERROR_CODES: () => HYG_ERROR_CODES,
   HYG_NOTE_LINE_MAX: () => HYG_NOTE_LINE_MAX,
+  HYG_NOTE_LINE_PLACEMENTS: () => HYG_NOTE_LINE_PLACEMENTS,
+  HYG_NOTE_LINE_PLACEMENT_LABELS: () => HYG_NOTE_LINE_PLACEMENT_LABELS,
   HYG_NOTE_LINE_PROBLEM_MESSAGES: () => HYG_NOTE_LINE_PROBLEM_MESSAGES,
   HYG_NOTE_LINE_SUGGESTIONS: () => HYG_NOTE_LINE_SUGGESTIONS,
   HYG_NOTE_LINE_TRIGGERS: () => HYG_NOTE_LINE_TRIGGERS,
@@ -14894,6 +14899,7 @@ __export(contract_entry_exports, {
   HygErrorSchema: () => HygErrorSchema,
   HygIdentitySchema: () => HygIdentitySchema,
   HygIdentityStateSchema: () => HygIdentityStateSchema,
+  HygNoteLinePlacementSchema: () => HygNoteLinePlacementSchema,
   HygNoteLineSaveRequestSchema: () => HygNoteLineSaveRequestSchema,
   HygNoteLineSaveResponseSchema: () => HygNoteLineSaveResponseSchema,
   HygNoteLineStateSchema: () => HygNoteLineStateSchema,
@@ -15066,6 +15072,8 @@ __export(contract_entry_exports, {
   XRAY_OPTIONS: () => XRAY_OPTIONS,
   YesNoSchema: () => YesNoSchema,
   ZodError: () => import_zod11.ZodError,
+  additionalNotesBody: () => additionalNotesBody,
+  additionalNotesLines: () => additionalNotesLines,
   bleedSupPlaqCalcBits: () => bleedSupPlaqCalcBits,
   chartingOrder: () => chartingOrder,
   collectAtCheckoutLabels: () => collectAtCheckoutLabels,
@@ -15108,6 +15116,7 @@ __export(contract_entry_exports, {
   medicalHistoryLine: () => medicalHistoryLine,
   normalizePerioChart: () => normalizePerioChart,
   normalizeSignInId: () => normalizeSignInId,
+  noteLinePlacementFallsBack: () => noteLinePlacementFallsBack,
   noteLineTextProblem: () => noteLineTextProblem,
   odToothText: () => odToothText,
   onNoteLines: () => onNoteLines,
@@ -15136,6 +15145,7 @@ __export(contract_entry_exports, {
   perioUnreadableList: () => perioUnreadableList,
   perioUnreadableRef: () => perioUnreadableRef,
   pickOne: () => pickOne,
+  placementOf: () => placementOf,
   planPerioSend: () => planPerioSend,
   primaryToNumber: () => primaryToNumber,
   recordsNeededFor: () => recordsNeededFor,
@@ -15235,14 +15245,34 @@ var HYG_NOTE_LINE_PROBLEM_MESSAGES = {
   HYG_NOTE_LINE_CONTROL_CHAR: "Keep it to one line, with no line breaks or tabs.",
   HYG_NOTE_LINE_NOT_ASCII: "Use plain keyboard characters only. Curly quotes, long dashes and symbols are not kept the same in Open Dental."
 };
+var HygNoteLinePlacementSchema = import_zod2.z.enum([
+  "under_assessment",
+  "under_assessment_spaced",
+  "same_line",
+  "above_plan"
+]);
+var HYG_NOTE_LINE_PLACEMENTS = HygNoteLinePlacementSchema.options;
+var DEFAULT_HYG_NOTE_LINE_PLACEMENT = "under_assessment";
+var HYG_NOTE_LINE_PLACEMENT_LABELS = {
+  under_assessment: "Under the assessment line",
+  under_assessment_spaced: "Under the assessment line, with a blank line above",
+  same_line: "Same line, after Findings",
+  above_plan: "Just above the plan line"
+};
+function placementOf(line) {
+  return line.placement ?? DEFAULT_HYG_NOTE_LINE_PLACEMENT;
+}
 var OfficeNoteLineSchema = import_zod2.z.object({
   trigger: HygNoteLineTriggerSchema,
-  text: import_zod2.z.string().min(1).max(HYG_NOTE_LINE_MAX)
+  text: import_zod2.z.string().min(1).max(HYG_NOTE_LINE_MAX),
+  placement: HygNoteLinePlacementSchema.default(DEFAULT_HYG_NOTE_LINE_PLACEMENT)
 }).strict();
 var HygNoteLineStateSchema = import_zod2.z.object({
   trigger: HygNoteLineTriggerSchema,
   text: import_zod2.z.string().max(HYG_NOTE_LINE_MAX),
   enabled: import_zod2.z.boolean(),
+  /** HN-1b. `under_assessment` for an unsaved row, as for every row saved before placement existed. */
+  placement: HygNoteLinePlacementSchema,
   saved: import_zod2.z.boolean(),
   updatedAt: import_zod2.z.string().nullable(),
   updatedBy: import_zod2.z.string().nullable()
@@ -15254,7 +15284,8 @@ var HygNoteLinesResponseSchema = import_zod2.z.object({
 });
 var HygNoteLineSaveRequestSchema = import_zod2.z.object({
   text: import_zod2.z.string().max(HYG_NOTE_LINE_MAX),
-  enabled: import_zod2.z.boolean()
+  enabled: import_zod2.z.boolean(),
+  placement: HygNoteLinePlacementSchema.default(DEFAULT_HYG_NOTE_LINE_PLACEMENT)
 }).strict();
 var HygNoteLineSaveResponseSchema = import_zod2.z.object({
   success: import_zod2.z.literal(true),
@@ -15262,7 +15293,7 @@ var HygNoteLineSaveResponseSchema = import_zod2.z.object({
   line: HygNoteLineStateSchema
 });
 function onNoteLines(lines) {
-  return lines.filter((l) => l.enabled && l.text.trim().length > 0).map((l) => ({ trigger: l.trigger, text: l.text }));
+  return lines.filter((l) => l.enabled && l.text.trim().length > 0).map((l) => ({ trigger: l.trigger, text: l.text, placement: placementOf(l) }));
 }
 function sampleDoneTodayFor(lines) {
   const CHIP = {
@@ -15280,6 +15311,36 @@ function sampleDoneTodayFor(lines) {
   };
   const on = new Set(lines.map((l) => l.trigger));
   return HYG_NOTE_LINE_TRIGGERS.filter((t) => on.has(t)).map((t) => CHIP[t]);
+}
+
+// shared/hyg/additionalNotes.ts
+var ADDITIONAL_NOTES_HEADING = "Additional notes:";
+function additionalNotesBody(text) {
+  if (typeof text !== "string" || text.trim() === "") return [];
+  const raw = text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+$/, ""));
+  const body = [];
+  let blanks = 0;
+  const flushBlanks = () => {
+    const keep = blanks >= 3 ? 1 : blanks;
+    for (let i = 0; i < keep; i += 1) body.push("");
+    blanks = 0;
+  };
+  for (const l of raw) {
+    if (l === "") {
+      blanks += 1;
+      continue;
+    }
+    if (body.length > 0) flushBlanks();
+    else blanks = 0;
+    body.push(l);
+  }
+  return body;
+}
+function additionalNotesLines(text, previous) {
+  const body = additionalNotesBody(text);
+  if (body.length === 0) return [];
+  const gap = previous === void 0 || previous.trim() === "" ? [] : [""];
+  return [...gap, ADDITIONAL_NOTES_HEADING, ...body];
 }
 
 // shared/hyg/noteTemplates.ts
@@ -15914,20 +15975,49 @@ function officeLinesFor(input, rendered) {
     const key = sentenceKey(text);
     if (!key || said.has(key)) continue;
     said.add(key);
-    out.push(`${CONTINUATION}${text}`);
+    out.push({ text, placement: placementOf(line) });
   }
   return out;
 }
-function officeLinesAt(template, lineEnds) {
+function assessmentIndex(template) {
+  return template.lines.findIndex((l) => l.t === "assessment");
+}
+function stopIndex(template) {
   const lines = template.lines;
-  const assessment2 = lines.findIndex((l) => l.t === "assessment");
-  if (assessment2 >= 0) return lineEnds[assessment2];
-  let stop = lines.findIndex((l) => l.t === "plan");
-  if (stop < 0) stop = lines.findIndex((l) => l.t === "free" && l.field === "rtc");
+  const plan = lines.findIndex((l) => l.t === "plan");
+  if (plan >= 0) return plan;
+  return lines.findIndex((l) => l.t === "free" && l.field === "rtc");
+}
+function endOfBodyAt(template, lineEnds) {
+  const lines = template.lines;
+  const stop = stopIndex(template);
   if (stop < 0) return lineEnds[lines.length - 1] ?? 0;
   let i = stop - 1;
   while (i >= 0 && lines[i].t === "blank") i -= 1;
   return i >= 0 ? lineEnds[i] : 0;
+}
+function noteLinePlacementFallsBack(visitType) {
+  return assessmentIndex(NOTE_TEMPLATES[visitType]) < 0;
+}
+function placeOfficeLines(out, template, lineEnds, office) {
+  const indented = (p) => office.filter((l) => l.placement === p).map((l) => `${CONTINUATION}${l.text}`);
+  const a = assessmentIndex(template);
+  if (a < 0) {
+    out.splice(endOfBodyAt(template, lineEnds), 0, ...office.map((l) => `${CONTINUATION}${l.text}`));
+    return;
+  }
+  const abovePlan = indented("above_plan");
+  if (abovePlan.length > 0) {
+    const stop = stopIndex(template);
+    const at = stop > 0 ? lineEnds[stop - 1] : stop === 0 ? 0 : out.length;
+    out.splice(at, 0, ...abovePlan);
+  }
+  const under = indented("under_assessment");
+  const spaced = indented("under_assessment_spaced");
+  const below = [...under, ...spaced.length > 0 ? ["", ...spaced] : []];
+  if (below.length > 0) out.splice(lineEnds[a], 0, ...below);
+  const same = office.filter((l) => l.placement === "same_line").map((l) => l.text);
+  if (same.length > 0) out[lineEnds[a] - 1] = [out[lineEnds[a] - 1], ...same].join("  ");
 }
 function labelled(label, value) {
   return `${label}: ${value}`;
@@ -15947,7 +16037,8 @@ function renderVisitNote(input) {
     lineEnds.push(out.length);
   }
   const office = officeLinesFor(input, out);
-  if (office.length > 0) out.splice(officeLinesAt(template, lineEnds), 0, ...office);
+  if (office.length > 0) placeOfficeLines(out, template, lineEnds, office);
+  out.push(...additionalNotesLines(input.additionalNotes, out[out.length - 1]));
   return out;
   function renderLine(l) {
     switch (l.t) {
@@ -16902,6 +16993,7 @@ function paDetailsLine(slip) {
   const text = paDetailsText(slip);
   return text ? `PA details: ${text}` : null;
 }
+var ADDITIONAL_NOTES_MAX = 2e4;
 var MEDICAL_HISTORY_MAX = 1e3;
 var MedicalHistorySchema = import_zod6.z.discriminatedUnion("status", [
   import_zod6.z.object({ status: import_zod6.z.literal("no_changes") }).strict(),
@@ -17045,7 +17137,19 @@ var HygSlipSchema = import_zod6.z.object({
    * under X-rays taken. Defaulted for the same load-bearing reason as above.
    * Prints only through `paDetailsLine`, which also requires PAs to be picked.
    */
-  paDetails: import_zod6.z.string().max(PA_DETAILS_MAX).default("")
+  paDetails: import_zod6.z.string().max(PA_DETAILS_MAX).default(""),
+  /**
+   * HN-2: the hygienist's long free-form notes about the patient. Prints at
+   * the END of the chart note, under "Additional notes:" (additionalNotes.ts),
+   * on every visit type — and nowhere else: not the Router, not the TC
+   * handoff, not the checkout card.
+   *
+   * Defaulted for the same load-bearing reason as above: a slip saved before
+   * this field parses and gains "". Over the cap is a REFUSAL naming the
+   * field (400 INVALID_BODY), never a truncation — what she wrote is either
+   * stored whole or not stored.
+   */
+  additionalNotes: import_zod6.z.string().max(ADDITIONAL_NOTES_MAX, `Additional notes can be at most ${ADDITIONAL_NOTES_MAX.toLocaleString("en-US")} characters`).default("")
 }).strict().superRefine((slip, ctx) => {
   const problem = srpQuadsProblem(slip.visitType, slip.srpQuads);
   if (problem) ctx.addIssue({ code: "custom", path: ["srpQuads"], message: problem });
@@ -17076,7 +17180,8 @@ function emptySlip() {
     medicalHistory: null,
     collectAtCheckout: emptyCollectAtCheckout(),
     srpQuads: [],
-    paDetails: ""
+    paDetails: "",
+    additionalNotes: ""
   };
 }
 function slipNoteField(slip, id) {
@@ -17139,9 +17244,10 @@ var StagedWriteSchema = import_zod6.z.object({
    *   medical_history  the medical-history answer changed (note only)
    *   handoff          what TC would receive changed: the items, the records,
    *                    the existing answers or the collect-at-checkout list
+   *   additional_notes the Additional notes box changed (note only, HN-2)
    * Absent whenever the flag is false, and from a server that predates it.
    */
-  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff"]).optional()
+  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff", "additional_notes"]).optional()
 });
 var ExistingTxSaveViewSchema = ExistingTxSaveResponseSchema.extend({
   stagedWrites: import_zod6.z.array(StagedWriteSchema)
@@ -18786,6 +18892,8 @@ function odToothText(tooth) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   ADDENDUM_TEXT_MAX,
+  ADDITIONAL_NOTES_HEADING,
+  ADDITIONAL_NOTES_MAX,
   AddendumCreateRequestSchema,
   AddendumSendRequestSchema,
   AddendumStateSchema,
@@ -18798,6 +18906,7 @@ function odToothText(tooth) {
   CheckoutSendSchema,
   CollectAtCheckoutIdSchema,
   CollectAtCheckoutSchema,
+  DEFAULT_HYG_NOTE_LINE_PLACEMENT,
   DONE_TODAY_OPTIONS,
   DRAFT_VISIT_TYPES,
   DX_LABELS,
@@ -18835,6 +18944,8 @@ function odToothText(tooth) {
   HYG_DAY_SCOPES,
   HYG_ERROR_CODES,
   HYG_NOTE_LINE_MAX,
+  HYG_NOTE_LINE_PLACEMENTS,
+  HYG_NOTE_LINE_PLACEMENT_LABELS,
   HYG_NOTE_LINE_PROBLEM_MESSAGES,
   HYG_NOTE_LINE_SUGGESTIONS,
   HYG_NOTE_LINE_TRIGGERS,
@@ -18856,6 +18967,7 @@ function odToothText(tooth) {
   HygErrorSchema,
   HygIdentitySchema,
   HygIdentityStateSchema,
+  HygNoteLinePlacementSchema,
   HygNoteLineSaveRequestSchema,
   HygNoteLineSaveResponseSchema,
   HygNoteLineStateSchema,
@@ -19028,6 +19140,8 @@ function odToothText(tooth) {
   XRAY_OPTIONS,
   YesNoSchema,
   ZodError,
+  additionalNotesBody,
+  additionalNotesLines,
   bleedSupPlaqCalcBits,
   chartingOrder,
   collectAtCheckoutLabels,
@@ -19070,6 +19184,7 @@ function odToothText(tooth) {
   medicalHistoryLine,
   normalizePerioChart,
   normalizeSignInId,
+  noteLinePlacementFallsBack,
   noteLineTextProblem,
   odToothText,
   onNoteLines,
@@ -19098,6 +19213,7 @@ function odToothText(tooth) {
   perioUnreadableList,
   perioUnreadableRef,
   pickOne,
+  placementOf,
   planPerioSend,
   primaryToNumber,
   recordsNeededFor,

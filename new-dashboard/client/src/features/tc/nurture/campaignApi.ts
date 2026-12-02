@@ -23,6 +23,7 @@ import {
   NurtureOutboxResponse,
   NurtureRescheduleBody,
   TcNurtureEnrollment,
+  type NurtureReviewBody,
   type NurtureLibraryVariant,
   type NurtureTrackKey,
 } from "@shared/tc/nurture";
@@ -120,6 +121,17 @@ export async function approveNurtureEmail(
 /** Approved → draft again (so it can be edited, or sent by hand). */
 export async function unapproveNurtureEmail(office: OfficeId, messageId: string): Promise<TcMessage> {
   const res = await tcRequest<unknown>(`/tc/nurture/messages/${messageId}/unapprove`, { office, method: "POST", body: {} });
+  return MessageResponse.parse(res).message;
+}
+
+/**
+ * EL-2d: a person settles an email stuck in "sending" (the send died after
+ * its claim). "mark_sent" = it went out; "send_again" = back to a draft, to
+ * approve again or send by hand. Never automatic.
+ */
+export async function reviewStuckNurtureEmail(office: OfficeId, messageId: string, action: NurtureReviewBody["action"]): Promise<TcMessage> {
+  const body: NurtureReviewBody = { action };
+  const res = await tcRequest<unknown>(`/tc/nurture/messages/${messageId}/review`, { office, method: "POST", body });
   return MessageResponse.parse(res).message;
 }
 

@@ -3,12 +3,13 @@
 /**
  * The per-office settings in office_setting, and how each one's per-office
  * entries are judged: the ten MT-2 moved from platform_setting, then (SP-1a)
- * tc_referral_secure_page_enabled, which was born in office_setting and never
- * had a platform_setting map (so the MT-2a backfill does not name it).
+ * tc_referral_secure_page_enabled and (EL-2d) tc_nurture_send_enabled, which
+ * were born in office_setting and never had a platform_setting map (so the
+ * MT-2a backfill does not name them).
  *
  * The CLOSED vocabulary is enforced twice: here, and by the CHECK in the
- * newest control migration that sets it (migrations/1789900000000_referral_
- * secure_page_control.js). officeSettingsSeed.test.js pins that the two lists
+ * newest control migration that sets it (migrations/1790000000000_tc_nurture_
+ * send_control.js, EL-2d). officeSettingsSeed.test.js pins that the two lists
  * are the same.
  *
  * NOT HERE, DELIBERATELY: tc_email_enabled, tc_sms_enabled and
@@ -63,6 +64,9 @@ const KIND = Object.freeze({
   // SP-1a: the secure referral page, per office. Same factory and rules as
   // tc_referral_patient_email_enabled (config/tcOfficeSwitch.js).
   tc_referral_secure_page_enabled: 'switch',
+  // EL-2d: the scheduled nurture sender, per office. ON only for a literal
+  // true, like tc_nurture_enabled (config/tcNurtureSend.js); no env turns it on.
+  tc_nurture_send_enabled: 'on',
 });
 
 const OFFICE_SETTING_KEYS = Object.freeze(Object.keys(KIND));
