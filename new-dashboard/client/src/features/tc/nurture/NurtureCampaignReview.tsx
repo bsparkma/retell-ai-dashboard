@@ -10,15 +10,21 @@
  * Change its date, Skip it, or Unapprove it (an approved email must be
  * unapproved before it can be edited or sent by hand).
  *
- * HONEST: there is no automatic sender yet, so the screen says so in words —
- * an approved email waits. Nothing on this screen sends anything.
+ * EL-2d: the line at the top says what scheduled sending will do for this
+ * office — "Next email: <date>" while it runs, or, plainly, that approved
+ * emails will NOT send by themselves while it does not. Each email's chip is
+ * one of: Needs approval · Scheduled for <date> · Sent automatically <date
+ * time> · Skipped (<reason>) · Failed (<reason>) · Needs review. A "needs
+ * review" email (its send died after it was claimed) offers a person the two
+ * honest choices: it went out, or send it again. Nothing on this screen sends
+ * anything.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CalendarClock, Check, CheckCheck, Eye, EyeOff, Info, Loader2, Pencil, SkipForward, Undo2 } from "lucide-react";
+import { AlertTriangle, CalendarClock, Check, CheckCheck, Eye, EyeOff, Info, Loader2, Pencil, RotateCcw, SkipForward, Undo2 } from "lucide-react";
 import type { OfficeId } from "@shared/tc/contract";
 import {
-  NURTURE_AUTOMATIC_SENDING_NOTE,
+  NURTURE_SEND_PROBLEM_WORDS,
   NURTURE_TRACKS,
   nurtureEmailTextProblem,
   type NurtureCampaignEmail,
@@ -37,13 +43,16 @@ import {
   approveNurtureEmail,
   getNurtureCampaign,
   rescheduleNurtureEmail,
+  reviewStuckNurtureEmail,
   unapproveNurtureEmail,
   skipNurtureDraft,
 } from "./campaignApi";
 import {
   LIBRARY_TONE_LABEL,
   REVIEW_CHIP_TONE,
+  autoSendLine,
   checkPickedTime,
+  nextApprovedAt,
   nurtureErrorText,
   officeDateTimeParts,
   plannedLabel,
@@ -152,13 +161,29 @@ export function NurtureCampaignReview({ office, enrollmentId, open, onOpenChange
           </DialogDescription>
         </DialogHeader>
 
-        <p
-          className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
-          data-testid="nurture-auto-send-note"
-        >
-          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-          {NURTURE_AUTOMATIC_SENDING_NOTE}
-        </p>
+        {(() => {
+          // EL-2d: what scheduled sending will do for this office. Until the
+          // campaign loads, the safe sentence (it is not running).
+          const line = autoSendLine(
+            data ? data.automaticSending : false,
+            data ? data.automaticSendingReason : null,
+            data ? nextApprovedAt(data.emails) : null
+          );
+          return (
+            <p
+              className={`flex items-start gap-2 rounded-md border px-3 py-2 text-sm ${
+                line.on
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200"
+                  : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+              }`}
+              data-testid="nurture-auto-send-note"
+              data-on={line.on ? "true" : "false"}
+            >
+              <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+              {line.text}
+            </p>
+          );
+        })()}
 
         {error ? (
           <div className="flex items-center gap-2 text-sm text-red-600 dark:text-red-400">
@@ -247,6 +272,20 @@ export function NurtureCampaignReview({ office, enrollmentId, open, onOpenChange
                   onEdit={(body, subject) =>
                     save(x.message.messageId, () => editDraft(office, x.message.messageId, { body, subject }), "Saved.")
                   }
+                  onMarkSent={() =>
+                    void run(
+                      x.message.messageId,
+                      () => reviewStuckNurtureEmail(office, x.message.messageId, "mark_sent"),
+                      "Marked as sent. Nothing was sent again."
+                    )
+                  }
+                  onSendAgain={() =>
+                    void run(
+                      x.message.messageId,
+                      () => reviewStuckNurtureEmail(office, x.message.messageId, "send_again"),
+                      "Back to a draft. Approve it again, or send it by hand from the Messages tab."
+                    )
+                  }
                 />
               ))}
             </ol>
@@ -274,6 +313,8 @@ function EmailRow({
   onSkip,
   onReschedule,
   onEdit,
+  onMarkSent,
+  onSendAgain,
 }: {
   office: OfficeId;
   email: NurtureCampaignEmail;
@@ -288,6 +329,10 @@ function EmailRow({
   onReschedule: (when: { date: string; time: string }) => Promise<void>;
   /** Resolves on success; REJECTS with the server's refusal, which the form shows inline. */
   onEdit: (body: string, subject: string) => Promise<void>;
+  /** EL-2d: a stuck send — it did go out. */
+  onMarkSent: () => void;
+  /** EL-2d: a stuck send — back to a draft. */
+  onSendAgain: () => void;
 }) {
   const m = email.message;
   const [mode, setMode] = useState<"none" | "edit" | "date">("none");
@@ -408,13 +453,33 @@ function EmailRow({
           · <CalendarClock className="h-3 w-3" aria-hidden /> {plannedLabel(m.scheduledFor)}
         </span>
         <span
-          className={`ml-auto rounded-full border px-2 py-0.5 font-medium ${CHIP_CLASS[REVIEW_CHIP_TONE[m.status]]}`}
+          className={`ml-auto rounded-full border px-2 py-0.5 font-medium ${
+            CHIP_CLASS[email.needsReview ? "attention" : REVIEW_CHIP_TONE[m.status]]
+          }`}
           data-testid="nurture-review-chip"
         >
-          {reviewChipText(m)}
+          {reviewChipText(m, email.needsReview)}
         </span>
       </div>
       <p className="mt-1 text-sm font-semibold text-foreground">{m.subject}</p>
+      {email.sendProblem && (
+        <p
+          className="mt-1 flex items-start gap-1.5 rounded-md border border-red-300 bg-red-50 px-2 py-1.5 text-xs text-red-900 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200"
+          data-testid="nurture-review-send-problem"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          {NURTURE_SEND_PROBLEM_WORDS[email.sendProblem]}
+        </p>
+      )}
+      {email.needsReview && (
+        <p
+          className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+          data-testid="nurture-review-needs-review"
+        >
+          This email started sending and the answer never came back, so it may or may not have gone out. It will not
+          be sent again on its own. Check the patient's inbox or the email log, then choose.
+        </p>
+      )}
 
       {mode === "edit" ? (
         <div className="mt-2 space-y-2" data-testid="nurture-review-edit-form">
@@ -522,6 +587,16 @@ function EmailRow({
         <Button size="sm" variant="ghost" className="gap-1" onClick={() => void togglePreview()} data-testid="nurture-review-preview-toggle">
           {showPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />} {showPreview ? "Hide email" : "Show email"}
         </Button>
+        {email.needsReview && (
+          <>
+            <Button size="sm" variant="outline" className="gap-1" disabled={working} onClick={onMarkSent} data-testid="nurture-review-mark-sent">
+              <Check className="h-3.5 w-3.5" /> It went out
+            </Button>
+            <Button size="sm" variant="outline" className="gap-1" disabled={working} onClick={onSendAgain} data-testid="nurture-review-send-again">
+              <RotateCcw className="h-3.5 w-3.5" /> Send again
+            </Button>
+          </>
+        )}
         {m.status === "scheduled" && (
           <span className="mr-1 text-xs text-muted-foreground" data-testid="nurture-review-unapprove-hint">
             Unapprove to edit it or send it by hand.

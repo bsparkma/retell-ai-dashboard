@@ -29,8 +29,12 @@
  * and approved up front, so it is listed per CASE ("Library campaigns"): its
  * waiting emails by planned time, how many still need approval, and a Review
  * button that opens the campaign's Review screen. Approving there marks the
- * text approved — it does NOT send. Automatic sending is not switched on, and
- * the section says so.
+ * text approved — it does NOT send from here. (EL-2d) The section's first
+ * line says what scheduled sending will do for this office: "Next email:
+ * <date>" while it runs, or, plainly, that approved emails will NOT send by
+ * themselves while it does not. Each email's chip says where it stands, and a
+ * send that died after its claim reads "Needs review" until a person settles
+ * it on the Review screen.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "wouter";
@@ -40,8 +44,8 @@ import type { OfficeId } from "@shared/tc/contract";
 import type { MessageChannel } from "@shared/tc/messaging";
 import type { EmailLibraryCatalogResponse } from "@shared/tc/emailLibrary";
 import {
-  NURTURE_AUTOMATIC_SENDING_NOTE,
   NURTURE_TRACKS,
+  type NurtureAutoSendOffReason,
   parseLibraryTemplateId,
   type NurtureOutboxCampaign,
   type NurtureOutboxDraft,
@@ -63,6 +67,7 @@ import { adapterReasonCopy, CHANNEL_LABEL } from "../messaging/copy";
 import { getNurtureOutbox, skipNurtureDraft } from "./campaignApi";
 import {
   approveErrorText,
+  autoSendLine,
   HINT_COPY,
   LIBRARY_TONE_LABEL,
   nurtureErrorText,
@@ -291,7 +296,13 @@ function OutboxBody({
       ))}
 
       {campaigns.length > 0 && (
-        <LibraryCampaigns campaigns={campaigns} catalog={catalog} onReview={onReview} />
+        <LibraryCampaigns
+          campaigns={campaigns}
+          catalog={catalog}
+          onReview={onReview}
+          automaticSending={data.automaticSending}
+          automaticSendingReason={data.automaticSendingReason}
+        />
       )}
 
       {data.groups.length === 0 ? (
@@ -343,21 +354,40 @@ function LibraryCampaigns({
   campaigns,
   catalog,
   onReview,
+  automaticSending,
+  automaticSendingReason,
 }: {
   campaigns: NurtureOutboxCampaign[];
   catalog: EmailLibraryCatalogResponse | null;
   onReview: (enrollmentId: string) => void;
+  automaticSending: boolean;
+  automaticSendingReason: NurtureAutoSendOffReason | null;
 }) {
+  // The earliest APPROVED email across every campaign listed here.
+  let next: string | null = null;
+  for (const c of campaigns) {
+    for (const x of c.emails) {
+      if (x.message.status === "scheduled" && x.message.scheduledFor && (next === null || Date.parse(x.message.scheduledFor) < Date.parse(next))) {
+        next = x.message.scheduledFor;
+      }
+    }
+  }
+  const line = autoSendLine(automaticSending, automaticSendingReason, next);
   return (
     <div className="space-y-2" data-testid="outbox-library-campaigns">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Library campaigns</h3>
       </div>
       <p
-        className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+        className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${
+          line.on
+            ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200"
+            : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+        }`}
         data-testid="outbox-auto-send-note"
+        data-on={line.on ? "true" : "false"}
       >
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {NURTURE_AUTOMATIC_SENDING_NOTE}
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {line.text}
       </p>
       {campaigns.map((c) => {
         const e = c.enrollment;
@@ -395,7 +425,20 @@ function LibraryCampaigns({
                   <span className="text-muted-foreground">{plannedLabel(x.message.scheduledFor)}</span>
                   <span className="text-muted-foreground">· {libraryStageLabel(catalog, x.stage)}</span>
                   <span className="min-w-0 flex-1 truncate font-medium text-foreground">{x.message.subject}</span>
-                  <span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">{reviewChipText(x.message)}</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 ${
+                      x.needsReview || x.sendProblem
+                        ? "border-amber-400 text-amber-800 dark:text-amber-300"
+                        : "border-border text-muted-foreground"
+                    }`}
+                    data-testid="outbox-campaign-email-chip"
+                  >
+                    {x.sendProblem === "address_changed"
+                      ? "Will not send: the case's email changed"
+                      : x.sendProblem === "no_case"
+                        ? "Will not send: no case"
+                        : reviewChipText(x.message, x.needsReview)}
+                  </span>
                 </li>
               ))}
               {c.emails.length > 3 && (

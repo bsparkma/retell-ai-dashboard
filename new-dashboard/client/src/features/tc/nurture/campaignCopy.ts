@@ -5,7 +5,12 @@
  */
 import { MessageBlockCode, type MessageSkipReason, type MessageStatus, type TcMessage } from "@shared/tc/messaging";
 import {
+  NURTURE_AUTO_SEND_OFF_REASONS,
+  NURTURE_AUTO_SEND_ON_NOTE,
+  NURTURE_AUTOMATIC_SENDING_NOTE,
   NURTURE_SEND_WINDOW,
+  NURTURE_SENDER_ACTOR,
+  type NurtureAutoSendOffReason,
   type NurtureConsentHint,
   type NurtureEnrollmentStatus,
   type NurtureIntensity,
@@ -118,26 +123,79 @@ export function officeShortDate(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: OFFICE_TIME_ZONE });
 }
 
-/** The words on a Review campaign chip. */
-export function reviewChipText(m: Pick<TcMessage, "status" | "scheduledFor" | "skipReason">): string {
+/** A provider's refusal, short enough for a chip. */
+function failedReason(error: string | null | undefined): string {
+  const e = (error ?? "").trim();
+  if (!e) return "not sent";
+  return e.length > 80 ? `${e.slice(0, 79)}…` : e;
+}
+
+/**
+ * The words on a campaign email's chip (EL-2d): one of
+ *   Needs approval · Scheduled for <date> · Sent automatically <date time> ·
+ *   Sent · Skipped (<reason>) · Failed (<reason>) · Needs review · Sending…
+ * `needsReview` is the server's stuck-send flag (NurtureCampaignEmail).
+ */
+export function reviewChipText(
+  m: Pick<TcMessage, "status" | "scheduledFor" | "skipReason"> & Partial<Pick<TcMessage, "sentBy" | "sentAt" | "error">>,
+  needsReview = false
+): string {
   switch (m.status) {
     case "draft":
       return "Needs approval";
     case "scheduled":
-      return `Approved, sends ${officeShortDate(m.scheduledFor)}`;
+      return `Scheduled for ${officeShortDate(m.scheduledFor)}`;
     case "skipped":
-      return m.skipReason ? `Skipped: ${SKIP_REASON_LABEL[m.skipReason]}` : "Skipped";
+      return m.skipReason ? `Skipped (${SKIP_REASON_LABEL[m.skipReason]})` : "Skipped";
     case "failed":
-      return "Not sent";
+      return `Failed (${failedReason(m.error)})`;
     case "sending":
-      return "Sending…";
+      return needsReview ? "Needs review" : "Sending…";
     case "queued":
     case "sent":
     case "delivered":
-      return "Sent";
+      return m.sentBy === NURTURE_SENDER_ACTOR ? `Sent automatically ${plannedLabel(m.sentAt ?? null)}` : "Sent";
     case "received":
       return "Received";
   }
+}
+
+/**
+ * EL-2d: the line at the top of a campaign (and of the outbox): what
+ * scheduled sending will do for this office. While it runs: "Next email:
+ * <date>" (the earliest APPROVED email). While it does not: said plainly —
+ * approved emails will NOT send by themselves — with the reason.
+ */
+export function autoSendLine(
+  automaticSending: boolean,
+  reason: NurtureAutoSendOffReason | null,
+  nextApprovedIso: string | null
+): { on: boolean; text: string } {
+  if (automaticSending) {
+    return {
+      on: true,
+      text: nextApprovedIso
+        ? `Next email: ${plannedLabel(nextApprovedIso)}. ${NURTURE_AUTO_SEND_ON_NOTE}`
+        : `No approved email is waiting. ${NURTURE_AUTO_SEND_ON_NOTE}`,
+    };
+  }
+  return {
+    on: false,
+    text:
+      reason && reason !== "switched_off"
+        ? `${NURTURE_AUTOMATIC_SENDING_NOTE} ${NURTURE_AUTO_SEND_OFF_REASONS[reason]}`
+        : NURTURE_AUTOMATIC_SENDING_NOTE,
+  };
+}
+
+/** The earliest planned time among a campaign's APPROVED emails, or null. */
+export function nextApprovedAt(emails: ReadonlyArray<{ message: Pick<TcMessage, "status" | "scheduledFor"> }>): string | null {
+  let best: string | null = null;
+  for (const x of emails) {
+    if (x.message.status !== "scheduled" || !x.message.scheduledFor) continue;
+    if (best === null || Date.parse(x.message.scheduledFor) < Date.parse(best)) best = x.message.scheduledFor;
+  }
+  return best;
 }
 
 /** 'YYYY-MM-DD' and 'HH:MM' of an instant, in office time (for the Change date inputs). */

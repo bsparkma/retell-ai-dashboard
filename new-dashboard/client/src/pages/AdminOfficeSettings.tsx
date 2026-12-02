@@ -19,8 +19,9 @@
  * NOT HERE, ON PURPOSE:
  *   - The process-wide settings (email and SMS sending, call retention). They
  *     are CareIN's, not one practice's, and stay in the Developer Console.
- *   - Writing the nurture / opportunities switches. Neither has a write path
- *     yet; they are shown read-only, and CareIN turns them on.
+ *   - Writing the nurture / scheduled-sending (EL-2d) / opportunities
+ *     switches. None has a write path yet; they are shown read-only, and
+ *     CareIN turns them on.
  *   - The email identity. It already has a practice home (TC settings →
  *     Practice info); this page links there instead of drawing a second copy.
  */
@@ -34,6 +35,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { tcSettingsHref } from "@/features/tc/settings/paths";
 import { api, type RunbookSwitchState } from "@/lib/api";
 import { hasModule } from "@/lib/modules";
+import { NURTURE_AUTO_SEND_ON_NOTE } from "@shared/tc/nurture";
 import HygienePanel from "./platform/HygienePanel";
 import { TcCheckoutPanel } from "./platform/TcCheckoutPanel";
 import {
@@ -51,6 +53,12 @@ const RUNBOOK_LABELS: Record<RunbookSwitchState["switches"][number]["settingKey"
   tc_nurture_enabled: {
     title: "Nurture campaigns",
     detail: "Automated follow-up messages to patients on a nurture track.",
+  },
+  // EL-2d: beside the nurture switch it depends on (it runs only when nurture
+  // and email are on too). Read-only like the others: CareIN turns it on.
+  tc_nurture_send_enabled: {
+    title: "Scheduled sending",
+    detail: NURTURE_AUTO_SEND_ON_NOTE,
   },
   tc_opportunities_sync: {
     title: "Opportunities sync",
