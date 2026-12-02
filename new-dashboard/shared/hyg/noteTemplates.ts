@@ -49,6 +49,7 @@
 import { z } from "zod";
 
 import { doneTodayTriggers, placementOf, type HygNoteLinePlacement, type OfficeNoteLine } from "./noteLines";
+import { additionalNotesLines } from "./additionalNotes";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The visit types
@@ -1019,6 +1020,13 @@ export interface RenderNoteInput {
    * it — and every parity fixture — renders exactly what it did.
    */
   officeNoteLines?: readonly OfficeNoteLine[];
+  /**
+   * HN-2: the slip's free-form Additional notes. Printed LAST — after the
+   * template and the office lines — under "Additional notes:", shaped by
+   * `additionalNotes.ts`. Optional, and absent/empty/whitespace prints nothing,
+   * so every caller written before it renders exactly what it did.
+   */
+  additionalNotes?: string;
 }
 
 /** How the note indents a continuation line (radiographs, products, office lines). */
@@ -1206,6 +1214,9 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
   // office lines existed.
   const office = officeLinesFor(input, out);
   if (office.length > 0) placeOfficeLines(out, template, lineEnds, office);
+
+  // HN-2: her Additional notes, after everything above. Nothing when empty.
+  out.push(...additionalNotesLines(input.additionalNotes, out[out.length - 1]));
 
   return out;
 
