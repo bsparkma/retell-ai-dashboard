@@ -125,14 +125,70 @@ export const HYG_NOTE_LINE_PROBLEM_MESSAGES: Record<HygNoteLineTextProblem, stri
     "Use plain keyboard characters only. Curly quotes, long dashes and symbols are not kept the same in Open Dental.",
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Where the line prints (HN-1b)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * WHERE in the note an office line prints. A CLOSED list: the tenant migration
+ * 1796400000000_hyg_note_line_placement.js spells the same four literals
+ * inline in its CHECK, and hygNoteLinePlacement.test.js pins the two equal.
+ *
+ *   under_assessment         its own line directly under the A: line (HN-1's
+ *                            position, and every existing row's default)
+ *   under_assessment_spaced  one blank line, then its own line, under the A: line
+ *   same_line                appended to the END of the A: line, after Findings,
+ *                            two spaces before it
+ *   above_plan               its own line directly above the P: line (the RTC
+ *                            line where a note has no P: line of the plan kind)
+ *
+ * A note with NO assessment line (Sealant, Laser, Fl2) prints every placement
+ * at one position: HN-1's — the end of the body, before the plan / RTC line.
+ * `noteLinePlacementFallsBack` (noteTemplates.ts) names those visit types.
+ */
+export const HygNoteLinePlacementSchema = z.enum([
+  "under_assessment",
+  "under_assessment_spaced",
+  "same_line",
+  "above_plan",
+]);
+export type HygNoteLinePlacement = z.infer<typeof HygNoteLinePlacementSchema>;
+
+export const HYG_NOTE_LINE_PLACEMENTS: readonly HygNoteLinePlacement[] = HygNoteLinePlacementSchema.options;
+
+/** Every row's placement until an admin picks another — the migration's DEFAULT. */
+export const DEFAULT_HYG_NOTE_LINE_PLACEMENT: HygNoteLinePlacement = "under_assessment";
+
+/** What the settings page's Placement dropdown calls each one. */
+export const HYG_NOTE_LINE_PLACEMENT_LABELS: Record<HygNoteLinePlacement, string> = {
+  under_assessment: "Under the assessment line",
+  under_assessment_spaced: "Under the assessment line, with a blank line above",
+  same_line: "Same line, after Findings",
+  above_plan: "Just above the plan line",
+};
+
+/**
+ * A line's placement, with an ABSENT one read as the default. The renderer and
+ * the settings page both go through this, so a line written before placement
+ * existed (a parity fixture, a cached client) prints exactly where HN-1 put it.
+ */
+export function placementOf(line: { placement?: HygNoteLinePlacement | undefined }): HygNoteLinePlacement {
+  return line.placement ?? DEFAULT_HYG_NOTE_LINE_PLACEMENT;
+}
+
 /** One office line as the renderer takes it: resolved for the visit's office, ON only. */
 export const OfficeNoteLineSchema = z
   .object({
     trigger: HygNoteLineTriggerSchema,
     text: z.string().min(1).max(HYG_NOTE_LINE_MAX),
+    placement: HygNoteLinePlacementSchema.default(DEFAULT_HYG_NOTE_LINE_PLACEMENT),
   })
   .strict();
-export type OfficeNoteLine = z.infer<typeof OfficeNoteLineSchema>;
+/**
+ * `placement` is optional on the way IN to the renderer (z.input): a line built
+ * before HN-1b — every existing caller and fixture — renders as it always did.
+ */
+export type OfficeNoteLine = z.input<typeof OfficeNoteLineSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The settings routes (GET/PUT /api/hyg/admin/note-lines)
@@ -144,6 +200,8 @@ export const HygNoteLineStateSchema = z
     trigger: HygNoteLineTriggerSchema,
     text: z.string().max(HYG_NOTE_LINE_MAX),
     enabled: z.boolean(),
+    /** HN-1b. `under_assessment` for an unsaved row, as for every row saved before placement existed. */
+    placement: HygNoteLinePlacementSchema,
     saved: z.boolean(),
     updatedAt: z.string().nullable(),
     updatedBy: z.string().nullable(),
@@ -158,14 +216,19 @@ export const HygNoteLinesResponseSchema = z.object({
 });
 export type HygNoteLinesResponse = z.infer<typeof HygNoteLinesResponseSchema>;
 
-/** PUT body: the wording and the switch, together. */
+/**
+ * PUT body: the wording, the switch and (HN-1b) the placement, together.
+ * `placement` omitted reads as `under_assessment`, so a client written before
+ * HN-1b keeps working — and saves its row at HN-1's position.
+ */
 export const HygNoteLineSaveRequestSchema = z
   .object({
     text: z.string().max(HYG_NOTE_LINE_MAX),
     enabled: z.boolean(),
+    placement: HygNoteLinePlacementSchema.default(DEFAULT_HYG_NOTE_LINE_PLACEMENT),
   })
   .strict();
-export type HygNoteLineSaveRequest = z.infer<typeof HygNoteLineSaveRequestSchema>;
+export type HygNoteLineSaveRequest = z.input<typeof HygNoteLineSaveRequestSchema>;
 
 export const HygNoteLineSaveResponseSchema = z.object({
   success: z.literal(true),
@@ -176,7 +239,9 @@ export type HygNoteLineSaveResponse = z.infer<typeof HygNoteLineSaveResponseSche
 
 /** The ON lines of a settings list, as the renderer takes them. */
 export function onNoteLines(lines: readonly HygNoteLineState[]): OfficeNoteLine[] {
-  return lines.filter((l) => l.enabled && l.text.trim().length > 0).map((l) => ({ trigger: l.trigger, text: l.text }));
+  return lines
+    .filter((l) => l.enabled && l.text.trim().length > 0)
+    .map((l) => ({ trigger: l.trigger, text: l.text, placement: placementOf(l) }));
 }
 
 /**

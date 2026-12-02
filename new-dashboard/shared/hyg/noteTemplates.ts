@@ -48,7 +48,7 @@
  */
 import { z } from "zod";
 
-import { doneTodayTriggers, type OfficeNoteLine } from "./noteLines";
+import { doneTodayTriggers, placementOf, type HygNoteLinePlacement, type OfficeNoteLine } from "./noteLines";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The visit types
@@ -1050,17 +1050,24 @@ function sentencesIn(lines: readonly string[]): Set<string> {
   return out;
 }
 
+/** One office line that survived the skip rule: its trimmed wording and where it prints. */
+interface PlacedOfficeLine {
+  text: string;
+  placement: HygNoteLinePlacement;
+}
+
 /**
  * The office lines this visit prints, in DONE_TODAY_OPTIONS (trigger) order:
  * ON lines whose trigger a ticked chip fires, minus any sentence the note
  * already says (Fl2 says the fluoride sentence itself) or an earlier office
- * line already added.
+ * line already added. The skip rule runs BEFORE placement, so it is the same
+ * for every placement.
  */
-function officeLinesFor(input: RenderNoteInput, rendered: readonly string[]): string[] {
+function officeLinesFor(input: RenderNoteInput, rendered: readonly string[]): PlacedOfficeLine[] {
   const lines = input.officeNoteLines ?? [];
   if (lines.length === 0) return [];
   const said = sentencesIn(rendered);
-  const out: string[] = [];
+  const out: PlacedOfficeLine[] = [];
   for (const trigger of doneTodayTriggers(input.doneToday)) {
     const line = lines.find((l) => l.trigger === trigger);
     if (!line) continue;
@@ -1068,26 +1075,94 @@ function officeLinesFor(input: RenderNoteInput, rendered: readonly string[]): st
     const key = sentenceKey(text);
     if (!key || said.has(key)) continue;
     said.add(key);
-    out.push(`${CONTINUATION}${text}`);
+    out.push({ text, placement: placementOf(line) });
   }
   return out;
 }
 
-/**
- * Where the office lines go: directly under the assessment line; in a template
- * with none, at the end of the body — after the last non-blank line before the
- * plan line (or, with no plan, the RTC line).
- */
-function officeLinesAt(template: NoteTemplate, lineEnds: readonly number[]): number {
+/** The template line index of the A: line, or -1 (Sealant, Laser, Fl2). */
+function assessmentIndex(template: NoteTemplate): number {
+  return template.lines.findIndex((l) => l.t === "assessment");
+}
+
+/** The template line index of the plan line, else the RTC line, else -1. */
+function stopIndex(template: NoteTemplate): number {
   const lines = template.lines;
-  const assessment = lines.findIndex((l) => l.t === "assessment");
-  if (assessment >= 0) return lineEnds[assessment];
-  let stop = lines.findIndex((l) => l.t === "plan");
-  if (stop < 0) stop = lines.findIndex((l) => l.t === "free" && l.field === "rtc");
+  const plan = lines.findIndex((l) => l.t === "plan");
+  if (plan >= 0) return plan;
+  return lines.findIndex((l) => l.t === "free" && l.field === "rtc");
+}
+
+/**
+ * HN-1's position for a template with NO assessment line: the end of the body —
+ * after the last non-blank line before the plan line (or, with no plan, the
+ * RTC line). Every placement prints here in such a template.
+ */
+function endOfBodyAt(template: NoteTemplate, lineEnds: readonly number[]): number {
+  const lines = template.lines;
+  const stop = stopIndex(template);
   if (stop < 0) return lineEnds[lines.length - 1] ?? 0;
   let i = stop - 1;
   while (i >= 0 && lines[i].t === "blank") i -= 1;
   return i >= 0 ? lineEnds[i] : 0;
+}
+
+/**
+ * Whether this visit type's note has no assessment line, so every placement
+ * prints at the end of the body (HN-1's position) rather than where its label
+ * says. The settings page states it for these visit types.
+ */
+export function noteLinePlacementFallsBack(visitType: VisitType): boolean {
+  return assessmentIndex(NOTE_TEMPLATES[visitType]) < 0;
+}
+
+/**
+ * Put the office lines into the rendered note, each by its placement. `out` is
+ * the note as rendered without them; `lineEnds[i]` is `out.length` after
+ * template line i.
+ *
+ *   No assessment line   every line, indented, at the end of the body (HN-1).
+ *   under_assessment     indented, directly under the A: line (HN-1).
+ *   …_spaced             a blank line, then indented, under those.
+ *   same_line            appended to the A: line, two spaces before each.
+ *   above_plan           indented, directly above the plan / RTC line.
+ *
+ * With every line on `under_assessment` this is HN-1's splice exactly, so the
+ * note is byte-identical to develop (noteLinePlacement.golden.json pins it).
+ */
+function placeOfficeLines(
+  out: string[],
+  template: NoteTemplate,
+  lineEnds: readonly number[],
+  office: readonly PlacedOfficeLine[],
+): void {
+  const indented = (p: HygNoteLinePlacement) =>
+    office.filter((l) => l.placement === p).map((l) => `${CONTINUATION}${l.text}`);
+
+  const a = assessmentIndex(template);
+  if (a < 0) {
+    out.splice(endOfBodyAt(template, lineEnds), 0, ...office.map((l) => `${CONTINUATION}${l.text}`));
+    return;
+  }
+
+  // Bottom-up, so each splice leaves the earlier positions where they were.
+  const abovePlan = indented("above_plan");
+  if (abovePlan.length > 0) {
+    const stop = stopIndex(template);
+    // The plan / RTC line starts where the template line before it ended.
+    const at = stop > 0 ? lineEnds[stop - 1] : stop === 0 ? 0 : out.length;
+    out.splice(at, 0, ...abovePlan);
+  }
+
+  const under = indented("under_assessment");
+  const spaced = indented("under_assessment_spaced");
+  const below = [...under, ...(spaced.length > 0 ? ["", ...spaced] : [])];
+  if (below.length > 0) out.splice(lineEnds[a], 0, ...below);
+
+  const same = office.filter((l) => l.placement === "same_line").map((l) => l.text);
+  // The A: line renders as exactly one line, so it is the last line template
+  // line `a` produced. Nothing is added to the office's wording — no period.
+  if (same.length > 0) out[lineEnds[a] - 1] = [out[lineEnds[a] - 1], ...same].join("  ");
 }
 
 /**
@@ -1126,10 +1201,11 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
     lineEnds.push(out.length);
   }
 
-  // HN-1: the office's own Done-today lines. With none, `out` is untouched —
-  // byte-identical to the note before office lines existed.
+  // HN-1: the office's own Done-today lines; HN-1b: each where its placement
+  // says. With none, `out` is untouched — byte-identical to the note before
+  // office lines existed.
   const office = officeLinesFor(input, out);
-  if (office.length > 0) out.splice(officeLinesAt(template, lineEnds), 0, ...office);
+  if (office.length > 0) placeOfficeLines(out, template, lineEnds, office);
 
   return out;
 
