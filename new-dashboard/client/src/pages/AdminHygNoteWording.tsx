@@ -13,8 +13,15 @@
  * problem first; the server checks again regardless.
  *
  * THE SAMPLE NOTE is the real `renderVisitNote` on fixed, made-up sample data
- * (an Adult Prophy Recall with every item that has an On line ticked), drawn
- * from the rows as they stand on this page. It is never a patient.
+ * (by default an Adult Prophy Recall with every item that has an On line
+ * ticked; a picker above it shows the same rows on any live visit type), drawn
+ * LIVE from the rows as they stand on this page — wording, On/Off and (HN-1b)
+ * placement, saved or not. It is never a patient.
+ *
+ * PLACEMENT (HN-1b): each row's dropdown picks where its line prints, saved
+ * with the line through the same PUT. Sealant, Laser and Fl2 notes have no
+ * assessment line, so there every placement prints at one position; the page
+ * says so rather than hiding it.
  *
  * Under /admin, so admin.all is the route gate (ROUTE_PERMISSIONS) and the
  * server's PUT gate. A card on the hub; no nav tab.
@@ -30,15 +37,26 @@ import { HygApiError, fetchNoteLines, saveNoteLine } from "@/features/hyg/api";
 import { asOfficeKey, servedOfficeKeys } from "@/lib/officeKeys";
 import {
   HYG_NOTE_LINE_MAX,
+  HYG_NOTE_LINE_PLACEMENTS,
+  HYG_NOTE_LINE_PLACEMENT_LABELS,
   HYG_NOTE_LINE_PROBLEM_MESSAGES,
   HYG_NOTE_LINE_SUGGESTIONS,
   HYG_NOTE_LINE_TRIGGER_LABELS,
+  HygNoteLinePlacementSchema,
   noteLineTextProblem,
   onNoteLines,
+  placementOf,
   sampleDoneTodayFor,
   type HygNoteLineState,
 } from "@shared/hyg/noteLines";
-import { renderVisitNote } from "@shared/hyg/noteTemplates";
+import {
+  VISIT_TYPE_LABELS,
+  VisitTypeSchema,
+  noteLinePlacementFallsBack,
+  renderVisitNote,
+  visitTypeChoices,
+  type VisitType,
+} from "@shared/hyg/noteTemplates";
 import type { OfficeId } from "@shared/tc/contract";
 
 function errorText(e: unknown): string {
@@ -46,12 +64,24 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : "Something went wrong";
 }
 
-/** The sample note: the real renderer, made-up data, every On line's item ticked. */
-function sampleNote(lines: readonly HygNoteLineState[]): string {
+/** The live visit types the sample can show, in the visit form's own order. */
+const SAMPLE_VISIT_TYPES: readonly VisitType[] = visitTypeChoices(null);
+
+/** The live visit types with no assessment line: every placement prints at one position there. */
+const FALLBACK_VISIT_TYPES: readonly VisitType[] = SAMPLE_VISIT_TYPES.filter(noteLinePlacementFallsBack);
+const FALLBACK_NAMES = FALLBACK_VISIT_TYPES.map((t) => VISIT_TYPE_LABELS[t]).join(", ");
+
+/**
+ * The sample note: the real renderer, made-up data, every On line's item
+ * ticked. The same fake data for every visit type, plus only what a type's
+ * note cannot render without (the SRP note's quad, the Laser note's quadrant).
+ */
+function sampleNote(lines: readonly HygNoteLineState[], visitType: VisitType): string {
   const on = onNoteLines(lines);
-  const doneToday = ["prophy", ...sampleDoneTodayFor(on).filter((id) => id !== "prophy")];
+  const extra = visitType === "laser" ? ["laser-ur"] : [];
+  const doneToday = ["prophy", ...extra, ...sampleDoneTodayFor(on).filter((id) => id !== "prophy" && !extra.includes(id))];
   return renderVisitNote({
-    visitType: "adult_prophy_recall",
+    visitType,
     fields: {
       ste: { grades: ["WNL"], detail: "" },
       hte: { grades: ["WNL"], detail: "" },
@@ -67,6 +97,7 @@ function sampleNote(lines: readonly HygNoteLineState[]): string {
     productsDispensed: [],
     recallMonths: 6,
     perioChartUpdated: null,
+    srpQuads: visitType === "srp" ? [1] : [],
     officeNoteLines: on,
   }).join("\n");
 }
@@ -89,7 +120,8 @@ function LineRow({
   const [justSaved, setJustSaved] = useState(false);
   const text = draft.text.trim();
   const problem = draft.text.length === 0 && !draft.enabled ? null : noteLineTextProblem(text);
-  const dirty = text !== saved.text || draft.enabled !== saved.enabled;
+  const placement = placementOf(draft);
+  const dirty = text !== saved.text || draft.enabled !== saved.enabled || placement !== placementOf(saved);
   const suggestion = HYG_NOTE_LINE_SUGGESTIONS[draft.trigger];
   const id = `hyg-note-line-${draft.trigger}`;
 
@@ -98,7 +130,7 @@ function LineRow({
     setError(null);
     setJustSaved(false);
     try {
-      const next = await saveNoteLine(office, draft.trigger, { text, enabled: draft.enabled });
+      const next = await saveNoteLine(office, draft.trigger, { text, enabled: draft.enabled, placement });
       onSaved(next);
       setJustSaved(true);
     } catch (e) {
@@ -139,6 +171,27 @@ function LineRow({
             data-testid={`note-line-switch-${draft.trigger}`}
           />
           {draft.enabled ? "On" : "Off"}
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="sr-only sm:not-sr-only">Placement</span>
+          <select
+            value={placement}
+            onChange={(e) => {
+              const next = HygNoteLinePlacementSchema.safeParse(e.target.value);
+              if (!next.success) return;
+              setJustSaved(false);
+              onDraft({ ...draft, placement: next.data });
+            }}
+            aria-label={`${HYG_NOTE_LINE_TRIGGER_LABELS[draft.trigger]} line placement`}
+            className="h-8 max-w-[16rem] rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            data-testid={`note-line-placement-${draft.trigger}`}
+          >
+            {HYG_NOTE_LINE_PLACEMENTS.map((p) => (
+              <option key={p} value={p}>
+                {HYG_NOTE_LINE_PLACEMENT_LABELS[p]}
+              </option>
+            ))}
+          </select>
         </label>
         <Button
           size="sm"
@@ -208,7 +261,9 @@ function OfficeNoteLines({ office }: { office: OfficeId }) {
     void load();
   }, [load]);
 
-  const preview = useMemo(() => sampleNote(drafts), [drafts]);
+  const [visitType, setVisitType] = useState<VisitType>("adult_prophy_recall");
+  const preview = useMemo(() => sampleNote(drafts, visitType), [drafts, visitType]);
+  const fallsBack = noteLinePlacementFallsBack(visitType);
 
   if (error) {
     return (
@@ -248,9 +303,37 @@ function OfficeNoteLines({ office }: { office: OfficeId }) {
         ))}
       </div>
       <div className="space-y-2">
+        <label className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
+          Show the sample as
+          <select
+            value={visitType}
+            onChange={(e) => {
+              const next = VisitTypeSchema.safeParse(e.target.value);
+              if (next.success) setVisitType(next.data);
+            }}
+            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            data-testid="note-line-sample-visit-type"
+          >
+            {SAMPLE_VISIT_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {VISIT_TYPE_LABELS[t]}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="text-xs font-medium text-muted-foreground">
-          Sample note — made-up Adult Prophy Recall with every item that has an On line ticked. Not a patient.
+          Sample note — made-up {VISIT_TYPE_LABELS[visitType]} with every item that has an On line ticked. Not a patient.
         </div>
+        {fallsBack ? (
+          <p
+            role="note"
+            className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+            data-testid="note-line-sample-fallback"
+          >
+            The {VISIT_TYPE_LABELS[visitType]} note has no assessment line, so on it every placement prints in the same
+            spot: at the end of the note body, just before the {visitType === "laser" ? "RTC" : "plan"} line.
+          </p>
+        ) : null}
         <pre
           className="max-h-[36rem] overflow-auto whitespace-pre-wrap rounded-xl border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground"
           data-testid="note-line-sample"
@@ -258,8 +341,12 @@ function OfficeNoteLines({ office }: { office: OfficeId }) {
           {preview}
         </pre>
         <p className="text-xs text-muted-foreground">
-          The sample shows the rows as they stand on this page. A row prints in real notes only once it is saved On. A note
-          already staged or sent keeps the words it had.
+          The sample shows the rows as they stand on this page — wording, On/Off and placement, saved or not. A row prints
+          in real notes only once it is saved On. A note already staged or sent keeps the words and layout it had.
+        </p>
+        <p className="text-xs text-muted-foreground" data-testid="note-line-fallback-types">
+          {FALLBACK_NAMES} notes have no assessment line. On those, every placement prints at the end of the note body,
+          just before the plan (or RTC) line.
         </p>
       </div>
     </div>
