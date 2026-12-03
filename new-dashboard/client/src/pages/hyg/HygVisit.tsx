@@ -103,8 +103,10 @@ import {
   stepPerioSend,
   unstageWrite,
   updateTreatmentItem,
+  loadNoteTemplateMap,
   type HygVisitMutation,
   type HygVisitPage,
+  type NoteTemplateMap,
 } from "@/features/hyg/api";
 import { formatClock, formatLength, todayIso, visibleFlags } from "@/features/hyg/day";
 import { srpQuadsProblem, suggestVisitType } from "@shared/hyg/noteTemplates";
@@ -267,6 +269,21 @@ export default function HygVisit() {
   const hygVoice = auth.status === "authenticated" && auth.user.hygVoice === true;
 
   const [page, setPage] = useState<HygVisitPage | null>(null);
+  /**
+   * TE-1: this office's effective note templates, for the note FORM only
+   * (which controls and fields it shows, which chips say "(draft)"). Null until
+   * loaded, and on a failed read — the form then shows the shipped templates.
+   * The server composes the staged note from the real template either way.
+   */
+  const [noteTemplates, setNoteTemplates] = useState<NoteTemplateMap | null>(null);
+  useEffect(() => {
+    if (!isOfficeId(office)) return undefined;
+    const controller = new AbortController();
+    void loadNoteTemplateMap(office, controller.signal).then((map) => {
+      if (!controller.signal.aborted) setNoteTemplates(map);
+    });
+    return () => controller.abort();
+  }, [office]);
   const [error, setError] = useState<HygApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1205,6 +1222,7 @@ export default function HygVisit() {
                 doctorOptions={page.doctorOptions}
                 suggestion={suggestion}
                 onChange={onSlipChange}
+                templates={noteTemplates}
               />
               {/* HN-2: every visit type, between the note fields and the Router.
                   Locked once a note is staged or sent (see additionalNotesLocked).

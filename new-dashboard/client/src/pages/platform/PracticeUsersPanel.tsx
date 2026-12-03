@@ -32,6 +32,8 @@ export default function PracticeUsersPanel({ practice }: { practice: Practice })
       update: (email, patch) => api.updatePracticeUser(tenantId, email, patch),
       getSignature: (email) => api.getPracticeUserSignature(tenantId, email),
       saveSignature: (email, input) => api.savePracticeUserSignature(tenantId, email, input),
+      getTemplateEdit: (email) => api.getPracticeUserTemplateEdit(tenantId, email),
+      saveTemplateEdit: (email, input) => api.savePracticeUserTemplateEdit(tenantId, email, input),
     }),
     [tenantId],
   );
