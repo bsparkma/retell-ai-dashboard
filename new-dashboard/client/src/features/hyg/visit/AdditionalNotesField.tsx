@@ -64,9 +64,21 @@ export interface AdditionalNotesHandle {
 /** No space goes before these: they attach to the word in front. */
 const ATTACHES_LEFT = /^[.,;:!?%)\]}'’]/;
 
+/** How many `\n` a string starts / ends with. */
+const leadingBreaks = (s: string) => /^\n*/.exec(s)?.[0].length ?? 0;
+const trailingBreaks = (s: string) => /\n*$/.exec(s)?.[0].length ?? 0;
+
 /**
  * The text with `phrase` placed between [start, end), and where the caret lands.
  * Pure, so the spacing rule is tested on its own.
+ *
+ * VD-1b — LINE BREAKS ARE KEPT. In dictation mode "new paragraph" comes back as
+ * line breaks in the display text, alone or at either end of a phrase. So only
+ * spaces and tabs are trimmed from the ends; `\r\n` and `\r` become `\n`; a run
+ * of breaks never makes more than one blank line (3+ `\n` become 2), counting
+ * the breaks already beside the caret; no padding space goes next to a break;
+ * and a break as the very first thing in an empty box is dropped. No word is
+ * ever rewritten here — this keeps what the speech service sent, nothing more.
  */
 export function spliceDictated(
   text: string,
@@ -74,12 +86,32 @@ export function spliceDictated(
   end: number,
   phrase: string,
 ): { next: string; caret: number } | null {
-  const words = phrase.trim();
-  if (words === "") return null;
   const before = text.slice(0, start);
   const after = text.slice(end);
-  const lead = before !== "" && !/\s$/.test(before) && !ATTACHES_LEFT.test(words) ? " " : "";
-  const trail = after !== "" && !/^\s/.test(after) && !ATTACHES_LEFT.test(after) ? " " : "";
+  let words = phrase
+    .replace(/\r\n?/g, "\n")
+    // Every whitespace but a line break, as trim() did before (spaces, tabs, NBSP…).
+    .replace(/^[^\S\n]+|[^\S\n]+$/g, "")
+    .replace(/\n{3,}/g, "\n\n");
+  // A break at the very start of an empty box is not a paragraph, it is nothing.
+  if (before === "" && after === "") words = words.replace(/^\n+/, "");
+  // Never more than one blank line in a row, across the join on either side.
+  if (/^\n*$/.test(words)) {
+    // Breaks only: the breaks before the caret, these, and the breaks after it
+    // are ONE run, so all three share the budget of 2.
+    const keep = Math.max(0, 2 - trailingBreaks(before) - leadingBreaks(after));
+    words = words.slice(0, Math.min(words.length, keep));
+  } else {
+    const extraLead = trailingBreaks(before) + leadingBreaks(words) - 2;
+    if (extraLead > 0) words = words.slice(Math.min(extraLead, leadingBreaks(words)));
+    const extraTrail = trailingBreaks(words) + leadingBreaks(after) - 2;
+    if (extraTrail > 0) words = words.slice(0, words.length - Math.min(extraTrail, trailingBreaks(words)));
+  }
+  if (words === "") return null;
+  const lead =
+    before !== "" && !/\s$/.test(before) && !words.startsWith("\n") && !ATTACHES_LEFT.test(words) ? " " : "";
+  const trail =
+    after !== "" && !/^\s/.test(after) && !words.endsWith("\n") && !ATTACHES_LEFT.test(after) ? " " : "";
   const inserted = lead + words + trail;
   return { next: before + inserted + after, caret: before.length + lead.length + words.length };
 }

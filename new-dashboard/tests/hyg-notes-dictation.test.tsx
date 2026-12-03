@@ -258,7 +258,9 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HygApiError } from "@/features/hyg/api";
 import { spliceDictated } from "@/features/hyg/visit/AdditionalNotesField";
+import { additionalNotesLines } from "@shared/hyg/additionalNotes";
 import {
+  DICTATION_HELP,
   DICTATION_SILENCE_MS,
   DICTATION_STOP,
   DICTATION_TOKEN_REUSE_MS,
@@ -380,6 +382,198 @@ describe("spliceDictated: sensible spacing", () => {
   });
   it("an empty final is not an insert", () => {
     expect(spliceDictated("x", 1, 1, "   ")).toBeNull();
+  });
+});
+
+// ── VD-1b: line breaks are kept ─────────────────────────────────────────────
+
+describe("spliceDictated: VD-1b keeps line breaks", () => {
+  it("a break-only phrase after a sentence starts a new paragraph, with no padding space", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, "\n\n")).toEqual({ next: "Gums pink.\n\n", caret: 12 });
+  });
+  it("the next phrase after a break lands on the new line with no leading space", () => {
+    expect(spliceDictated("Gums pink.\n\n", 12, 12, "Home care good.").next).toBe("Gums pink.\n\nHome care good.");
+  });
+  it("a leading break in a phrase is kept, with no space before it", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, "\n\nHome care good.").next).toBe("Gums pink.\n\nHome care good.");
+  });
+  it("a trailing break in a phrase is kept, and the caret lands after it", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, "Home care good.\n\n")).toEqual({
+      next: "Gums pink. Home care good.\n\n",
+      caret: 28,
+    });
+  });
+  it("a break inside a phrase is kept", () => {
+    expect(spliceDictated("", 0, 0, "Gums pink.\n\nHome care good.").next).toBe("Gums pink.\n\nHome care good.");
+  });
+  it("only spaces and tabs are trimmed from the ends, not breaks", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, " \t\n\nHome care good.\t ").next).toBe(
+      "Gums pink.\n\nHome care good.",
+    );
+  });
+  it("\\r\\n and \\r are normalised to \\n", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, "\r\n\r\nHome care.").next).toBe("Gums pink.\n\nHome care.");
+    expect(spliceDictated("Gums pink.", 10, 10, "\rHome care.").next).toBe("Gums pink.\nHome care.");
+  });
+  it("4 line breaks become 2 — never more than one blank line", () => {
+    expect(spliceDictated("Gums pink.", 10, 10, "\n\n\n\nHome care.").next).toBe("Gums pink.\n\nHome care.");
+    expect(spliceDictated("", 0, 0, "Gums pink.\n\n\n\nHome care.").next).toBe("Gums pink.\n\nHome care.");
+  });
+  it("counts the breaks already beside the caret: two paragraph breaks in a row make one blank line", () => {
+    expect(spliceDictated("Gums pink.\n\n", 12, 12, "\n\n")).toBeNull();
+    expect(spliceDictated("Gums pink.\n", 11, 11, "\n\nHome care.").next).toBe("Gums pink.\n\nHome care.");
+    expect(spliceDictated("Gums pink.\n\nHome.", 10, 10, " more\n\n").next).toBe("Gums pink. more\n\nHome.");
+  });
+  it("a break in the middle of a line: no padding space either side", () => {
+    const r = spliceDictated("Gums pink. Home care good.", 10, 11, "\n\n");
+    expect(r).toEqual({ next: "Gums pink.\n\nHome care good.", caret: 12 });
+  });
+  it("a break as the first thing in an empty box adds nothing", () => {
+    expect(spliceDictated("", 0, 0, "\n\n")).toBeNull();
+    expect(spliceDictated("", 0, 0, "\n")).toBeNull();
+    expect(spliceDictated("", 0, 0, "\n\nGums pink.").next).toBe("Gums pink.");
+  });
+  it("spaces-only and empty phrases are still not an insert", () => {
+    expect(spliceDictated("x", 1, 1, "")).toBeNull();
+    expect(spliceDictated("x", 1, 1, " \t ")).toBeNull();
+    // Every whitespace but a break is trimmed, as trim() did: NBSP too.
+    expect(spliceDictated("x", 1, 1, " ")).toBeNull();
+    expect(spliceDictated("x", 1, 1, " \n").next).toBe("x\n");
+  });
+  it("a break dropped into an existing gap: breaks on BOTH sides share the one-blank-line budget", () => {
+    expect(spliceDictated("a\n\nb", 2, 2, "\n\n")).toBeNull();
+    expect(spliceDictated("a\n\n", 2, 2, "\n")).toBeNull();
+    expect(spliceDictated("a\nb", 2, 2, "\n\n")).toEqual({ next: "a\n\nb", caret: 3 });
+    expect(spliceDictated("a\nb", 1, 1, "\n")).toEqual({ next: "a\n\nb", caret: 2 });
+  });
+});
+
+describe("the microphone: VD-1b paragraph breaks", () => {
+  it("shows the help line while voice is on", () => {
+    render(<Host />);
+    expect(screen.getByTestId("hyg-notes-dictation-help").textContent).toBe(DICTATION_HELP);
+    expect(DICTATION_HELP).toBe("Pause and CareIN adds the punctuation. Say 'new paragraph' to start a new one.");
+  });
+
+  it("a sentence, then a \\n\\n-only final, then a sentence: two paragraphs, through onChange", async () => {
+    const values: string[] = [];
+    render(<Host onValue={(v) => values.push(v)} />);
+    await startDictating();
+    final("Gums look healthy.");
+    partial("new paragraph");
+    final("\n\n");
+    expect(box().value).toBe("Gums look healthy.\n\n");
+    expect(screen.getByTestId("hyg-notes-dictation-hearing").textContent).toBe("hearing…");
+    final("Home care is good.");
+    expect(box().value).toBe("Gums look healthy.\n\nHome care is good.");
+    expect(values).toEqual([
+      "Gums look healthy.",
+      "Gums look healthy.\n\n",
+      "Gums look healthy.\n\nHome care is good.",
+    ]);
+    expect(listening()).toBe("true");
+  });
+
+  it("a single \\n final and a \\r\\n final are breaks too (new line)", async () => {
+    render(<Host initial="Gums pink." />);
+    await startDictating();
+    final("\n");
+    final("Home care good.");
+    final("\r\n");
+    final("Bitewings taken.");
+    expect(box().value).toBe("Gums pink.\nHome care good.\nBitewings taken.");
+  });
+
+  it("a final with a break at either end keeps it", async () => {
+    render(<Host initial="Gums pink." />);
+    await startDictating();
+    final("\n\nBitewings taken.\n\n");
+    final("Fluoride applied.");
+    expect(box().value).toBe("Gums pink.\n\nBitewings taken.\n\nFluoride applied.");
+  });
+
+  it("a break-only final as the first thing in an empty box adds nothing", async () => {
+    const values: string[] = [];
+    render(<Host onValue={(v) => values.push(v)} />);
+    await startDictating();
+    final("\n\n");
+    expect(box().value).toBe("");
+    expect(values).toEqual([]);
+    expect(listening()).toBe("true");
+  });
+
+  it("a break-only final RESETS the 60 seconds", async () => {
+    useClock();
+    render(<Host initial="Gums pink." />);
+    await startDictating();
+    await advance(40_000);
+    final("\n\n");
+    await advance(40_000);
+    expect(listening()).toBe("true");
+    await advance(20_000);
+    expect(listening()).toBe("false");
+    expect(notice()).toBe(DICTATION_STOP.silence);
+  });
+
+  it("spaces-only and empty finals are still ignored and do NOT reset the 60 seconds", async () => {
+    useClock();
+    const values: string[] = [];
+    render(<Host initial="Gums pink." onValue={(v) => values.push(v)} />);
+    await startDictating();
+    await advance(40_000);
+    final("   ");
+    final(" \t ");
+    final("");
+    expect(box().value).toBe("Gums pink.");
+    expect(values).toEqual([]);
+    await advance(20_000);
+    expect(listening()).toBe("false");
+    expect(notice()).toBe(DICTATION_STOP.silence);
+  });
+
+  it("CAP: a break-only final that would pass the cap inserts nothing and stops", async () => {
+    const start = "x".repeat(ADDITIONAL_NOTES_MAX - 1);
+    const values: string[] = [];
+    render(<Host initial={start} onValue={(v) => values.push(v)} />);
+    await startDictating();
+    final("\n\n");
+    await settle();
+    expect(box().value).toBe(start);
+    expect(values).toEqual([]);
+    expect(listening()).toBe("false");
+    expect(notice()).toBe(DICTATION_STOP.cap);
+  });
+
+  it("LOCK: a break-only final arriving locked is dropped", async () => {
+    const values: string[] = [];
+    const { rerender } = render(<Host initial="Gums pink." onValue={(v) => values.push(v)} />);
+    await startDictating();
+    rerender(<Host initial="Gums pink." disabled onValue={(v) => values.push(v)} />);
+    final("\n\n");
+    await settle();
+    expect(box().value).toBe("Gums pink.");
+    expect(values).toEqual([]);
+    expect(listening()).toBe("false");
+  });
+
+  it("a break and a sentence as two finals in one tick: the second sees the first", async () => {
+    render(<Host initial="Gums pink." />);
+    await startDictating();
+    act(() => {
+      speech.handlers?.onFinal({ text: "\n\n", atMs: 1, offsetTicks: 0, durationTicks: 0, sdkLatencyMs: null });
+      speech.handlers?.onFinal({ text: "Home care good.", atMs: 2, offsetTicks: 0, durationTicks: 0, sdkLatencyMs: null });
+    });
+    expect(box().value).toBe("Gums pink.\n\nHome care good.");
+  });
+
+  it("focused: a break goes in at the caret and the caret lands on the new line", async () => {
+    render(<Host initial="Gums pink. Home care good." />);
+    await startDictating();
+    box().focus();
+    box().setSelectionRange(11, 11);
+    final("\n\n");
+    expect(box().value).toBe("Gums pink. \n\nHome care good.");
+    expect(box().selectionStart).toBe(13);
   });
 });
 
@@ -879,6 +1073,31 @@ describe("on the visit page", () => {
       }
       spy.mockRestore();
     }
+  });
+
+  it("VD-1b: a dictated paragraph break is autosaved and the note's Additional notes block prints it (existing renderer)", async () => {
+    authState.hygVoice = true;
+    renderVisit();
+    await screen.findByTestId("hyg-notes-dictation-toggle");
+    await startDictating();
+    final("Gums look healthy.");
+    final("\n\n");
+    final("Home care is good.");
+    await waitFor(
+      () =>
+        expect((server.saved[server.saved.length - 1] as HygSlip | undefined)?.additionalNotes).toBe(
+          "Gums look healthy.\n\nHome care is good.",
+        ),
+      { timeout: 3000 },
+    );
+    const stored = (server.saved[server.saved.length - 1] as HygSlip).additionalNotes;
+    expect(additionalNotesLines(stored, "Home care: good")).toEqual([
+      "",
+      "Additional notes:",
+      "Gums look healthy.",
+      "",
+      "Home care is good.",
+    ]);
   });
 
   it("a note that is staged locks the box and the microphone is disabled", async () => {

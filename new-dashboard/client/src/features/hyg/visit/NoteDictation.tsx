@@ -15,6 +15,10 @@
  *     words are never logged.
  *   - Only FINAL results go in, as Azure's display text. The words she is
  *     still saying show in a "hearing…" line and are gone when the final lands.
+ *   - VD-1b: "new paragraph" comes back as a final whose display text is only
+ *     line breaks. That is speech, not a NoMatch: it goes in (the box keeps
+ *     breaks) and resets the silence clock. Spoken words are never mapped to
+ *     symbols here; only what Azure already returns is kept.
  *
  * ═════════════════════════════════════════════════════════════════════════════
  * ONE TOKEN, REUSED (each mint reserves 10 budget minutes)
@@ -53,6 +57,9 @@ export const DICTATION_TOKEN_REUSE_MS = 9.5 * 60 * 1000;
 export const DICTATION_SILENCE_MS = 60 * 1000;
 
 const MAX_LABEL = ADDITIONAL_NOTES_MAX.toLocaleString("en-US");
+
+/** VD-1b: the one line under the box whenever voice is on for this server. */
+export const DICTATION_HELP = "Pause and CareIN adds the punctuation. Say 'new paragraph' to start a new one.";
 
 export const DICTATION_STOP = Object.freeze({
   silence: "Dictation stopped: nothing was heard for a minute. Tap the microphone to carry on.",
@@ -172,7 +179,10 @@ function NotesWithDictation({
   const onFinal = useCallback(
     (text: string) => {
       setPartial("");
-      if (text.trim() === "") return; // a NoMatch: not a final result, so the silence clock runs on
+      // VD-1b: a final with no visible characters but a line break is "new
+      // paragraph" — speech, and it goes in. Empty or only spaces/tabs is a
+      // NoMatch: not a final result, so the silence clock runs on.
+      if (text.trim() === "" && !/[\r\n]/.test(text)) return;
       armSilence();
       const outcome = fieldRef.current?.insert(text) ?? "locked";
       if (outcome === "over_cap") void stop(DICTATION_STOP.cap);
@@ -329,6 +339,9 @@ function NotesWithDictation({
             </span>
           ) : null}
         </div>
+        <p className="text-xs text-muted-foreground" data-testid="hyg-notes-dictation-help">
+          {DICTATION_HELP}
+        </p>
         {listening ? (
           <>
             <p className="text-sm font-medium text-red-700 dark:text-red-400" data-testid="hyg-notes-dictation-warning">
