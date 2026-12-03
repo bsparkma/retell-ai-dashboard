@@ -81,6 +81,13 @@ export type TcHygieneMessageCounts = z.infer<typeof TcHygieneMessageCounts>;
 export const TcHygieneMessageCountMap = z.record(z.string(), TcHygieneMessageCounts);
 export type TcHygieneMessageCountMap = z.infer<typeof TcHygieneMessageCountMap>;
 
+/** GET /api/tc/checkout/:id/hygiene-messages: the card's messages, newest first. */
+export const TcHygieneMessagesResponse = z.object({
+  success: z.literal(true),
+  messages: z.array(HygCheckoutMessage),
+});
+export type TcHygieneMessagesResponse = z.infer<typeof TcHygieneMessagesResponse>;
+
 /** "Got it": how many it acknowledged now, and the card's messages read back. */
 export const TcHygieneMessagesAckResponse = z.object({
   success: z.literal(true),

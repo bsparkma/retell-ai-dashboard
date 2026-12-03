@@ -15168,6 +15168,7 @@ __export(contract_entry_exports, {
   TcHygieneMessageCounts: () => TcHygieneMessageCounts,
   TcHygieneMessagesAckRequest: () => TcHygieneMessagesAckRequest,
   TcHygieneMessagesAckResponse: () => TcHygieneMessagesAckResponse,
+  TcHygieneMessagesResponse: () => TcHygieneMessagesResponse,
   TcIntakeKind: () => TcIntakeKind,
   TcIntakeSourceKey: () => TcIntakeSourceKey,
   TcLegacyUserMapEntry: () => TcLegacyUserMapEntry,
@@ -18792,6 +18793,10 @@ var TcHygieneMessageCounts = import_zod12.z.object({
   total: import_zod12.z.number().int().min(1)
 });
 var TcHygieneMessageCountMap = import_zod12.z.record(import_zod12.z.string(), TcHygieneMessageCounts);
+var TcHygieneMessagesResponse = import_zod12.z.object({
+  success: import_zod12.z.literal(true),
+  messages: import_zod12.z.array(HygCheckoutMessage)
+});
 var TcHygieneMessagesAckResponse = import_zod12.z.object({
   success: import_zod12.z.literal(true),
   acknowledged: import_zod12.z.number().int().min(0),
@@ -22066,6 +22071,7 @@ function odToothText(tooth) {
   TcHygieneMessageCounts,
   TcHygieneMessagesAckRequest,
   TcHygieneMessagesAckResponse,
+  TcHygieneMessagesResponse,
   TcIntakeKind,
   TcIntakeSourceKey,
   TcLegacyUserMapEntry,

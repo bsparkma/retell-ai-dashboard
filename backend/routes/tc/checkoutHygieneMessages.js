@@ -3,6 +3,9 @@
 /**
  * HM-1 — the private "Message to checkout", checkout side.
  *
+ *   GET  /api/tc/checkout/:id/hygiene-messages   the card's messages, newest
+ *        first (the "From hygiene" block's own read, so the workup page's card
+ *        read stays what it was). The detail (GET /:id) carries the same list.
  *   POST /api/tc/checkout/:id/hygiene-messages/acknowledge   "Got it": every
  *        unacknowledged message on the card is marked seen (who, when). Idempotent.
  *
@@ -34,6 +37,27 @@ const HandoffId = z.string().uuid();
  * @param {{ enter: Function, clock: () => Date }} deps
  */
 function mount(router, deps) {
+  router.get(
+    '/:id/hygiene-messages',
+    h(async (req, res) => {
+      const id = HandoffId.safeParse(req.params.id);
+      if (!id.success) return res.status(400).json({ success: false, error: 'Invalid handoff id', code: 'INVALID_ID' });
+      const today = await deps.enter(req, res);
+      if (today === null) return undefined;
+      const office = req.tcOffice;
+      const found = await tenantDb.withTenantDb(req, async (pool) => {
+        const card = await checkoutStore.findById(pool, office, id.data);
+        return card ? messageStore.messagesForCard(pool, office, card) : null;
+      });
+      if (!found) return res.status(404).json({ success: false, error: 'Checkout handoff not found', code: 'NOT_FOUND' });
+      // Disclosure of the words is audited (ids only) before they are sent.
+      if (found.messages.length > 0) {
+        await auditTc(req, 'READ', 'hyg_checkout_message', null, { office, sourceRef: `checkout:${id.data}` });
+      }
+      return res.json({ success: true, messages: found.messages });
+    })
+  );
+
   router.post(
     '/:id/hygiene-messages/acknowledge',
     h(async (req, res) => {

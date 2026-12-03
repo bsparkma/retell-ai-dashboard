@@ -473,3 +473,40 @@ test('NEVER: routing the card into a case writes none of the words into the case
   }
   assert.deepEqual(odCalls, [], 'no Open Dental call');
 });
+
+// ── the block's own read ───────────────────────────────────────────────────
+
+test("GET /:id/hygiene-messages: the detail's list exactly; audited without the words; office-scoped; not for the hygiene role", async (t) => {
+  switchCheckout(t);
+  const db = new FakeTenantDb();
+  seedVisit(db, { office: 'roland', aptNum: 900003 });
+  seedVisit(db, { office: 'valley', aptNum: 900003, patNum: 7115 });
+  await hygSend(db, { office: 'roland', aptNum: 900003 });
+  const roland = await scheduleCard(db, { office: 'roland', aptNum: 900003 });
+  const valley = await scheduleCard(db, { office: 'valley', aptNum: 900003, patNum: 7115 });
+  const read = (baseUrl, id, office = 'roland') => api(baseUrl, 'GET', `/api/tc/checkout/${id}/hygiene-messages?office=${office}`);
+
+  const app = await tcApp(t, db);
+  const before = auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'READ').length;
+  const res = await read(app.baseUrl, roland);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const parsed = contract.TcHygieneMessagesResponse.parse(res.body);
+  assert.deepEqual(parsed.messages, (await detail(app.baseUrl, roland)).body.hygieneMessages);
+  assert.deepEqual(parsed.messages.map((m) => m.body), [WORDS]);
+  const reads = auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'READ');
+  assert.equal(reads.length, before + 2, 'one READ for this route, one for the detail');
+  assert.deepEqual([...new Set(reads.map((a) => a.source_ref))], [`checkout:${roland}`]);
+  assertNoWords(auditRows(db), 'the audit trail');
+
+  // Valley's card for the same AptNum: its own (empty) list, and no READ row.
+  assert.deepEqual((await read(app.baseUrl, valley, 'valley')).body.messages, []);
+  assert.equal(auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'READ').length, before + 2);
+  // Another office's card id is a 404, both directions.
+  assert.equal((await read(app.baseUrl, valley, 'roland')).status, 404);
+  assert.equal((await read(app.baseUrl, roland, 'valley')).status, 404);
+  assert.equal((await read(app.baseUrl, 'not-a-uuid')).status, 400);
+  await app.close();
+
+  const hyg = await tcApp(t, db, 'hygiene');
+  assert.equal((await read(hyg.baseUrl, roland)).status, 403);
+});
