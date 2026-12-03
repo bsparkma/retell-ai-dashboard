@@ -43,6 +43,7 @@ const { state, toastMock } = vi.hoisted(() => ({
     messages: [] as HygCheckoutMessage[],
     acks: [] as unknown[][],
     ackFail: false,
+    slow: null as null | ((id: string) => Promise<HygCheckoutMessage[]>),
   },
 }));
 
@@ -60,7 +61,7 @@ vi.mock("@/features/tc/checkout/checkoutApi", () => ({
     hygieneMessages: state.counts,
   })),
   getCheckoutHandoff: vi.fn(async (_office: string, id: string) => state.rows.find((r) => r.handoffId === id)),
-  getCheckoutHygieneMessages: vi.fn(async () => state.messages),
+  getCheckoutHygieneMessages: vi.fn(async (_o: string, id: string) => (state.slow ? state.slow(id) : state.messages)),
   acknowledgeHygieneMessages: vi.fn(async (office: string, id: string) => {
     state.acks.push([office, id]);
     if (state.ackFail) throw new Error("Could not reach CareIN");
@@ -81,7 +82,7 @@ vi.mock("@/features/tc/checkout/CheckoutWorkup", () => ({
 }));
 
 import { CheckoutInbox } from "@/pages/tc/TcCheckout";
-import { CheckoutWorkupLayout } from "@/pages/tc/TcCheckoutWorkup";
+import { CheckoutWorkupLayout, CheckoutWorkupScreen } from "@/pages/tc/TcCheckoutWorkup";
 import { FromHygieneBlock, HygieneMessagePill } from "@/features/tc/checkout/CheckoutHygieneMessages";
 
 function handoff(over: Partial<TcCheckoutHandoff> = {}): TcCheckoutHandoff {
@@ -148,6 +149,7 @@ beforeEach(() => {
   state.messages = [];
   state.acks = [];
   state.ackFail = false;
+  state.slow = null;
   toastMock.mockClear();
   toastMock.success.mockClear();
   toastMock.error.mockClear();
@@ -276,5 +278,31 @@ describe("FromHygieneBlock", () => {
     );
     expect(screen.queryByTestId("checkout-from-hygiene-ack")).toBeNull();
     expect(screen.getAllByTestId("checkout-from-hygiene-message")).toHaveLength(1);
+  });
+});
+
+describe("a late answer for another card", () => {
+  it("is never adopted: card A's words (and its Got it) never show under card B", async () => {
+    state.rows = [handoff(), handoff({ handoffId: ID_B, patientName: "Test, MangoTest", odPatientId: 12828 })];
+    let releaseA: (m: HygCheckoutMessage[]) => void = () => {};
+    state.slow = (id) =>
+      id === ID_A
+        ? new Promise<HygCheckoutMessage[]>((r) => {
+            releaseA = r;
+          })
+        : Promise.resolve([]);
+    const memory = memoryLocation({ path: "/tc/checkout" });
+    const view = (id: string) => (
+      <WouterRouter hook={memory.hook}>
+        <CheckoutWorkupScreen office="roland" handoffId={id} showOfficeBadge={false} />
+      </WouterRouter>
+    );
+    const { rerender } = render(view(ID_A));
+    rerender(view(ID_B));
+    await screen.findByTestId("stub-workup");
+    releaseA([message({ body: "Synthetic: card A only" })]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("checkout-from-hygiene")).toBeNull();
+    expect(document.body.textContent).not.toContain("card A only");
   });
 });

@@ -214,7 +214,15 @@ async function authorNames(q, office, emails) {
   // Active rows win over inactive ones for the same sign-in.
   const rows = res.rows.slice().sort((a, b) => Number(b.active === true) - Number(a.active === true));
   for (const row of rows) {
-    const raw = typeof row.sign_in_ids === 'string' ? JSON.parse(row.sign_in_ids) : row.sign_in_ids;
+    // A malformed roster row costs only its name (the email is shown), never the card read.
+    let raw = row.sign_in_ids;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = [];
+      }
+    }
     for (const id of Array.isArray(raw) ? raw : []) {
       const key = String(id).toLowerCase();
       if (wanted.has(key) && !out.has(key) && row.full_name) out.set(key, String(row.full_name));

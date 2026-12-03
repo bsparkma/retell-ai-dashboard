@@ -82,13 +82,25 @@ export function CheckoutWorkupScreen({
    * its load, so the card's own read is unchanged). Best-effort: a failed read
    * leaves the block as it was rather than blocking the workup.
    */
+  // Never adopt an answer for a card no longer on screen (a late response
+  // must not put one patient's words, and their "Got it", under another).
+  const shownFor = useRef(`${office}:${handoffId}`);
+  shownFor.current = `${office}:${handoffId}`;
   const loadHygieneMessages = useCallback(async () => {
+    const askedFor = `${office}:${handoffId}`;
     try {
-      setHygieneMessages(await getCheckoutHygieneMessages(office, handoffId));
+      const messages = await getCheckoutHygieneMessages(office, handoffId);
+      if (shownFor.current === askedFor) setHygieneMessages(messages);
     } catch {
       // The workup still works; the block stays as last read.
     }
   }, [office, handoffId]);
+  useEffect(
+    () => () => {
+      shownFor.current = "";
+    },
+    [],
+  );
 
   useEffect(() => {
     setHandoff(null);
@@ -126,6 +138,7 @@ export function CheckoutWorkupScreen({
         <>
           {/* HM-1: ABOVE every other panel, "No hygiene visit data" included. */}
           <FromHygieneBlock
+            key={handoff.handoffId}
             office={office}
             handoffId={handoff.handoffId}
             messages={hygieneMessages}

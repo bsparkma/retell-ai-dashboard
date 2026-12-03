@@ -510,3 +510,48 @@ test("GET /:id/hygiene-messages: the detail's list exactly; audited without the 
   const hyg = await tcApp(t, db, 'hygiene');
   assert.equal((await read(hyg.baseUrl, roland)).status, 403);
 });
+
+// ── review round 1 ─────────────────────────────────────────────────────────
+
+test('"Got it" while a message commits mid-press (stamped earlier, committed after the UPDATE): no false 500; the new one waits unseen', async (t) => {
+  switchCheckout(t);
+  const db = new FakeTenantDb();
+  const visitId = seedVisit(db, { aptNum: 900003 });
+  await hygSend(db, { aptNum: 900003, words: 'HM1TC pressed on' });
+  const cardId = await scheduleCard(db, { aptNum: 900003 });
+  const { baseUrl } = await tcApp(t, db);
+  // The hygienist's insert stamped its time BEFORE this press but commits just
+  // as the press's transaction commits — after its UPDATE already ran.
+  let landed = false;
+  db.onQuery(/^COMMIT$/, () => {
+    if (!landed) {
+      landed = true;
+      db.table('hyg_checkout_messages').push({
+        message_id: randomUUID(), office_id: 'roland', visit_id: visitId, apt_num: 900003,
+        author_email: 'hygienist@carein.ai', body: 'HM1TC mid-press', created_at: new Date(SENT_AT.getTime() + 60000),
+        acknowledged_at: null, acknowledged_by: null,
+      });
+    }
+    return { rows: [], rowCount: 0 };
+  });
+  const res = await ack(baseUrl, cardId);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.acknowledged, 1);
+  const byBody = Object.fromEntries(res.body.messages.map((m) => [m.body, m.acknowledgedAt]));
+  assert.equal(byBody['HM1TC pressed on'], NOW.toISOString());
+  assert.equal(byBody['HM1TC mid-press'], null, 'a message the press never saw is not marked seen');
+  assert.deepEqual((await list(baseUrl)).hygieneMessages, { [cardId]: { unacknowledged: 1, total: 2 } });
+});
+
+test('a malformed roster row costs only its name (the email shows), never the card read', async (t) => {
+  switchCheckout(t);
+  const db = new FakeTenantDb();
+  seedVisit(db, { aptNum: 900003 });
+  await hygSend(db, { aptNum: 900003 });
+  db.table('hyg_staff').push({ id: randomUUID(), office: 'roland', full_name: 'Synthetic Broken', sign_in_ids: '{not json', active: true });
+  const cardId = await scheduleCard(db, { aptNum: 900003 });
+  const { baseUrl } = await tcApp(t, db);
+  const d = await detail(baseUrl, cardId);
+  assert.equal(d.status, 200, JSON.stringify(d.body));
+  assert.deepEqual(d.body.hygieneMessages.map((m) => m.authorName), ['hygienist@carein.ai']);
+});

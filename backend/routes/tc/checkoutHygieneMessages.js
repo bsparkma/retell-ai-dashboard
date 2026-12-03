@@ -73,8 +73,12 @@ function mount(router, deps) {
 
       const at = deps.clock().toISOString();
       const actor = actorEmail(req);
-      const acknowledged = await withTenantTx(req, async (client) => {
+      const { acknowledged, pressedOn } = await withTenantTx(req, async (client) => {
         const visitIds = (await messageStore.visitIdsForCards(client, card.office_id, [card])).get(String(card.handoff_id)) || [];
+        // The messages this press is about: every one on the card right now.
+        // The read-back checks THESE ids, not a time — a message the hygienist
+        // commits a moment later is a new message and rightly waits.
+        const before = (await messageStore.listForVisits(client, card.office_id, visitIds)).map((r) => String(r.message_id));
         const n = await messageStore.acknowledgeForVisits(client, { office: card.office_id, visitIds, actor, at });
         if (n > 0) {
           // Inside the transaction: no trail, no acknowledgement.
@@ -83,15 +87,13 @@ function mount(router, deps) {
             sourceRef: `checkout_hygiene_messages_acknowledged:${n}`,
           });
         }
-        return n;
+        return { acknowledged: n, pressedOn: new Set(before) };
       });
 
       const { messages } = await tenantDb.withTenantDb(req, (pool) => messageStore.messagesForCard(pool, office, card));
-      // Holds when nothing sent up to the press is still unacknowledged (one
-      // sent a moment later is a new message, and rightly waits).
-      const stillOpen = messages.some(
-        (m) => m.acknowledgedAt === null && new Date(m.createdAt).getTime() <= new Date(at).getTime()
-      );
+      // Holds when every message the press was about reads back as seen. By id,
+      // not by time: two clocks (and a commit landing mid-press) cannot make it lie.
+      const stillOpen = messages.some((m) => m.acknowledgedAt === null && pressedOn.has(m.messageId));
       if (stillOpen) {
         return res.status(500).json({
           success: false,
