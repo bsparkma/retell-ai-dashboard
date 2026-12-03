@@ -51,6 +51,8 @@ import { CHECKOUT_TABS, useCheckoutList } from "@/features/tc/checkout/useChecko
 import { AddCheckoutPatient, useCanAddCheckoutPatient } from "@/features/tc/checkout/AddCheckoutPatient";
 import { ReopenedBadge } from "@/features/tc/checkout/ReopenedNotice";
 import { OpenQuestionsChip } from "@/features/tc/checkout/CheckoutQuestions";
+import { HygieneMessagePill } from "@/features/tc/checkout/CheckoutHygieneMessages";
+import type { TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 import { ScheduleCheckLine, useScheduleCheck } from "@/features/tc/checkout/ScheduleCheck";
 import {
   CheckoutSidebar,
@@ -123,6 +125,7 @@ function DismissDialog({
 function Row({
   row,
   openQuestions,
+  hygieneMessages,
   showOfficeBadges,
   busy,
   onOpen,
@@ -133,6 +136,8 @@ function Row({
   row: TcCheckoutHandoff;
   /** CO-7: this card's open ask-hygiene questions. */
   openQuestions: number;
+  /** HM-1: this card's messages from hygiene (undefined = none). */
+  hygieneMessages: TcHygieneMessageCounts | undefined;
   showOfficeBadges: boolean;
   busy: boolean;
   onOpen: () => void;
@@ -171,6 +176,7 @@ function Row({
             </Badge>
           )}
           {row.reopenedFrom && <ReopenedBadge />}
+          <HygieneMessagePill counts={hygieneMessages} />
           <OpenQuestionsChip count={openQuestions} />
           {hygieneData && <PriorityChip priority={row.snapshot.priority} />}
           {row.snapshot.notesPending && <Badge variant="outline">Notes pending</Badge>}
@@ -226,7 +232,8 @@ export function CheckoutInbox({ offices, showOfficeBadges }: { offices: OfficeId
   const search = useSearch();
   const [, navigate] = useLocation();
   const query = useMemo(() => new URLSearchParams(search), [search]);
-  const { tab, setTab, rows, loading, error, notice, enabledOffices, load, replace, openQuestions } = useCheckoutList(offices);
+  const { tab, setTab, rows, loading, error, notice, enabledOffices, load, replace, openQuestions, hygieneMessages } =
+    useCheckoutList(offices);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState<TcCheckoutHandoff | null>(null);
   const [opened, setOpened] = useState<{ office: OfficeId; handoffId: string } | null>(null);
@@ -312,6 +319,7 @@ export function CheckoutInbox({ offices, showOfficeBadges }: { offices: OfficeId
               key={r.handoffId}
               row={r}
               openQuestions={openQuestions[r.handoffId] ?? 0}
+              hygieneMessages={hygieneMessages[r.handoffId]}
               showOfficeBadges={showOfficeBadges}
               busy={busyId === r.handoffId}
               onOpen={() => navigate(checkoutWorkupHref(r.officeId, r.handoffId))}

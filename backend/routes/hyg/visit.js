@@ -104,6 +104,8 @@ const referralDirectoryForms = require('../tc/referralDirectoryForms');
 const transitions = require('../tc/referralTransitions');
 const checkoutQuestionStore = require('../tc/checkoutQuestionStore');
 const checkoutQuestions = require('../../services/hyg/checkoutQuestions');
+const checkoutMessageStore = require('../../services/hyg/checkoutMessageStore');
+const { withTenantTx } = require('../tc/tx');
 const addendumService = require('../../services/hyg/addendum');
 const hygWarm = require('../../config/hygWarm');
 
@@ -3414,6 +3416,108 @@ router.post(
       });
     }
     return res.status(201).json({ success: true, office, aptNum, thread: now.thread });
+  })
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HM-1 — the private "Message to checkout". The hygienist's words to the front
+// desk, shown at the top of the patient's checkout page and as a pill on the
+// card. CareIN's own table only (services/hyg/checkoutMessageStore.js): ZERO
+// Open Dental calls, and nothing here touches the slip, the items, the staged
+// writes or the handoff — a message is its own immediate action, never part of
+// the note/Router confirm. Works before any checkout card exists.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The visit's messages and whether its card has appeared, read now. */
+async function checkoutMessagesFor(q, office, aptNum) {
+  const visit = await checkoutMessageStore.findVisit(q, office, aptNum);
+  const rows = visit ? await checkoutMessageStore.listForVisits(q, office, [visit.visitId]) : [];
+  const cards = await checkoutQuestions.cardsForAptNums(q, office, [aptNum], null);
+  return { cardExists: cards.has(aptNum), messages: rows.map((r) => checkoutMessageStore.toMessage(r)) };
+}
+
+/** 403 when the office's checkout is off: nobody would ever read the message. */
+async function checkoutMessagesGate(req, res, office) {
+  if (await tcCheckout.isEnabled(sessionTenantSlug(req), office)) return true;
+  res.status(403).json({
+    success: false,
+    error: 'The checkout handoff is not switched on for this office',
+    code: 'CHECKOUT_DISABLED',
+    office,
+  });
+  return false;
+}
+
+/** GET /api/hyg/visit/:aptNum/checkout-messages — this visit's messages (free text about a patient: audited). */
+router.get(
+  '/:aptNum/checkout-messages',
+  h(async (req, res) => {
+    const office = req.hygOffice;
+    const aptNum = aptNumFrom(req);
+    if (aptNum === null) return badAptNum(res, office);
+    if (!(await checkoutMessagesGate(req, res, office))) return undefined;
+    const found = await tenantDb.withTenantDb(req, (pool) => checkoutMessagesFor(pool, office, aptNum));
+    await auditHygRead(req, 'hyg_checkout_message', { office, resourceId: null });
+    return res.json({ success: true, office, aptNum, ...found });
+  })
+);
+
+/**
+ * POST /api/hyg/visit/:aptNum/checkout-messages — { body } only. The office,
+ * the visit and the appointment are the STORED visit's; the author is the SSO
+ * identity. The row and its audit (ids, office, actor, time — never the words)
+ * commit together or not at all. The answer is the visit's messages READ BACK.
+ * No visit yet → 404 VISIT_NOT_FOUND (the page opens the visit first, as for
+ * every other visit mutation).
+ */
+router.post(
+  '/:aptNum/checkout-messages',
+  h(async (req, res) => {
+    const office = req.hygOffice;
+    const aptNum = aptNumFrom(req);
+    if (aptNum === null) return badAptNum(res, office);
+    const body = parseBody(res, tcContract.HygCheckoutMessagePost, req.body ?? {});
+    if (body === null) return undefined;
+    if (!(await checkoutMessagesGate(req, res, office))) return undefined;
+    const visit = await tenantDb.withTenantDb(req, (pool) => checkoutMessageStore.findVisit(pool, office, aptNum));
+    if (!visit) {
+      return res.status(404).json({
+        success: false,
+        error: 'No visit has been started for this appointment yet',
+        code: 'VISIT_NOT_FOUND',
+        office,
+      });
+    }
+    const messageId = await withTenantTx(req, async (client) => {
+      const id = await checkoutMessageStore.insertMessage(client, {
+        office,
+        visitId: visit.visitId,
+        aptNum: visit.aptNum,
+        authorEmail: actorEmail(req),
+        body: body.body,
+        at: hygNow(req).toISOString(),
+      });
+      // Inside the transaction: no trail, no message.
+      await audit(req, {
+        action: 'CREATE',
+        resourceType: 'hyg_checkout_message',
+        resourceId: id,
+        result: 'SUCCESS',
+        office,
+        sourceRef: `hyg_visit:${aptNum}`,
+      });
+      return id;
+    });
+    const now = await tenantDb.withTenantDb(req, (pool) => checkoutMessagesFor(pool, office, aptNum));
+    if (!now.messages.some((m) => m.messageId === messageId)) {
+      return res.status(500).json({
+        success: false,
+        error: 'The message could not be read back. Reload before trusting it.',
+        code: 'MESSAGE_NOT_PERSISTED',
+        office,
+      });
+    }
+    return res.status(201).json({ success: true, office, aptNum, ...now });
   })
 );
 

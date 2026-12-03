@@ -48,6 +48,7 @@ import {
   type HygCheckoutQuestionBadge,
   type TcCheckoutQuestionThread,
 } from "@shared/tc/checkoutRouting";
+import { HygCheckoutMessagesResponse } from "@shared/tc/checkoutMessages";
 import {
   type HygDayScope,
   FlagSourceSchema,
@@ -1292,6 +1293,30 @@ export async function replyCheckoutQuestion(office: OfficeId, aptNum: number, bo
   return (
     await mutate("POST", `/visit/${aptNum}/checkout-questions/reply`, { office }, parseQuestions(HygCheckoutThreadResponse), { body })
   ).thread;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HM-1 — the hygienist's private "Message to checkout"
+// ─────────────────────────────────────────────────────────────────────────────
+
+function parseMessages(raw: unknown): HygCheckoutMessagesResponse {
+  const parsed = HygCheckoutMessagesResponse.safeParse(raw);
+  if (!parsed.success) throw new HygApiError("CareIN returned checkout messages this page could not read", 0, "CONTRACT_MISMATCH");
+  return parsed.data;
+}
+
+/** The visit's messages to checkout (newest first), whether checkout has a card yet, and what it has seen. */
+export async function fetchCheckoutMessages(office: OfficeId, aptNum: number, signal?: AbortSignal): Promise<HygCheckoutMessagesResponse> {
+  return get(`/visit/${aptNum}/checkout-messages`, { office }, parseMessages, signal);
+}
+
+/**
+ * Send one message. The words travel in the BODY only — never in the URL. The
+ * answer is the visit's list read back. Independent of the note, the Router
+ * and the slip draft: nothing here touches them.
+ */
+export async function sendCheckoutMessage(office: OfficeId, aptNum: number, body: string): Promise<HygCheckoutMessagesResponse> {
+  return mutate("POST", `/visit/${aptNum}/checkout-messages`, { office }, parseMessages, { body });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
