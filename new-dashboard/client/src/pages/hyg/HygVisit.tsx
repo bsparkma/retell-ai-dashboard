@@ -276,14 +276,19 @@ export default function HygVisit() {
    * The server composes the staged note from the real template either way.
    */
   const [noteTemplates, setNoteTemplates] = useState<NoteTemplateMap | null>(null);
+  // Bumped when the server says the template changed under a staged note, so
+  // the form re-reads it instead of showing the old template's rows.
+  const [templatesGen, setTemplatesGen] = useState(0);
   useEffect(() => {
+    // Never show one office's template on another office's visit while loading.
+    setNoteTemplates(null);
     if (!isOfficeId(office)) return undefined;
     const controller = new AbortController();
     void loadNoteTemplateMap(office, controller.signal).then((map) => {
       if (!controller.signal.aborted) setNoteTemplates(map);
     });
     return () => controller.abort();
-  }, [office]);
+  }, [office, templatesGen]);
   const [error, setError] = useState<HygApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -421,6 +426,13 @@ export default function HygVisit() {
   // failure here costs the perio line, not the visit: without it the chart
   // simply does not ride Send, and the tray says it is still checking.
   const perioWrite = page?.visit?.stagedWrites.find((w) => w.kind === "perio") ?? null;
+  // TE-1: the server reports a staged note out of date because the office's
+  // template changed — re-read the templates so the form matches it again.
+  const noteTemplateChanged =
+    page?.visit?.stagedWrites.some((w) => w.kind === "note" && w.staleReason === "note_template") ?? false;
+  useEffect(() => {
+    if (noteTemplateChanged) setTemplatesGen((g) => g + 1);
+  }, [noteTemplateChanged]);
   const perioKey = perioWrite ? `${perioWrite.state}|${perioWrite.updatedAt}` : null;
   useEffect(() => {
     if (!isOfficeId(office) || perioKey === null) {

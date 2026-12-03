@@ -784,3 +784,48 @@ test('only an admin can change the grant: both doors are mounted admin-only', ()
     assert.equal(require('../../config/permissions').roleHasPermission(role, editors.ROLE_ACTION), false, role);
   }
 });
+
+test('review fix: a slip that gained a visit type after the template read is refused, never composed as shipped', () => {
+  const c = cases.composeCases(contract).find((x) => x.visit.slip && x.visit.slip.visitType === VT);
+  assert.ok(c, 'a recall compose case exists');
+  const out = composer.compose('note', { ...c.ctx, visit: c.visit, noteTemplate: null });
+  assert.deepEqual(out.refused && out.refused.code, 'NOTE_TEMPLATE_INVALID');
+  // undefined (a caller that never loads templates) still composes the shipped note.
+  const shippedOut = composer.compose('note', { ...c.ctx, visit: c.visit });
+  assert.equal(cases.hash({ preview: shippedOut.preview, text: shippedOut.payload.text }), golden.compose[c.key]);
+});
+
+test('review fix: ANY audit failure after the insert answers SAVED_AUDIT_FAILED, for templates and the grant', async () => {
+  const auditMod = require('../../platform/audit');
+  const db = new FakeHygDb();
+  const app = await bootHygApp({ role: 'admin', db });
+  const original = db.query.bind(db);
+  try {
+    // Not an AuditError: a plain pool error inside the audit write.
+    db.query = async (sql, params) => {
+      if (/INSERT INTO audit_log/i.test(String(sql))) throw new TypeError('simulated pool failure');
+      return original(sql, params);
+    };
+    const res = await api(app.baseUrl, 'POST', `${BASE}/${VT}?office=roland`, { body: { lines: customRecall() } });
+    assert.equal(res.status, 500, JSON.stringify(res.body));
+    assert.equal(res.body.code, 'SAVED_AUDIT_FAILED');
+    assert.equal(db.hyg_note_templates.length, 1);
+  } finally {
+    db.query = original;
+    await app.close();
+  }
+  await withTenantUsers([{ email: 'avery.example@carein.ai', role: 'hygiene', status: 'active' }], async () => {
+    const out = await userTemplateEdit.saveTemplateEdit({
+      tenantId: 'T1',
+      actor: { email: 'admin.example@carein.ai' },
+      audit: async () => {
+        throw new TypeError('simulated');
+      },
+      pool: new FakeHygDb(),
+      email: 'avery.example@carein.ai',
+      body: { granted: true },
+    });
+    assert.equal(out.code, 'SAVED_AUDIT_FAILED');
+  });
+  assert.ok(auditMod.AuditError);
+});

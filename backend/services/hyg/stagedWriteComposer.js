@@ -252,7 +252,17 @@ function noteTemplateLines(visit, officeNoteLines, template) {
  *         | { ok: false, code: string, message: string }}
  */
 function noteTemplateFor(slip, noteTemplate) {
-  if (!slip.visitType || noteTemplate === undefined || noteTemplate === null) return { ok: true, ref: null };
+  // undefined: a caller that never loads templates (parity fixtures, goldens) — shipped.
+  if (!slip.visitType || noteTemplate === undefined) return { ok: true, ref: null };
+  // null with a visit type: the caller loaded NONE because the slip had no type
+  // when it looked. Never guess shipped for a type nobody checked (fail closed).
+  if (noteTemplate === null) {
+    return {
+      ok: false,
+      code: 'NOTE_TEMPLATE_INVALID',
+      message: 'The visit type changed while the note was being staged. Stage it again.',
+    };
+  }
   if (noteTemplate.visitType !== slip.visitType) {
     return {
       ok: false,

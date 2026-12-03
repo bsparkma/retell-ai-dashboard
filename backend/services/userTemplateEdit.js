@@ -32,7 +32,6 @@
  */
 
 const contract = require('../hyg/contract.gen.cjs');
-const { AuditError } = require('../platform/audit');
 const { roleHasPermission } = require('../config/permissions');
 const registry = require('../platform/registry');
 const editors = require('./hyg/noteTemplateEditors');
@@ -132,8 +131,8 @@ async function saveTemplateEdit({ tenantId, actor, audit, pool, email, body }) {
       priorState: `${slug(out.prior)}:${slug(granted)}`,
     });
   } catch (err) {
-    if (!(err instanceof AuditError)) throw err;
-    console.error('[userTemplateEdit] saved, but the audit write failed:', err.message);
+    // Any failure here is after the write: the grant IS saved, and says so.
+    console.error('[userTemplateEdit] saved, but the audit write failed:', err && err.message ? err.message : err);
     return refuse(
       500,
       'The change was saved, but its audit entry could not be written. Reload to see it, and tell your administrator.',

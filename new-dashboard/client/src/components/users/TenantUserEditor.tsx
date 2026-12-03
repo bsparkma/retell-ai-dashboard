@@ -496,7 +496,9 @@ function TemplateEditPanel({
     return () => {
       live = false;
     };
-  }, [getTemplateEdit, user.email]);
+    // Role and status change what the box means (admin = always on, disabled =
+    // ignored): re-read when either changes under an open panel.
+  }, [getTemplateEdit, user.email, user.role, user.status]);
 
   const save = async (granted: boolean) => {
     setBusy(true);

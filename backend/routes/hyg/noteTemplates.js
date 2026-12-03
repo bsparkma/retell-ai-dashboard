@@ -154,8 +154,9 @@ async function auditVersion(req, res, { office, visitType, version, prior, actio
     });
     return true;
   } catch (err) {
-    if (!(err instanceof AuditError)) throw err;
-    console.error('[hyg-note-templates] saved, but the audit write failed:', err.message);
+    // ANY failure here is after the insert: the version IS saved. Say so,
+    // rather than a generic 500 that invites a retry (and a second version).
+    console.error('[hyg-note-templates] saved, but the audit write failed:', err && err.message ? err.message : err);
     fail(
       res,
       500,
