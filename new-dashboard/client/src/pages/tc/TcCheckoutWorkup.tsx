@@ -23,6 +23,7 @@ import { TcApiError, tcErrorMessage } from "@/features/tc/api";
 import { officeScopeKey, useTcOfficeScope } from "@/features/tc/officeScope";
 import { getCheckoutHandoff, getCheckoutHygieneMessages } from "@/features/tc/checkout/checkoutApi";
 import { FromHygieneBlock } from "@/features/tc/checkout/CheckoutHygieneMessages";
+import { markerKey, useCheckoutMarkers } from "@/features/tc/checkout/checkoutMarkers";
 import type { HygCheckoutMessage, TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 import { CheckoutWorkup } from "@/features/tc/checkout/CheckoutWorkup";
 import { CheckoutPatientRail } from "@/features/tc/checkout/CheckoutPatientRail";
@@ -112,6 +113,30 @@ export function CheckoutWorkupScreen({
     void load();
     void loadHygieneMessages();
   }, [load, loadHygieneMessages]);
+
+  /**
+   * CO-8: re-read the words ONLY when the watch saw this card's marker change
+   * and what is on screen no longer matches it (a new message, or one seen
+   * elsewhere). Never on a timer; the marker present when the page opened is
+   * the page's own load, so it is only recorded.
+   */
+  const marker = useCheckoutMarkers()[handoffId];
+  const markerNow = markerKey(marker);
+  const lastMarker = useRef<{ card: string; key: string } | null>(null);
+  useEffect(() => {
+    const card = `${office}:${handoffId}`;
+    const prior = lastMarker.current;
+    lastMarker.current = { card, key: markerNow };
+    if (!prior || prior.card !== card || prior.key === markerNow || !marker) return;
+    const shown = hygieneMessages;
+    const newestShown = shown.reduce((acc, m) => (m.createdAt > acc ? m.createdAt : acc), "");
+    const matches =
+      shown.length === marker.total &&
+      shown.filter((m) => m.acknowledgedAt === null).length === marker.unacknowledged &&
+      newestShown === marker.newestAt;
+    if (!matches) void loadHygieneMessages();
+    // Keyed on the marker string; the messages are read, not watched.
+  }, [markerNow, office, handoffId]);
 
   const reload = useCallback(async () => {
     await Promise.all([load(), loadHygieneMessages()]);

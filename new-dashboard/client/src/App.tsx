@@ -4,7 +4,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
 import { Redirect, Route, Switch } from "wouter";
-import { setUnauthorizedHandler } from "@/lib/api";
+import { resetUnauthorizedLatch, setUnauthorizedHandler } from "@/lib/api";
+import { deferSignInWhileHidden } from "@/features/tc/notifications/desktopAlerts";
 import { login } from "@/lib/auth";
 import Home from "@/pages/Home";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -308,8 +309,16 @@ export function Router() {
 function useUnauthorizedRedirect(): void {
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      toast.error("Signed out — sign in again");
-      login();
+      const signIn = () => {
+        toast.error("Signed out — sign in again");
+        login();
+      };
+      // CO-8: a HIDDEN window with checkout desktop alerts on holds the
+      // redirect until the person comes back, so the page (and its alerts)
+      // is not silently unloaded; the checkout watch raises one "signed out"
+      // pop-up instead. Visible, or alerts off: redirect now, as always.
+      if (deferSignInWhileHidden(signIn, resetUnauthorizedLatch)) return;
+      signIn();
     });
     return () => setUnauthorizedHandler(null);
   }, []);
