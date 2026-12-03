@@ -186,9 +186,62 @@ Staging deploys from `develop`, and this branch is unmerged, so the walk waits f
 2. Press Alert checkout. Open Checkout: the card shows "Message from hygiene" (prominent). Open it: "From hygiene" is at the top.
 3. Send a second message from hygiene. Press "Check again" on Checkout: the pill reads "(2)", and the block lists both, newest first.
 4. Press Got it. The block calms, the pill mutes, and the hygiene row shows "Seen by checkout" within a minute.
+4a. With the Checkout page open, send another message from hygiene and do not reload. Press Got it. Only the first message turns "Seen". The new one shows **New**, highlighted, with Got it still offered. The pill stays prominent, and the hygiene row does not say "Seen by checkout" for it until checkout presses again.
 5. Confirm the note, the Router and its PDF, and the TC case do not contain the words. Confirm there is no new commlog. In the audit viewer, filter on `hyg_checkout_message` and check the rows carry no words.
 
-## Not done
+## Fix round 1 (PM review)
+
+**Defect.** "Got it" posted `{}` and acknowledged every unseen message on the card. A message that committed after the page loaded was never on screen, but it was still marked seen, and the hygienist was told "Seen by checkout" for it.
+
+**What changed** (commits `Acknowledge only the hygiene messages that were on screen` and `Cap one Got it at the newest 50 on screen`):
+
+1. **Contract** (`shared/tc/checkoutMessages.ts`, bundle regenerated):
+   - `TcHygieneMessagesAckRequest` is now `{ messageIds: uuid[] }`, `.strict()`, with 1 to 50 ids and no duplicates. Duplicates are compared case-insensitively.
+   - Each refusal is a 400 `VALIDATION_FAILED` with a named reason:
+     - "Name at least one message"
+     - "Each message id must be a UUID"
+     - "A message id may appear only once"
+     - "Name at most 50 messages"
+     - `Unrecognized key` for an extra key
+   - New constant: `HYG_CHECKOUT_ACK_MAX = 50`.
+2. **Server:**
+   - `acknowledgeForVisits` is one UPDATE with `office_id = $1 AND visit_id = ANY($2) AND message_id = ANY($5) AND acknowledged_at IS NULL`. The visit ids come from the card, server-side.
+   - Ids from another card, the other office, or nowhere match no row. The answer is the same shape and the same body either way, and is built only from this card's messages.
+   - No audit row is written when nothing changed.
+   - The read-back now checks the ids that were sent, so the earlier "pre-read the card" step is gone. The audit row is unchanged: card id and count only, no words.
+3. **Client:**
+   - "Got it" sends exactly the ids of the unseen messages rendered in the block, newest first and at most 50 per press.
+   - After the answer, an unseen message that was not on screen at the press shows a **New** badge, stays highlighted, and keeps "Got it".
+   - The rail and list pill now take their counts from the read-back (`adoptHygieneMessageCounts` replaces `markHygieneMessagesSeen`), so the pill stays prominent while anything is unseen.
+4. **Tests.** Only this PR's own HM-1 files changed, and no earlier test was edited.
+
+   Backend (`tcCheckoutHygieneMessages.test.js`, now 16 tests):
+   - A message committed after the page's read but before the press stays unseen, reads back unseen, and the hygiene side has no acknowledgement for it.
+   - The same press twice: the second acknowledges 0 and returns the same body.
+   - Foreign ids from another card and the other office, plus one from nowhere: 200, acknowledged 0, and a body identical to the nowhere case. Nothing changes on the other card or office, and no audit row is written. Mixed with this card's own id, only that one is seen.
+   - The 400 matrix: no body, empty list, a non-uuid, a duplicate, a case-variant duplicate, an extra key, 51 ids, and not a list. Each carries its named reason, nothing changes, and no audit row is written.
+   - The earlier tests now name their ids. The COMMIT-time mid-press regression is kept.
+
+   Dashboard (`tc-checkout-hygiene-messages.test.tsx`):
+   - The press names only the unseen id on screen (not a seen one, not the late one). The late message shows New and stays unseen, and the pill stays prominent. A second press names only the late one.
+   - With 52 unseen messages, each press names the newest 50 on screen, then the remaining 2.
+
+   Verifier (real Postgres 16): the ack step now proves `message_id = ANY($5)` typed by Postgres, and that these acknowledge nothing:
+   - another office's id, an id from nowhere, this office's ids under the other office, and an empty list.
+
+   It also proves one named id stamps one row and leaves the unnamed row unseen, a repeat is a no-op, a mixed list stamps only this card's unseen row, and the valley row is untouched. The `carein_app` step acknowledges by id.
+5. **Mutation check.** Dropping `message_id = ANY($5)` from the UPDATE fails 2 of the new backend tests: the late-message test and the foreign-ids test.
+
+**Review** (fresh context, one round): no blockers. What happened to each finding:
+- **Fixed:** more than 50 unseen messages on one card made every press a 400. The client now sends the newest 50, and a second press clears the rest; a test was added.
+- **Left as is (cosmetic):** the New badge lives in component state. After a reload, a late message is still unseen and highlighted with "Got it", but without the New badge.
+- **Left as is (your call):** the ack response carries the card's message words, as before. It writes an `UPDATE` audit row only when something changed, and no `READ` row. To make every disclosure carry a `READ` row, add one on the ack route as well.
+
+**Gates:**
+- Backend `node --test`: 5515 tests, 5512 pass, 0 fail, 3 skipped.
+- Dashboard: tsc is clean; 3620 tests pass after the cap fix.
+- The real-Postgres verifier passes, with every nested verifier verified.
+- CI result: see the PR checks.
 
 - The staging walk (above).
 - Live push of new messages to a Checkout page that is just sitting open. Per the spec, it rides the existing refresh.
