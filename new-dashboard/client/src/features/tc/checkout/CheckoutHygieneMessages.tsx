@@ -26,6 +26,7 @@ import { tcErrorMessage } from "@/features/tc/api";
 import { checkoutClock } from "@/features/tc/checkout/CheckoutSidebar";
 import { acknowledgeHygieneMessages } from "@/features/tc/checkout/checkoutApi";
 import {
+  HYG_CHECKOUT_ACK_MAX,
   hygieneMessagePill,
   type HygCheckoutMessage,
   type TcHygieneMessageCounts,
@@ -76,8 +77,13 @@ export function FromHygieneBlock({
     m.acknowledgedAt === null && onScreenAtPress !== null && !onScreenAtPress.has(m.messageId);
 
   const gotIt = async () => {
-    // Exactly what is rendered right now: the unseen ones the person can read.
-    const shown = messages.filter((m) => m.acknowledgedAt === null).map((m) => m.messageId);
+    // Exactly what is rendered right now: the unseen ones the person can read,
+    // newest first, at most the contract's cap per press. Any beyond it stay
+    // unseen and on screen, with "Got it" offered again for them.
+    const shown = messages
+      .filter((m) => m.acknowledgedAt === null)
+      .slice(0, HYG_CHECKOUT_ACK_MAX)
+      .map((m) => m.messageId);
     if (shown.length === 0) return;
     const onScreen = new Set(messages.map((m) => m.messageId));
     setBusy(true);

@@ -314,6 +314,31 @@ describe("FromHygieneBlock", () => {
     expect(screen.getByTestId("checkout-from-hygiene").getAttribute("data-unacknowledged")).toBe("true");
   });
 
+  it("more than 50 unseen: each press names the newest 50 on screen (the contract's cap), so a second press clears the rest", async () => {
+    const many = Array.from({ length: 52 }, (_, i) =>
+      message({
+        messageId: `7b000000-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`,
+        body: `Synthetic ${i}`,
+        createdAt: new Date(Date.UTC(2026, 11, 1, 21, 0, 52 - i)).toISOString(),
+      }),
+    );
+    state.messages = many;
+    const Host = () => {
+      const [list, setList] = React.useState(many);
+      return <FromHygieneBlock office="roland" handoffId={ID_A} messages={list} onAcknowledged={setList} />;
+    };
+    render(<Host />);
+    fireEvent.click(screen.getByTestId("checkout-from-hygiene-ack"));
+    await waitFor(() => expect(state.acks).toHaveLength(1));
+    expect(state.acks[0][2]).toEqual(many.slice(0, 50).map((m) => m.messageId));
+    await waitFor(() => expect(screen.getAllByTestId("checkout-from-hygiene-message").filter((li) => li.getAttribute("data-seen") === "false")).toHaveLength(2));
+    // Still rendered, so not New — and Got it is offered for them.
+    expect(screen.queryByTestId("checkout-from-hygiene-new")).toBeNull();
+    fireEvent.click(screen.getByTestId("checkout-from-hygiene-ack"));
+    await waitFor(() => expect(screen.queryByTestId("checkout-from-hygiene-ack")).toBeNull());
+    expect(state.acks[1][2]).toEqual(many.slice(50).map((m) => m.messageId));
+  });
+
   it("all already seen: no Got it, still listed", () => {
     render(
       <FromHygieneBlock
