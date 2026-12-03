@@ -77,6 +77,7 @@ const odDay = require('../../services/hyg/odDay');
 const visitStore = require('../../services/hyg/visitStore');
 const composer = require('../../services/hyg/stagedWriteComposer');
 const noteLineStore = require('../../services/hyg/noteLineStore');
+const noteTemplateStore = require('../../services/hyg/noteTemplateStore');
 const sendVisitService = require('../../services/hyg/sendVisit');
 const odPerio = require('../../services/hyg/odPerio');
 const odToothInitials = require('../../services/hyg/odToothInitials');
@@ -244,9 +245,12 @@ function visitPayload(visit, { now = new Date() } = {}) {
  * @param {string} office
  * @param {Record<string, any>|null|undefined} visit
  * @param {Awaited<ReturnType<typeof staffStore.signatureRoster>>} roster
+ * @param {ReadonlyArray<Record<string, unknown>>} [template] TE-1: the office
+ *   template the note is composed from (undefined = shipped) — the SAME lines
+ *   the body renders, so "has an exam" is asked of the note that prints.
  * @returns {string[]}
  */
-function signatureFor(req, office, visit, roster) {
+function signatureFor(req, office, visit, roster, template) {
   const name = req.user && typeof req.user.name === 'string' ? req.user.name.trim() : '';
   const email = req.user && typeof req.user.email === 'string' ? req.user.email.trim() : '';
   // The examining doctor is the one the SLIP names, from the stored visit —
@@ -259,7 +263,7 @@ function signatureFor(req, office, visit, roster) {
   // did not examine would be a false line in a chart (review round 1, H1).
   const slip = (visit && visit.slip) || {};
   const hasExam =
-    contract.VISIT_TYPES.includes(slip.visitType) && contract.controlsFor(slip.visitType).includes('drs');
+    contract.VISIT_TYPES.includes(slip.visitType) && contract.controlsFor(slip.visitType, template).includes('drs');
   const drs = hasExam && slip.noteFields ? slip.noteFields.drs : null;
   const examiningDoctors = drs && Array.isArray(drs.grades) ? drs.grades : [];
   return hygStaff.signatureBlock({
@@ -1308,6 +1312,18 @@ router.post(
       // field. Only the note prints them. Read at STAGE time: a note already
       // staged or sent is never re-rendered when a setting changes later.
       const officeNoteLines = body.kind === 'note' ? await noteLineStore.onLinesFor(pool, office) : [];
+      // TE-1: this office's EFFECTIVE template for the visit's own type — the
+      // same office as above, never a body field. Read at STAGE time, like the
+      // office lines: a note already staged or sent is never re-rendered when a
+      // template is saved later (the send refuses PREVIEW_CHANGED instead). An
+      // unusable stored template is refused by the composer (fail closed).
+      const noteVisitType = visit.slip && visit.slip.visitType;
+      const noteTemplate =
+        body.kind === 'note' && contract.VISIT_TYPES.includes(noteVisitType)
+          ? await noteTemplateStore.effectiveTemplate(pool, office, noteVisitType)
+          : null;
+      const noteTemplateLinesUsed =
+        noteTemplate && noteTemplate.ok && noteTemplate.source === 'office' ? noteTemplate.lines : undefined;
       const staged = await visitStore.stageWrite(pool, {
         office,
         visit,
@@ -1319,9 +1335,10 @@ router.post(
         compose: (kind, ctx) =>
           composer.compose(kind, {
             ...ctx,
-            signature: signatureFor(req, office, ctx.visit, roster),
+            signature: signatureFor(req, office, ctx.visit, roster, noteTemplateLinesUsed),
             existingTx,
             officeNoteLines,
+            noteTemplate,
           }),
       });
       if (!staged.ok) return staged;
