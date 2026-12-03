@@ -457,6 +457,23 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
           CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
         run: node scripts/hyg-checkout-messages-verify-queries.js
+      # TE-1 — tenant migration 1796700000000 (hyg_note_templates +
+      # hyg_note_template_editors). In one rolled-back transaction, the REAL
+      # store: save / restore / reset / copy each the next version, read back;
+      # a corrupt row fails CLOSED; the CHECKs both ways (NULL lines <=> reset,
+      # shape, live visit types only, pairings), the UNIQUE version, the
+      # write-once trigger, the app role's grants (no UPDATE/DELETE of a
+      # version, no DELETE of a grant); down()'s guard RAISES with a row. Then
+      # the version RACE on two committed connections (N and N+1). Then the REAL
+      # down() and up() when it is the newest, with HM-1's tenant part B (which
+      # nests EL-2d, HN-1b, SP-1b, HN-1, requested items and the secure page F
+      # and B) NESTED while it is down. Leaves the schema as it found it.
+      - name: hyg note templates verification (real CHECKs, trigger, grants, race, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/hyg-note-templates-verify-queries.js
 
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend
