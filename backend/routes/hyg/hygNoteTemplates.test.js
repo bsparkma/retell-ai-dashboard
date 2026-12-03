@@ -785,6 +785,91 @@ test('only an admin can change the grant: both doors are mounted admin-only', ()
   }
 });
 
+test('only an admin can change the grant: through the mounted Users door, a non-admin (even one holding the grant) is 403 and nothing changes; an admin is 200', async () => {
+  const express = require('express');
+  const tenantDb = require('../../platform/tenantDb');
+  const auditModule = require('../../platform/audit');
+  const userContext = require('../../platform/userContext');
+  const { requirePermission } = require('../../config/permissions');
+
+  const db = new FakeHygDb();
+  db.hyg_note_template_editors.push({ email: HYGIENIST.email, granted: true, updated_at: new Date(), updated_by: 'admin@carein.ai' });
+  const users = [
+    { tenant_id: 'T1', email: HYGIENIST.email, role: 'hygiene', status: 'active', home_office: 'roland' },
+    { tenant_id: 'T1', email: 'front.example@carein.ai', role: 'office', status: 'active', home_office: 'roland' },
+  ];
+  const saved = { withTenantDb: tenantDb.withTenantDb, audit: auditModule.audit, getPlatformAdminByEmail: registry.getPlatformAdminByEmail };
+  tenantDb.withTenantDb = async (_req, fn) => fn(db);
+  auditModule.audit = async (_req, entry) => {
+    db.audit.push({ resource_type: entry.resourceType, ...entry });
+  };
+  registry.getPlatformAdminByEmail = async () => null;
+
+  /** PUT the grant through /api/users as a caller with `role`. */
+  async function put(role, callerEmail, email, body) {
+    const app = express();
+    app.use(express.json());
+    app.use('/api', (req, _res, next) => {
+      req.user = { email: callerEmail, name: 'Caller Example' };
+      req.tenant = { id: 'T1', slug: 'carein', modules: ['hyg'], clinics: [] };
+      req.userRole = role;
+      req.isSuperAdmin = false;
+      next();
+    });
+    delete require.cache[require.resolve('../users')];
+    // Mounted exactly as server.js mounts it (the test above pins that line).
+    app.use('/api/users', requirePermission('admin.all'), require('../users'));
+    const server = await new Promise((r) => {
+      const s = app.listen(0, '127.0.0.1', () => r(s));
+    });
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/users/${encodeURIComponent(email)}/template-edit`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json() };
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  try {
+    await withTenantUsers(users, async () => {
+      // The grant holder cannot grant others, nor revoke or re-grant themself.
+      for (const [role, caller, target, granted] of [
+        ['hygiene', HYGIENIST.email, 'front.example@carein.ai', true],
+        ['hygiene', HYGIENIST.email, HYGIENIST.email, false],
+        ['office', 'front.example@carein.ai', HYGIENIST.email, false],
+        ['doctor', 'doc.example@carein.ai', HYGIENIST.email, false],
+      ]) {
+        const res = await put(role, caller, target, { granted });
+        assert.equal(res.status, 403, JSON.stringify([role, res.body]));
+        assert.equal(res.body.code, 'FORBIDDEN');
+        assert.equal(res.body.action, 'admin.all');
+      }
+      assert.deepEqual(
+        db.hyg_note_template_editors.map((r) => [r.email, r.granted]),
+        [[HYGIENIST.email, true]],
+        'no refused call changed a grant'
+      );
+      assert.equal(db.audit.filter((r) => r.resource_type === 'hyg_template_editor').length, 0);
+
+      // An admin can.
+      const ok = await put('admin', 'boss.example@carein.ai', 'front.example@carein.ai', { granted: true });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.equal(ok.body.templateEdit.granted, true);
+      assert.equal(ok.body.templateEdit.effective, true);
+    });
+  } finally {
+    tenantDb.withTenantDb = saved.withTenantDb;
+    auditModule.audit = saved.audit;
+    registry.getPlatformAdminByEmail = saved.getPlatformAdminByEmail;
+    delete require.cache[require.resolve('../users')];
+    userContext.clearCache();
+  }
+});
+
 test('review fix: a slip that gained a visit type after the template read is refused, never composed as shipped', () => {
   const c = cases.composeCases(contract).find((x) => x.visit.slip && x.visit.slip.visitType === VT);
   assert.ok(c, 'a recall compose case exists');
