@@ -98,6 +98,12 @@ import {
   type ExistingTxBatchResponse,
   type ExistingTxSaveView,
 } from "@shared/hyg/contract";
+import {
+  NoteTemplatesResponseSchema,
+  type EffectiveNoteTemplate,
+  type NoteTemplatesResponse,
+} from "@shared/hyg/noteTemplateData";
+import type { VisitType } from "@shared/hyg/noteTemplates";
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:5000/api";
 
@@ -1339,4 +1345,43 @@ export async function fetchNoteLines(office: OfficeId): Promise<HygNoteLineState
 /** Save one item's wording and switch. Answers the row as read back. */
 export async function saveNoteLine(office: OfficeId, trigger: HygNoteLineTrigger, body: HygNoteLineSaveRequest): Promise<HygNoteLineState> {
   return (await mutate("PUT", `/admin/note-lines/${trigger}`, { office }, parseNoteLines(HygNoteLineSaveResponseSchema), body)).line;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TE-1: each office's note templates (read here; no editor screen yet)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Every visit type's EFFECTIVE note template for one office: shipped, the
+ * office's own saved version, or `ok: false` when the stored one is unusable
+ * (the server then refuses to stage that visit type's note).
+ */
+export async function fetchNoteTemplates(office: OfficeId, signal?: AbortSignal): Promise<NoteTemplatesResponse> {
+  const parse = (raw: unknown): NoteTemplatesResponse => {
+    const parsed = NoteTemplatesResponseSchema.safeParse(raw);
+    if (!parsed.success) throw new HygApiError("The note templates answer could not be read", 0, "CONTRACT_MISMATCH");
+    return parsed.data;
+  };
+  return get("/note-templates", { office }, parse, signal);
+}
+
+/** The effective templates keyed by visit type. */
+export type NoteTemplateMap = Partial<Record<VisitType, EffectiveNoteTemplate>>;
+
+/**
+ * The same, as a page uses it: keyed by visit type, or null when they could not
+ * be loaded. A null makes the page fall back to the SHIPPED wording for its own
+ * display only — the server composes every staged note from the real template
+ * (and refuses when it is unusable), so a failed read here can never change
+ * what is written.
+ */
+export async function loadNoteTemplateMap(office: OfficeId, signal?: AbortSignal): Promise<NoteTemplateMap | null> {
+  try {
+    const res = await fetchNoteTemplates(office, signal);
+    const map: NoteTemplateMap = {};
+    for (const t of res.templates) map[t.visitType] = t;
+    return map;
+  } catch {
+    return null;
+  }
 }

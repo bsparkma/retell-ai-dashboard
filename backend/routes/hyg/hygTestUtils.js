@@ -183,6 +183,10 @@ class FakeHygDb extends FakeAuditDb {
     this.hyg_visit_addendum = [];
     /** @type {Array<Record<string, any>>} HN-1 office note lines */
     this.hyg_note_lines = [];
+    /** @type {Array<Record<string, any>>} TE-1 note template versions (append-only) */
+    this.hyg_note_templates = [];
+    /** @type {Array<Record<string, any>>} TE-1 "Can edit hygiene note templates" grants */
+    this.hyg_note_template_editors = [];
     this.seq = 0;
   }
 
@@ -404,6 +408,122 @@ class FakeHygDb extends FakeAuditDb {
       return { rows: [{ id }], rowCount: 1 };
     }
     throw new Error('[hygTestUtils] unexpected hyg_staff SQL: ' + text.slice(0, 120));
+  }
+
+  /**
+   * hyg_note_templates, as 1796700000000_hyg_note_templates.js defines it: the
+   * live visit types, the four actions, `(action = 'reset') = (lines IS NULL)`,
+   * the restore/copy pairings, UNIQUE (office_id, visit_type, version) and the
+   * write-once trigger (no UPDATE/DELETE statement is taught, so one throws).
+   * Only the FIVE statements noteTemplateStore.js runs are matched, verbatim.
+   * scripts/hyg-note-templates-verify-queries.js runs them on real Postgres.
+   */
+  queryNoteTemplates(text, params) {
+    const { STATEMENTS } = require('../../services/hyg/noteTemplateStore');
+    const { EDITABLE_VISIT_TYPES } = require('../../migrations-tenant/1796700000000_hyg_note_templates');
+    const ACTIONS = ['save', 'restore', 'reset', 'copy'];
+    const OFFICE = /^[a-z][a-z0-9_-]{1,31}$/;
+    const pick = (r, cols) => Object.fromEntries(cols.map((c) => [c, r[c]]));
+    const copyLines = (l) => (l === null ? null : JSON.parse(JSON.stringify(l)));
+    if (text === STATEMENTS.SELECT_NEWEST_PER_TYPE) {
+      const [office] = params;
+      const newest = new Map();
+      for (const r of this.hyg_note_templates) {
+        if (r.office_id !== office) continue;
+        const cur = newest.get(r.visit_type);
+        if (!cur || r.version > cur.version) newest.set(r.visit_type, r);
+      }
+      const rows = Array.from(newest.values())
+        .sort((a, b) => (a.visit_type < b.visit_type ? -1 : 1))
+        .map((r) => ({ ...pick(r, ['visit_type', 'version', 'action']), lines: copyLines(r.lines) }));
+      return { rows, rowCount: rows.length };
+    }
+    if (text === STATEMENTS.SELECT_NEWEST_ONE) {
+      const [office, vt] = params;
+      const rows = this.hyg_note_templates
+        .filter((r) => r.office_id === office && r.visit_type === vt)
+        .sort((a, b) => b.version - a.version)
+        .slice(0, 1)
+        .map((r) => ({ ...pick(r, ['visit_type', 'version', 'action']), lines: copyLines(r.lines) }));
+      return { rows, rowCount: rows.length };
+    }
+    if (text === STATEMENTS.SELECT_VERSION) {
+      const [office, vt, version] = params;
+      const rows = this.hyg_note_templates
+        .filter((r) => r.office_id === office && r.visit_type === vt && r.version === Number(version))
+        .map((r) => ({
+          ...pick(r, ['visit_type', 'version', 'action', 'restored_from_version', 'copied_from_office', 'created_by']),
+          lines: copyLines(r.lines),
+        }));
+      return { rows, rowCount: rows.length };
+    }
+    if (text === STATEMENTS.SELECT_VERSIONS) {
+      const [office, vt] = params;
+      const rows = this.hyg_note_templates
+        .filter((r) => r.office_id === office && r.visit_type === vt)
+        .sort((a, b) => b.version - a.version)
+        .map((r) => pick(r, ['version', 'action', 'restored_from_version', 'copied_from_office', 'created_at', 'created_by']));
+      return { rows, rowCount: rows.length };
+    }
+    if (text === STATEMENTS.INSERT_NEXT) {
+      const [office, vt, action, json, restoredFrom, copiedFrom, by] = params;
+      if (!OFFICE.test(office)) throw new Error('hyg_note_templates_office_format violated');
+      if (!EDITABLE_VISIT_TYPES.includes(vt)) throw new Error('hyg_note_templates_visit_type_check violated: ' + vt);
+      if (!ACTIONS.includes(action)) throw new Error('hyg_note_templates_action_check violated: ' + action);
+      const lines = json === null ? null : JSON.parse(json);
+      if ((action === 'reset') !== (lines === null)) throw new Error('hyg_note_templates_lines_null_check violated');
+      if (lines !== null && (!Array.isArray(lines) || lines.length < 1 || lines.length > 80)) {
+        throw new Error('hyg_note_templates_lines_shape_check violated');
+      }
+      const mine = this.hyg_note_templates.filter((r) => r.office_id === office && r.visit_type === vt);
+      const version = mine.reduce((m, r) => Math.max(m, r.version), 0) + 1;
+      if ((action === 'restore') !== (restoredFrom !== null) || (restoredFrom !== null && !(restoredFrom < version))) {
+        throw new Error('hyg_note_templates_restore_check violated');
+      }
+      if ((action === 'copy') !== (copiedFrom !== null) || (copiedFrom !== null && copiedFrom === office)) {
+        throw new Error('hyg_note_templates_copy_check violated');
+      }
+      if (typeof this.noteTemplateRaceOnce === 'function' && this.noteTemplateRaceOnce(params)) {
+        // Simulate losing the race: ON CONFLICT DO NOTHING returns no row.
+        this.noteTemplateRaceOnce = null;
+        return { rows: [], rowCount: 0 };
+      }
+      this.hyg_note_templates.push({
+        template_id: 'tpl-' + ++this.seq,
+        office_id: office,
+        visit_type: vt,
+        version,
+        action,
+        lines,
+        restored_from_version: restoredFrom,
+        copied_from_office: copiedFrom,
+        created_at: new Date(Date.now() + this.seq),
+        created_by: by,
+      });
+      return { rows: [{ version }], rowCount: 1 };
+    }
+    throw new Error('[hygTestUtils] hyg_note_templates statement not taught to the fake: ' + text.trim().slice(0, 80));
+  }
+
+  /** hyg_note_template_editors: the two statements noteTemplateEditors.js runs. */
+  queryNoteTemplateEditors(text, params) {
+    const { STATEMENTS } = require('../../services/hyg/noteTemplateEditors');
+    if (text === STATEMENTS.SELECT_ONE) {
+      const rows = this.hyg_note_template_editors.filter((r) => r.email === params[0]).map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+    if (text === STATEMENTS.UPSERT) {
+      const [email, granted, by] = params;
+      if (email !== String(email).trim().toLowerCase() || !email.includes('@')) {
+        throw new Error('hyg_note_template_editors_email_check violated');
+      }
+      if (typeof granted !== 'boolean') throw new Error('hyg_note_template_editors.granted must be boolean');
+      const existing = this.hyg_note_template_editors.find((r) => r.email === email);
+      if (existing) Object.assign(existing, { granted, updated_at: new Date(), updated_by: by });
+      else this.hyg_note_template_editors.push({ email, granted, updated_at: new Date(), updated_by: by });
+      return { rows: [], rowCount: 1 };
+    }
+    throw new Error('[hygTestUtils] hyg_note_template_editors statement not taught to the fake: ' + text.trim().slice(0, 80));
   }
 
   /**
@@ -638,6 +758,10 @@ class FakeHygDb extends FakeAuditDb {
 
     // HN-1 office note lines (services/hyg/noteLineStore.js).
     if (/\bhyg_note_lines\b/.test(text)) return this.queryNoteLines(text, params);
+
+    // TE-1 note templates + editor grants. Editors first: its name contains the other's.
+    if (/\bhyg_note_template_editors\b/.test(text)) return this.queryNoteTemplateEditors(text, params);
+    if (/\bhyg_note_templates\b/.test(text)) return this.queryNoteTemplates(text, params);
 
     // ── After-Send addenda (visitStore addendum statements) ────────────────
     // Before every hyg_visit matcher below: `INSERT INTO hyg_visit` would
@@ -1493,7 +1617,7 @@ class FakeHygDb extends FakeAuditDb {
     }
 
     // existingTxStale.staleKinds: the carriers' stored digests only.
-    if (/^\s*SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,\s+payload->>'medicalHistoryDigest' AS medical_history_digest,\s+payload->>'additionalNotesDigest' AS additional_notes_digest\s+FROM hyg_staged_write\s+WHERE visit_id = \$1 AND office = \$2 AND kind = ANY\(\$3::text\[\]\) AND state = ANY\(\$4::text\[\]\)/i.test(text)) {
+    if (/^\s*SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,\s+payload->>'medicalHistoryDigest' AS medical_history_digest,\s+payload->>'additionalNotesDigest' AS additional_notes_digest,\s+payload->>'noteTemplateRef' AS note_template_ref\s+FROM hyg_staged_write\s+WHERE visit_id = \$1 AND office = \$2 AND kind = ANY\(\$3::text\[\]\) AND state = ANY\(\$4::text\[\]\)/i.test(text)) {
       const [visitId, office, kinds, states] = params;
       const rows = this.hyg_staged_write
         .filter((r) => r.visit_id === visitId && r.office === office && kinds.includes(r.kind) && states.includes(r.state))
@@ -1502,12 +1626,14 @@ class FakeHygDb extends FakeAuditDb {
           const digest = payload.existingTxDigest;
           const medical = payload.medicalHistoryDigest;
           const additional = payload.additionalNotesDigest;
+          const tplRef = payload.noteTemplateRef;
           return {
             kind: r.kind,
             state: r.state,
             existing_tx_digest: typeof digest === 'string' ? digest : null,
             medical_history_digest: typeof medical === 'string' ? medical : null,
             additional_notes_digest: typeof additional === 'string' ? additional : null,
+            note_template_ref: typeof tplRef === 'string' ? tplRef : null,
           };
         });
       return { rows, rowCount: rows.length };
@@ -1818,6 +1944,8 @@ async function bootHygApp({
   modules = ['hyg'],
   user = { email: 'hygienist@carein.ai', name: 'Hyg User', tenantId: 'x' },
   role = 'hygiene',
+  // TE-1: 'disabled' makes tenantContext resolve the caller to no role.
+  status = 'active',
   superAdmin = false,
   db = new FakeHygDb(),
   od = new FakeOd(),
@@ -1905,7 +2033,7 @@ async function bootHygApp({
     tenant_id: 'T1',
     email: user && user.email,
     role,
-    status: 'active',
+    status,
   });
   // MT-2b: the per-office readers SERVE office_setting. Derive it from this
   // suite's getPlatformSetting stub, exactly as the dual-write would store it

@@ -21,10 +21,16 @@
  * matches on is the person's own app_user email, taken by the server, so a
  * licence entered here cannot miss on a typo. The panel sends a name and a
  * licence and nothing else.
+ *
+ * CAN EDIT HYGIENE NOTE TEMPLATES (TE-1). A second collapsed panel per row,
+ * shown when the door offers it: one checkbox. A practice admin always can (on
+ * and locked); a disabled account's grant is ignored (and cannot be turned on);
+ * only an admin reaches this page at all. The panel sends `{ granted }` and
+ * nothing else.
  */
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Loader2, PenLine, ShieldAlert, UserPlus } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, FileText, Loader2, PenLine, ShieldAlert, UserPlus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api";
 import type { TenantUser, TenantUserPatch, TenantUserRole, TenantUsersResponse } from "@/lib/api";
 import type { UserSignatureInput, UserSignatureResponse } from "@shared/hyg/staff";
+import type { TemplateEditGrantInput, TemplateEditResponse } from "@shared/hyg/noteTemplateData";
 
 export type TenantOffice = TenantUsersResponse["offices"][number];
 
@@ -43,6 +50,9 @@ export interface UserDoor {
   /** The person's signature on notes. The server picks the sign-in and office. */
   getSignature: (email: string) => Promise<UserSignatureResponse>;
   saveSignature: (email: string, input: UserSignatureInput) => Promise<UserSignatureResponse>;
+  /** TE-1: "Can edit hygiene note templates". Optional: a door without it shows no panel. */
+  getTemplateEdit?: (email: string) => Promise<TemplateEditResponse>;
+  saveTemplateEdit?: (email: string, input: TemplateEditGrantInput) => Promise<TemplateEditResponse>;
 }
 
 /** What each role means, in the words an office manager would use. */
@@ -78,6 +88,7 @@ const REFUSAL_HEADLINE: Record<string, string> = {
   SAVE_NOT_CONFIRMED: "Not confirmed",
   SAVED_AUDIT_FAILED: "Saved, audit failed",
   USER_DISABLED: "Account disabled",
+  ADMIN_ALWAYS_EDITS: "Admins always can",
 };
 
 /** A refusal the editor shows inline: which rule, and the server's own words. */
@@ -454,6 +465,100 @@ function SignaturePanel({
   );
 }
 
+/**
+ * "Can edit hygiene note templates" for one person (TE-1). Loads when opened.
+ * Every change is the server's answer, read back — the box never shows a
+ * grant the server did not confirm.
+ */
+function TemplateEditPanel({
+  getTemplateEdit,
+  saveTemplateEdit,
+  user,
+}: {
+  getTemplateEdit: (email: string) => Promise<TemplateEditResponse>;
+  saveTemplateEdit: (email: string, input: TemplateEditGrantInput) => Promise<TemplateEditResponse>;
+  user: TenantUser;
+}) {
+  const [loaded, setLoaded] = useState<TemplateEditResponse["templateEdit"] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    getTemplateEdit(user.email)
+      .then((data) => {
+        if (live) setLoaded(data.templateEdit);
+      })
+      .catch((e: unknown) => {
+        if (live) setLoadError(toRefusal(e).message);
+      });
+    return () => {
+      live = false;
+    };
+    // Role and status change what the box means (admin = always on, disabled =
+    // ignored): re-read when either changes under an open panel.
+  }, [getTemplateEdit, user.email, user.role, user.status]);
+
+  const save = async (granted: boolean) => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const data = await saveTemplateEdit(user.email, { granted });
+      setLoaded(data.templateEdit);
+      toast.success(data.templateEdit.granted ? "Can now edit note templates" : "Can no longer edit note templates");
+    } catch (e) {
+      const r = toRefusal(e);
+      setRefusal(r);
+      toast.error(r.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadError) {
+    return <RefusalNote refusal={{ code: null, message: loadError }} testId={`template-edit-error-${user.email}`} />;
+  }
+  if (!loaded) {
+    return (
+      <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
+      </div>
+    );
+  }
+
+  const checked = loaded.viaRole || loaded.granted;
+  // An admin is always on and locked. A disabled account can be turned OFF but not on.
+  const locked = busy || loaded.viaRole || (loaded.disabled && !loaded.granted);
+  let hint: string;
+  if (loaded.viaRole) hint = "Practice admins can always edit note templates.";
+  else if (loaded.disabled) hint = "This account is disabled, so any grant is ignored.";
+  else if (loaded.granted && !loaded.effective) hint = "This role cannot record hygiene visits, so the grant has no effect.";
+  else if (loaded.granted) hint = "Can save, restore, reset and copy this practice's hygiene note templates.";
+  else hint = "Only admins, and people given this, can change hygiene note templates.";
+
+  return (
+    <div className="space-y-1.5 py-1" data-testid={`template-edit-panel-${user.email}`}>
+      <label className="flex items-center gap-2 text-sm text-foreground">
+        <input
+          type="checkbox"
+          className="h-4 w-4"
+          checked={checked}
+          disabled={locked}
+          onChange={(e) => void save(e.target.checked)}
+          data-testid={`template-edit-checkbox-${user.email}`}
+        />
+        Can edit hygiene note templates
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      </label>
+      <p className="text-xs text-muted-foreground" data-testid={`template-edit-hint-${user.email}`}>
+        {hint}
+      </p>
+      {refusal && <RefusalNote refusal={refusal} testId={`template-edit-refusal-${user.email}`} />}
+    </div>
+  );
+}
+
 function UserRow({
   door,
   user,
@@ -473,6 +578,9 @@ function UserRow({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // Collapsed by default; opening it is what loads the signature.
   const [signatureOpen, setSignatureOpen] = useState(false);
+  const [templateEditOpen, setTemplateEditOpen] = useState(false);
+  const getTemplateEdit = door.getTemplateEdit;
+  const saveTemplateEdit = door.saveTemplateEdit;
 
   const patch = async (body: TenantUserPatch) => {
     setBusy(true);
@@ -517,6 +625,18 @@ function UserRow({
           {signatureOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           <PenLine className="h-3 w-3" /> Signature on notes
         </button>
+        {getTemplateEdit && saveTemplateEdit && (
+          <button
+            type="button"
+            className="ml-3 mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            aria-expanded={templateEditOpen}
+            onClick={() => setTemplateEditOpen((v) => !v)}
+            data-testid={`template-edit-toggle-${user.email}`}
+          >
+            {templateEditOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <FileText className="h-3 w-3" /> Note templates
+          </button>
+        )}
         {refusal && <RefusalNote refusal={refusal} testId={`refusal-${user.email}`} />}
       </td>
 
@@ -592,6 +712,13 @@ function UserRow({
       <tr className="bg-muted/30" data-testid={`signature-row-${user.email}`}>
         <td colSpan={6} className="px-3 pb-3 pt-1">
           <SignaturePanel door={door} user={user} offices={offices} />
+        </td>
+      </tr>
+    )}
+    {templateEditOpen && getTemplateEdit && saveTemplateEdit && (
+      <tr className="bg-muted/30" data-testid={`template-edit-row-${user.email}`}>
+        <td colSpan={6} className="px-3 pb-3 pt-1">
+          <TemplateEditPanel getTemplateEdit={getTemplateEdit} saveTemplateEdit={saveTemplateEdit} user={user} />
         </td>
       </tr>
     )}

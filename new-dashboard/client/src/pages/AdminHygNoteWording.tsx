@@ -33,7 +33,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ALL_OFFICES, useOffice } from "@/contexts/OfficeContext";
-import { HygApiError, fetchNoteLines, saveNoteLine } from "@/features/hyg/api";
+import { HygApiError, fetchNoteLines, loadNoteTemplateMap, saveNoteLine, type NoteTemplateMap } from "@/features/hyg/api";
+import { effectiveLines } from "@shared/hyg/noteTemplateData";
 import { asOfficeKey, servedOfficeKeys } from "@/lib/officeKeys";
 import {
   HYG_NOTE_LINE_MAX,
@@ -55,6 +56,7 @@ import {
   noteLinePlacementFallsBack,
   renderVisitNote,
   visitTypeChoices,
+  type NoteLine,
   type VisitType,
 } from "@shared/hyg/noteTemplates";
 import type { OfficeId } from "@shared/tc/contract";
@@ -68,7 +70,7 @@ function errorText(e: unknown): string {
 const SAMPLE_VISIT_TYPES: readonly VisitType[] = visitTypeChoices(null);
 
 /** The live visit types with no assessment line: every placement prints at one position there. */
-const FALLBACK_VISIT_TYPES: readonly VisitType[] = SAMPLE_VISIT_TYPES.filter(noteLinePlacementFallsBack);
+const FALLBACK_VISIT_TYPES: readonly VisitType[] = SAMPLE_VISIT_TYPES.filter((t) => noteLinePlacementFallsBack(t));
 const FALLBACK_NAMES = FALLBACK_VISIT_TYPES.map((t) => VISIT_TYPE_LABELS[t]).join(", ");
 
 /**
@@ -76,7 +78,7 @@ const FALLBACK_NAMES = FALLBACK_VISIT_TYPES.map((t) => VISIT_TYPE_LABELS[t]).joi
  * ticked. The same fake data for every visit type, plus only what a type's
  * note cannot render without (the SRP note's quad, the Laser note's quadrant).
  */
-function sampleNote(lines: readonly HygNoteLineState[], visitType: VisitType): string {
+function sampleNote(lines: readonly HygNoteLineState[], visitType: VisitType, template?: readonly NoteLine[]): string {
   const on = onNoteLines(lines);
   const extra = visitType === "laser" ? ["laser-ur"] : [];
   const doneToday = ["prophy", ...extra, ...sampleDoneTodayFor(on).filter((id) => id !== "prophy" && !extra.includes(id))];
@@ -99,6 +101,8 @@ function sampleNote(lines: readonly HygNoteLineState[], visitType: VisitType): s
     perioChartUpdated: null,
     srpQuads: visitType === "srp" ? [1] : [],
     officeNoteLines: on,
+    // TE-1: the office's own saved template for this visit type, when it has one.
+    ...(template ? { template } : {}),
   }).join("\n");
 }
 
@@ -261,9 +265,22 @@ function OfficeNoteLines({ office }: { office: OfficeId }) {
     void load();
   }, [load]);
 
+  // TE-1: the sample uses THIS office's effective template. A failed read (null)
+  // shows CareIN's shipped template — this page is a preview, never a write.
+  const [templates, setTemplates] = useState<NoteTemplateMap | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setTemplates(null);
+    void loadNoteTemplateMap(office, controller.signal).then((map) => {
+      if (!controller.signal.aborted) setTemplates(map);
+    });
+    return () => controller.abort();
+  }, [office]);
+
   const [visitType, setVisitType] = useState<VisitType>("adult_prophy_recall");
-  const preview = useMemo(() => sampleNote(drafts, visitType), [drafts, visitType]);
-  const fallsBack = noteLinePlacementFallsBack(visitType);
+  const template = effectiveLines(templates?.[visitType]);
+  const preview = useMemo(() => sampleNote(drafts, visitType, template), [drafts, visitType, template]);
+  const fallsBack = noteLinePlacementFallsBack(visitType, template);
 
   if (error) {
     return (

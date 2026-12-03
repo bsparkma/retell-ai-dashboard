@@ -845,6 +845,11 @@ async function stageWrite(pool, { office, visit, kind, actor, compose }) {
   if (composed.empty) {
     return { ok: false, code: 'NOTHING_TO_STAGE', message: composed.empty };
   }
+  // TE-1: a refusal with its own code — today only NOTE_TEMPLATE_INVALID, an
+  // office template that cannot be used. Nothing is staged.
+  if (composed.refused) {
+    return { ok: false, code: composed.refused.code, message: composed.refused.message };
+  }
 
   const res = await pool.query(
     `INSERT INTO hyg_staged_write

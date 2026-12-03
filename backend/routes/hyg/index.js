@@ -85,6 +85,10 @@ router.use('/visit', require('./visit'));
 // HN-1: each office's Done-today note wording. GET is hyg read access; PUT
 // also needs admin.all, inside the router. No Open Dental — see noteLines.js.
 router.use('/admin/note-lines', require('./noteLines'));
+// TE-1: each office's note templates as versioned data. GET is hyg read
+// access; every POST also needs admin.all (a practice admin) or the per-user
+// grant, inside the router. No Open Dental — see noteTemplates.js.
+router.use('/note-templates', require('./noteTemplates'));
 // Perio voice entry (item 35): one bodyless token route, answered only while
 // HYG_VOICE === '1' and a 404 otherwise. Below requireOffice like everything
 // else here — see routes/hyg/voice.js.

@@ -75,3 +75,7 @@ export * from "../../new-dashboard/shared/hyg/teeth";
 // HN-2: the Additional notes box's note lines. noteTemplates.ts imports this
 // file without re-exporting it, so nothing here is exported twice.
 export * from "../../new-dashboard/shared/hyg/additionalNotes";
+// TE-1: note templates as versioned data per office — the NoteLine schema, the
+// smart-block rules (templateProblems) and the /note-templates API's shapes.
+// noteTemplates.ts does not import this file, so nothing is exported twice.
+export * from "../../new-dashboard/shared/hyg/noteTemplateData";

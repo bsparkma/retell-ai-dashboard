@@ -14813,10 +14813,10 @@ var require_zod = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.z = void 0;
-    var z12 = __importStar(require_external());
-    exports2.z = z12;
+    var z13 = __importStar(require_external());
+    exports2.z = z13;
     __exportStar(require_external(), exports2);
-    exports2.default = z12;
+    exports2.default = z13;
   }
 });
 
@@ -14826,6 +14826,7 @@ __export(contract_entry_exports, {
   ADDENDUM_TEXT_MAX: () => ADDENDUM_TEXT_MAX,
   ADDITIONAL_NOTES_HEADING: () => ADDITIONAL_NOTES_HEADING,
   ADDITIONAL_NOTES_MAX: () => ADDITIONAL_NOTES_MAX,
+  ASSESSMENT_CONTROLS: () => ASSESSMENT_CONTROLS,
   AddendumCreateRequestSchema: () => AddendumCreateRequestSchema,
   AddendumSendRequestSchema: () => AddendumSendRequestSchema,
   AddendumStateSchema: () => AddendumStateSchema,
@@ -14856,6 +14857,7 @@ __export(contract_entry_exports, {
   EXISTING_TX_TC_GROUP_ORDER: () => EXISTING_TX_TC_GROUP_ORDER,
   EXISTING_TX_WAIT: () => EXISTING_TX_WAIT,
   EXISTING_TX_WAIT_LABELS: () => EXISTING_TX_WAIT_LABELS,
+  EffectiveNoteTemplateSchema: () => EffectiveNoteTemplateSchema,
   ExamStatusSchema: () => ExamStatusSchema,
   ExistingTxBatchEntrySchema: () => ExistingTxBatchEntrySchema,
   ExistingTxBatchRequestSchema: () => ExistingTxBatchRequestSchema,
@@ -14930,11 +14932,23 @@ __export(contract_entry_exports, {
   MedicalHistorySchema: () => MedicalHistorySchema,
   MotivationCodeSchema: () => MotivationCodeSchema,
   NOTE_CONTROLS: () => NOTE_CONTROLS,
+  NOTE_LINE_SCHEMA_MATCHES_UNION: () => NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES: () => NOTE_TEMPLATES,
+  NOTE_TEMPLATE_MAX_LINES: () => NOTE_TEMPLATE_MAX_LINES,
+  NOTE_TEMPLATE_TEXT_MAX: () => NOTE_TEMPLATE_TEXT_MAX,
   NextVisitSchema: () => NextVisitSchema,
   NoteControlIdSchema: () => NoteControlIdSchema,
   NoteFieldSchema: () => NoteFieldSchema,
   NoteFreeFieldSchema: () => NoteFreeFieldSchema,
+  NoteLineSchema: () => NoteLineSchema,
+  NoteTemplateActionSchema: () => NoteTemplateActionSchema,
+  NoteTemplateCopyRequestSchema: () => NoteTemplateCopyRequestSchema,
+  NoteTemplateLinesSchema: () => NoteTemplateLinesSchema,
+  NoteTemplateResetRequestSchema: () => NoteTemplateResetRequestSchema,
+  NoteTemplateRestoreRequestSchema: () => NoteTemplateRestoreRequestSchema,
+  NoteTemplateSaveRequestSchema: () => NoteTemplateSaveRequestSchema,
+  NoteTemplateVersionSchema: () => NoteTemplateVersionSchema,
+  NoteTemplatesResponseSchema: () => NoteTemplatesResponseSchema,
   OD_SECONDS_PER_REQUEST: () => OD_SECONDS_PER_REQUEST,
   OFFICE_TIME_ZONE: () => OFFICE_TIME_ZONE,
   ORTHO_AFTER_OPTIONS: () => ORTHO_AFTER_OPTIONS,
@@ -15039,6 +15053,8 @@ __export(contract_entry_exports, {
   RECORD_STATUS_LABELS: () => RECORD_STATUS_LABELS,
   RETIRED_VISIT_TYPES: () => RETIRED_VISIT_TYPES,
   RecordStatusSchema: () => RecordStatusSchema,
+  SMART_BLOCKS: () => SMART_BLOCKS,
+  SMART_BLOCK_LABELS: () => SMART_BLOCK_LABELS,
   SRP_QUADS: () => SRP_QUADS,
   SRP_QUAD_LABELS: () => SRP_QUAD_LABELS,
   SendConfirmationSchema: () => SendConfirmationSchema,
@@ -15051,6 +15067,9 @@ __export(contract_entry_exports, {
   StagedWriteSchema: () => StagedWriteSchema,
   StagedWriteStateSchema: () => StagedWriteStateSchema,
   TREATMENT_PRIORITY_LABELS: () => TREATMENT_PRIORITY_LABELS,
+  TemplateEditGrantInputSchema: () => TemplateEditGrantInputSchema,
+  TemplateEditResponseSchema: () => TemplateEditResponseSchema,
+  TemplateProblemCodeSchema: () => TemplateProblemCodeSchema,
   ToothSurfaceLabelSchema: () => ToothSurfaceLabelSchema,
   ToothSurfaceSchema: () => ToothSurfaceSchema,
   TreatmentCategorySchema: () => TreatmentCategorySchema,
@@ -15071,7 +15090,7 @@ __export(contract_entry_exports, {
   VisitUpsertRequestSchema: () => VisitUpsertRequestSchema,
   XRAY_OPTIONS: () => XRAY_OPTIONS,
   YesNoSchema: () => YesNoSchema,
-  ZodError: () => import_zod11.ZodError,
+  ZodError: () => import_zod12.ZodError,
   additionalNotesBody: () => additionalNotesBody,
   additionalNotesLines: () => additionalNotesLines,
   bleedSupPlaqCalcBits: () => bleedSupPlaqCalcBits,
@@ -15089,6 +15108,7 @@ __export(contract_entry_exports, {
   doneTodayChoices: () => doneTodayChoices,
   doneTodayTrigger: () => doneTodayTrigger,
   doneTodayTriggers: () => doneTodayTriggers,
+  effectiveLines: () => effectiveLines,
   emptyCollectAtCheckout: () => emptyCollectAtCheckout,
   emptyNoteField: () => emptyNoteField,
   emptyOrthoScreening: () => emptyOrthoScreening,
@@ -15107,6 +15127,8 @@ __export(contract_entry_exports, {
   hasPrescriptions: () => hasPrescriptions,
   isAnswered: () => isAnswered,
   isChildVisit: () => isChildVisit,
+  isDraftFor: () => isDraftFor,
+  isEditableVisitType: () => isEditableVisitType,
   isOfficeId: () => isOfficeId,
   isOrthoSendable: () => isOrthoSendable,
   isPatientRight: () => isPatientRight,
@@ -15146,6 +15168,7 @@ __export(contract_entry_exports, {
   perioUnreadableRef: () => perioUnreadableRef,
   pickOne: () => pickOne,
   placementOf: () => placementOf,
+  plainOneLineProblem: () => plainOneLineProblem,
   planPerioSend: () => planPerioSend,
   primaryToNumber: () => primaryToNumber,
   recordsNeededFor: () => recordsNeededFor,
@@ -15160,6 +15183,9 @@ __export(contract_entry_exports, {
   stepPerioCursor: () => stepPerioCursor,
   suggestVisitType: () => suggestVisitType,
   teethText: () => teethText,
+  templateLines: () => templateLines,
+  templateProblems: () => templateProblems,
+  templateWording: () => templateWording,
   toggleAfterOrtho: () => toggleAfterOrtho,
   toggleMany: () => toggleMany,
   toothLabel: () => toothLabel,
@@ -15168,7 +15194,7 @@ __export(contract_entry_exports, {
   withPerioMobility: () => withPerioMobility,
   withPerioSite: () => withPerioSite,
   withPerioSkipped: () => withPerioSkipped,
-  z: () => import_zod11.z
+  z: () => import_zod12.z
 });
 module.exports = __toCommonJS(contract_entry_exports);
 
@@ -15235,8 +15261,14 @@ var HYG_NOTE_LINE_MAX = 200;
 function noteLineTextProblem(text) {
   if (text.trim().length === 0) return "HYG_NOTE_LINE_EMPTY";
   if (text.length > HYG_NOTE_LINE_MAX) return "HYG_NOTE_LINE_TOO_LONG";
-  if (/[\u0000-\u001f\u007f]/.test(text)) return "HYG_NOTE_LINE_CONTROL_CHAR";
-  if (!/^[ -~]*$/.test(text)) return "HYG_NOTE_LINE_NOT_ASCII";
+  const plain = plainOneLineProblem(text);
+  if (plain === "control_char") return "HYG_NOTE_LINE_CONTROL_CHAR";
+  if (plain === "not_ascii") return "HYG_NOTE_LINE_NOT_ASCII";
+  return null;
+}
+function plainOneLineProblem(text) {
+  if (/[\u0000-\u001f\u007f]/.test(text)) return "control_char";
+  if (!/^[ -~]*$/.test(text)) return "not_ascii";
   return null;
 }
 var HYG_NOTE_LINE_PROBLEM_MESSAGES = {
@@ -15898,9 +15930,12 @@ var NOTE_TEMPLATES = {
     ]
   }
 };
-function controlsFor(visitType) {
+function templateLines(visitType, template) {
+  return Array.isArray(template) ? template : NOTE_TEMPLATES[visitType].lines;
+}
+function controlsFor(visitType, template) {
   const ids = [];
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "control") ids.push(l.id);
     if (l.t === "assessment") {
       ids.push("ste", "hte");
@@ -15909,18 +15944,18 @@ function controlsFor(visitType) {
   }
   return ids;
 }
-function controlLabel(visitType, id) {
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+function controlLabel(visitType, id, template) {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "control" && l.id === id) return l.label ?? NOTE_CONTROLS[id].label;
   }
   return NOTE_CONTROLS[id].label;
 }
-function hasPerioChartLine(visitType) {
-  return NOTE_TEMPLATES[visitType].lines.some((l) => l.t === "perioChart");
+function hasPerioChartLine(visitType, template) {
+  return templateLines(visitType, template).some((l) => l.t === "perioChart");
 }
-function freeFieldsFor(visitType) {
+function freeFieldsFor(visitType, template) {
   const out = [];
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "subjective") out.push("chiefComplaint");
     if (l.t === "assessment" && l.findings) out.push("findings");
     if (l.t === "free" && !out.includes(l.field)) out.push(l.field);
@@ -15979,25 +16014,23 @@ function officeLinesFor(input, rendered) {
   }
   return out;
 }
-function assessmentIndex(template) {
-  return template.lines.findIndex((l) => l.t === "assessment");
+function assessmentIndex(lines) {
+  return lines.findIndex((l) => l.t === "assessment");
 }
-function stopIndex(template) {
-  const lines = template.lines;
+function stopIndex(lines) {
   const plan = lines.findIndex((l) => l.t === "plan");
   if (plan >= 0) return plan;
   return lines.findIndex((l) => l.t === "free" && l.field === "rtc");
 }
-function endOfBodyAt(template, lineEnds) {
-  const lines = template.lines;
-  const stop = stopIndex(template);
+function endOfBodyAt(lines, lineEnds) {
+  const stop = stopIndex(lines);
   if (stop < 0) return lineEnds[lines.length - 1] ?? 0;
   let i = stop - 1;
   while (i >= 0 && lines[i].t === "blank") i -= 1;
   return i >= 0 ? lineEnds[i] : 0;
 }
-function noteLinePlacementFallsBack(visitType) {
-  return assessmentIndex(NOTE_TEMPLATES[visitType]) < 0;
+function noteLinePlacementFallsBack(visitType, template) {
+  return assessmentIndex(templateLines(visitType, template)) < 0;
 }
 function placeOfficeLines(out, template, lineEnds, office) {
   const indented = (p) => office.filter((l) => l.placement === p).map((l) => `${CONTINUATION}${l.text}`);
@@ -16028,11 +16061,11 @@ var FREE_FIELD_READERS = {
   rtc: (i) => i.rtc
 };
 function renderVisitNote(input) {
-  const template = NOTE_TEMPLATES[input.visitType];
+  const template = templateLines(input.visitType, input.template);
   const out = [];
   const field = (id) => input.fields[id];
   const lineEnds = [];
-  for (const l of template.lines) {
+  for (const l of template) {
     renderLine(l);
     lineEnds.push(out.length);
   }
@@ -17245,9 +17278,10 @@ var StagedWriteSchema = import_zod6.z.object({
    *   handoff          what TC would receive changed: the items, the records,
    *                    the existing answers or the collect-at-checkout list
    *   additional_notes the Additional notes box changed (note only, HN-2)
+   *   note_template    the office's note template changed (note only, TE-1)
    * Absent whenever the flag is false, and from a server that predates it.
    */
-  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff", "additional_notes"]).optional()
+  staleReason: import_zod6.z.enum(["existing_tx", "medical_history", "handoff", "additional_notes", "note_template"]).optional()
 });
 var ExistingTxSaveViewSchema = ExistingTxSaveResponseSchema.extend({
   stagedWrites: import_zod6.z.array(StagedWriteSchema)
@@ -18858,7 +18892,7 @@ function hasPrescriptions(p) {
 }
 
 // ../backend/hyg/contract.entry.ts
-var import_zod11 = __toESM(require_zod());
+var import_zod12 = __toESM(require_zod());
 
 // shared/hyg/teeth.ts
 var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
@@ -18889,11 +18923,261 @@ function odToothText(tooth) {
   if (/^[A-T]$/.test(t)) return t;
   return `#${t}`;
 }
+
+// shared/hyg/noteTemplateData.ts
+var import_zod11 = __toESM(require_zod(), 1);
+var NOTE_TEMPLATE_MAX_LINES = 80;
+var NOTE_TEMPLATE_TEXT_MAX = 500;
+var TemplateTextSchema = import_zod11.z.string().max(NOTE_TEMPLATE_TEXT_MAX, `Keep each piece of wording to ${NOTE_TEMPLATE_TEXT_MAX} characters or fewer.`).refine((t) => t.trim().length > 0, "Wording cannot be blank. Use a blank line instead.").refine(
+  (t) => plainOneLineProblem(t) === null,
+  "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes."
+);
+var DoneAreasPrefixSchema = import_zod11.z.string().regex(/^[a-z0-9-]{1,40}$/);
+var NoteLineSchema = import_zod11.z.discriminatedUnion("t", [
+  import_zod11.z.object({ t: import_zod11.z.literal("text"), text: TemplateTextSchema }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("blank") }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("control"), id: NoteControlIdSchema, label: TemplateTextSchema.optional() }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("free"), field: NoteFreeFieldSchema, label: TemplateTextSchema }).strict(),
+  import_zod11.z.object({
+    t: import_zod11.z.literal("assessment"),
+    exam: import_zod11.z.enum(["comp", "periodic"]).nullable(),
+    fluoride: import_zod11.z.boolean(),
+    findings: import_zod11.z.boolean(),
+    procedure: TemplateTextSchema.nullable().optional(),
+    lead: import_zod11.z.boolean().optional()
+  }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("doneAreas"), prefix: DoneAreasPrefixSchema, label: TemplateTextSchema }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("srpSites") }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("srpScaled") }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("subjective"), text: TemplateTextSchema, ccLabel: TemplateTextSchema }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("objective"), same: import_zod11.z.boolean() }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("plan") }).strict(),
+  import_zod11.z.object({ t: import_zod11.z.literal("perioChart") }).strict()
+]);
+var NOTE_LINE_SCHEMA_MATCHES_UNION = true;
+var NoteTemplateLinesSchema = import_zod11.z.array(NoteLineSchema).min(1, "A template needs at least one line.").max(NOTE_TEMPLATE_MAX_LINES, `A template can hold at most ${NOTE_TEMPLATE_MAX_LINES} lines.`);
+function templateWording(lines) {
+  const out = [];
+  for (const l of lines) {
+    switch (l.t) {
+      case "text":
+        out.push(l.text);
+        break;
+      case "control":
+        if (l.label !== void 0) out.push(l.label);
+        break;
+      case "free":
+      case "doneAreas":
+        out.push(l.label);
+        break;
+      case "subjective":
+        out.push(l.text, l.ccLabel);
+        break;
+      case "assessment":
+        if (typeof l.procedure === "string") out.push(l.procedure);
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+var SMART_BLOCKS = [
+  "assessment",
+  "subjective",
+  "objective",
+  "plan",
+  "doneAreas",
+  "srpSites",
+  "srpScaled",
+  "perioChart"
+];
+var SMART_BLOCK_LABELS = {
+  assessment: "the A: line",
+  subjective: "the S: line",
+  objective: "the O: line",
+  plan: "the P: line",
+  doneAreas: "the areas line",
+  srpSites: "the anesthetic sites line",
+  srpScaled: "the scaled quadrants line",
+  perioChart: "the perio chart line"
+};
+var ASSESSMENT_CONTROLS = /* @__PURE__ */ new Set(["ste", "hte", "drs"]);
+var TemplateProblemCodeSchema = import_zod11.z.enum([
+  "SMART_BLOCK_MISSING",
+  "SMART_BLOCK_DUPLICATED",
+  "SMART_BLOCK_ADDED",
+  "SMART_BLOCK_LOGIC_CHANGED",
+  "CONTROL_RESERVED",
+  "CONTROL_DUPLICATED",
+  "FREE_FIELD_DUPLICATED"
+]);
+var SMART_BLOCK_SET = new Set(SMART_BLOCKS);
+function isSmart(l) {
+  return SMART_BLOCK_SET.has(l.t);
+}
+function logicKey(l) {
+  switch (l.t) {
+    case "assessment":
+      return JSON.stringify({
+        exam: l.exam,
+        fluoride: l.fluoride,
+        findings: l.findings,
+        // `lead` absent prints "A:"; only an explicit false drops it.
+        lead: l.lead !== false,
+        // null prints no procedure sentence at all; that is behaviour, not wording.
+        procedureSentence: l.procedure !== null
+      });
+    case "objective":
+      return JSON.stringify({ same: l.same });
+    case "doneAreas":
+      return JSON.stringify({ prefix: l.prefix });
+    default:
+      return "{}";
+  }
+}
+function freeFieldPrintings(lines) {
+  const out = [];
+  for (const l of lines) {
+    if (l.t === "subjective") out.push("chiefComplaint");
+    if (l.t === "assessment" && l.findings) out.push("findings");
+    if (l.t === "free") out.push(l.field);
+  }
+  return out;
+}
+function duplicates(values) {
+  const seen = /* @__PURE__ */ new Set();
+  const dup = [];
+  for (const v of values) {
+    if (seen.has(v) && !dup.includes(v)) dup.push(v);
+    seen.add(v);
+  }
+  return dup;
+}
+function templateProblems(visitType, lines) {
+  const problems = [];
+  const shipped = NOTE_TEMPLATES[visitType].lines;
+  for (const block of SMART_BLOCKS) {
+    const want = shipped.filter((l) => l.t === block);
+    const have = lines.filter((l) => l.t === block);
+    const label = SMART_BLOCK_LABELS[block];
+    if (want.length === 0) {
+      if (have.length > 0) {
+        problems.push({
+          code: "SMART_BLOCK_ADDED",
+          message: `This visit type's note has no ${label.replace(/^the /, "")}, so a template for it cannot add one.`
+        });
+      }
+      continue;
+    }
+    if (have.length === 0) {
+      problems.push({ code: "SMART_BLOCK_MISSING", message: `Keep ${label}: it fills itself in from the visit.` });
+      continue;
+    }
+    if (have.length > 1) {
+      problems.push({ code: "SMART_BLOCK_DUPLICATED", message: `Keep ${label} exactly once.` });
+      continue;
+    }
+    const shippedBlock = want[0];
+    const savedBlock = have[0];
+    if (shippedBlock && savedBlock && isSmart(savedBlock) && logicKey(savedBlock) !== logicKey(shippedBlock)) {
+      problems.push({
+        code: "SMART_BLOCK_LOGIC_CHANGED",
+        message: `Only the wording of ${label} can change, not what it fills in.`
+      });
+    }
+  }
+  const reserved = lines.filter(
+    (l) => l.t === "control" && ASSESSMENT_CONTROLS.has(l.id)
+  );
+  if (reserved.length > 0) {
+    problems.push({
+      code: "CONTROL_RESERVED",
+      message: `${Array.from(new Set(reserved.map((l) => l.id))).join(", ")} belong to the A: line and cannot be separate rows.`
+    });
+  }
+  const dupControls = duplicates(controlsFor(visitType, lines));
+  if (dupControls.length > 0) {
+    problems.push({
+      code: "CONTROL_DUPLICATED",
+      message: `Each row can appear once. More than once: ${dupControls.join(", ")}.`
+    });
+  }
+  const dupFree = duplicates(freeFieldPrintings(lines));
+  if (dupFree.length > 0) {
+    problems.push({
+      code: "FREE_FIELD_DUPLICATED",
+      message: `Each free-text box prints once. More than once: ${dupFree.join(", ")}.`
+    });
+  }
+  return problems;
+}
+function isEditableVisitType(value) {
+  const parsed = VisitTypeSchema.safeParse(value);
+  return parsed.success && !RETIRED_VISIT_TYPES.has(parsed.data);
+}
+var NoteTemplateActionSchema = import_zod11.z.enum(["save", "restore", "reset", "copy"]);
+var OfficeKeySchema2 = import_zod11.z.string().regex(/^[a-z][a-z0-9_-]{1,31}$/);
+var EffectiveNoteTemplateSchema = import_zod11.z.discriminatedUnion("ok", [
+  import_zod11.z.object({
+    ok: import_zod11.z.literal(true),
+    visitType: VisitTypeSchema,
+    source: import_zod11.z.enum(["shipped", "office"]),
+    version: import_zod11.z.number().int().positive().nullable(),
+    isDraft: import_zod11.z.boolean(),
+    lines: NoteTemplateLinesSchema
+  }).strict(),
+  import_zod11.z.object({
+    ok: import_zod11.z.literal(false),
+    visitType: VisitTypeSchema,
+    version: import_zod11.z.number().int().positive(),
+    code: import_zod11.z.literal("NOTE_TEMPLATE_INVALID"),
+    reasons: import_zod11.z.array(import_zod11.z.string())
+  }).strict()
+]);
+var NoteTemplatesResponseSchema = import_zod11.z.object({
+  success: import_zod11.z.literal(true),
+  office: OfficeKeySchema2,
+  /** Whether THIS caller may save/restore/reset/copy (admin, or the per-user grant). UI only. */
+  canEdit: import_zod11.z.boolean(),
+  templates: import_zod11.z.array(EffectiveNoteTemplateSchema)
+}).strict();
+var NoteTemplateVersionSchema = import_zod11.z.object({
+  version: import_zod11.z.number().int().positive(),
+  action: NoteTemplateActionSchema,
+  restoredFromVersion: import_zod11.z.number().int().positive().nullable(),
+  copiedFromOffice: OfficeKeySchema2.nullable(),
+  createdAt: import_zod11.z.string(),
+  createdBy: import_zod11.z.string()
+}).strict();
+var NoteTemplateSaveRequestSchema = import_zod11.z.object({ lines: NoteTemplateLinesSchema }).strict();
+var NoteTemplateRestoreRequestSchema = import_zod11.z.object({ version: import_zod11.z.number().int().positive() }).strict();
+var NoteTemplateResetRequestSchema = import_zod11.z.object({}).strict();
+var NoteTemplateCopyRequestSchema = import_zod11.z.object({ targetOffice: OfficeKeySchema2 }).strict();
+function isDraftFor(visitType, effective) {
+  if (effective && effective.ok) return effective.isDraft;
+  return DRAFT_VISIT_TYPES.has(visitType);
+}
+function effectiveLines(effective) {
+  return effective && effective.ok && effective.source === "office" ? effective.lines : void 0;
+}
+var TemplateEditGrantInputSchema = import_zod11.z.object({ granted: import_zod11.z.boolean() }).strict();
+var TemplateEditResponseSchema = import_zod11.z.object({
+  success: import_zod11.z.literal(true),
+  templateEdit: import_zod11.z.object({
+    email: import_zod11.z.string(),
+    granted: import_zod11.z.boolean(),
+    viaRole: import_zod11.z.boolean(),
+    disabled: import_zod11.z.boolean(),
+    effective: import_zod11.z.boolean()
+  }).strict()
+}).strict();
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   ADDENDUM_TEXT_MAX,
   ADDITIONAL_NOTES_HEADING,
   ADDITIONAL_NOTES_MAX,
+  ASSESSMENT_CONTROLS,
   AddendumCreateRequestSchema,
   AddendumSendRequestSchema,
   AddendumStateSchema,
@@ -18924,6 +19208,7 @@ function odToothText(tooth) {
   EXISTING_TX_TC_GROUP_ORDER,
   EXISTING_TX_WAIT,
   EXISTING_TX_WAIT_LABELS,
+  EffectiveNoteTemplateSchema,
   ExamStatusSchema,
   ExistingTxBatchEntrySchema,
   ExistingTxBatchRequestSchema,
@@ -18998,11 +19283,23 @@ function odToothText(tooth) {
   MedicalHistorySchema,
   MotivationCodeSchema,
   NOTE_CONTROLS,
+  NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES,
+  NOTE_TEMPLATE_MAX_LINES,
+  NOTE_TEMPLATE_TEXT_MAX,
   NextVisitSchema,
   NoteControlIdSchema,
   NoteFieldSchema,
   NoteFreeFieldSchema,
+  NoteLineSchema,
+  NoteTemplateActionSchema,
+  NoteTemplateCopyRequestSchema,
+  NoteTemplateLinesSchema,
+  NoteTemplateResetRequestSchema,
+  NoteTemplateRestoreRequestSchema,
+  NoteTemplateSaveRequestSchema,
+  NoteTemplateVersionSchema,
+  NoteTemplatesResponseSchema,
   OD_SECONDS_PER_REQUEST,
   OFFICE_TIME_ZONE,
   ORTHO_AFTER_OPTIONS,
@@ -19107,6 +19404,8 @@ function odToothText(tooth) {
   RECORD_STATUS_LABELS,
   RETIRED_VISIT_TYPES,
   RecordStatusSchema,
+  SMART_BLOCKS,
+  SMART_BLOCK_LABELS,
   SRP_QUADS,
   SRP_QUAD_LABELS,
   SendConfirmationSchema,
@@ -19119,6 +19418,9 @@ function odToothText(tooth) {
   StagedWriteSchema,
   StagedWriteStateSchema,
   TREATMENT_PRIORITY_LABELS,
+  TemplateEditGrantInputSchema,
+  TemplateEditResponseSchema,
+  TemplateProblemCodeSchema,
   ToothSurfaceLabelSchema,
   ToothSurfaceSchema,
   TreatmentCategorySchema,
@@ -19157,6 +19459,7 @@ function odToothText(tooth) {
   doneTodayChoices,
   doneTodayTrigger,
   doneTodayTriggers,
+  effectiveLines,
   emptyCollectAtCheckout,
   emptyNoteField,
   emptyOrthoScreening,
@@ -19175,6 +19478,8 @@ function odToothText(tooth) {
   hasPrescriptions,
   isAnswered,
   isChildVisit,
+  isDraftFor,
+  isEditableVisitType,
   isOfficeId,
   isOrthoSendable,
   isPatientRight,
@@ -19214,6 +19519,7 @@ function odToothText(tooth) {
   perioUnreadableRef,
   pickOne,
   placementOf,
+  plainOneLineProblem,
   planPerioSend,
   primaryToNumber,
   recordsNeededFor,
@@ -19228,6 +19534,9 @@ function odToothText(tooth) {
   stepPerioCursor,
   suggestVisitType,
   teethText,
+  templateLines,
+  templateProblems,
+  templateWording,
   toggleAfterOrtho,
   toggleMany,
   toothLabel,

@@ -11,6 +11,8 @@
  *   PATCH  /practices/:tenantId/users/:email     change role / status / home office
  *   GET    /practices/:tenantId/users/:email/signature   what a hygiene note prints for them
  *   PUT    /practices/:tenantId/users/:email/signature   set, change or clear it
+ *   GET    /practices/:tenantId/users/:email/template-edit   may they edit hygiene note templates (TE-1)
+ *   PUT    /practices/:tenantId/users/:email/template-edit   grant or revoke it
  *   GET    /practices/:tenantId/audit            paginated audit_log read
  *   GET    /retention                            the call-store window + policy source
  *   PUT    /retention                            change it (30 | 60 | 90)
@@ -69,6 +71,7 @@ const unifiedCallStore = require('../services/unifiedCallStore');
 const callRetention = require('../services/callRetention');
 const tenantUsers = require('../services/tenantUsers');
 const userSignature = require('../services/userSignature');
+const userTemplateEdit = require('../services/userTemplateEdit');
 const { MODULE_CATALOG, isKnownModule } = require('../config/modules');
 
 const router = express.Router();
@@ -393,6 +396,55 @@ router.put('/practices/:tenantId/users/:email/signature', loadPractice, async (r
   } catch (err) {
     console.error('[platform] signature save failed:', err && err.message ? err.message : err);
     return fail(res, 500, 'Could not save the signature', 'SIGNATURE_SAVE_FAILED');
+  }
+});
+
+/** Write a template-edit Outcome as the response — same shape as /api/users'. */
+function sendTemplateEdit(res, outcome) {
+  if (!outcome.ok) return fail(res, outcome.status, outcome.error, outcome.code, outcome.extra);
+  return res.status(outcome.status).json({ success: true, templateEdit: outcome.templateEdit });
+}
+
+/**
+ * GET /practices/:tenantId/users/:email/template-edit
+ *
+ * TE-1: the same rule set as /api/users/:email/template-edit
+ * (services/userTemplateEdit.js); the practice's database is reached by the
+ * registry-resolved tenant id.
+ */
+router.get('/practices/:tenantId/users/:email/template-edit', loadPractice, async (req, res) => {
+  const tenantId = req.practice.tenant_id;
+  try {
+    const pool = await tenantDb.getTenantPool(tenantId);
+    const outcome = await userTemplateEdit.getTemplateEdit({ tenantId, pool, email: req.params.email });
+    return sendTemplateEdit(res, outcome);
+  } catch (err) {
+    console.error('[platform] template-edit read failed:', err && err.message ? err.message : err);
+    return fail(res, 503, 'Could not load the note template permission', 'TEMPLATE_EDIT_UNAVAILABLE');
+  }
+});
+
+/**
+ * PUT /practices/:tenantId/users/:email/template-edit   { granted }
+ *
+ * Audited in THAT practice's log, like every write through this door.
+ */
+router.put('/practices/:tenantId/users/:email/template-edit', loadPractice, async (req, res) => {
+  const tenantId = req.practice.tenant_id;
+  try {
+    const pool = await tenantDb.getTenantPool(tenantId);
+    const outcome = await userTemplateEdit.saveTemplateEdit({
+      tenantId,
+      actor: actorOf(req),
+      audit: (entry) => auditForTenant(req, tenantId, entry),
+      pool,
+      email: req.params.email,
+      body: req.body,
+    });
+    return sendTemplateEdit(res, outcome);
+  } catch (err) {
+    console.error('[platform] template-edit save failed:', err && err.message ? err.message : err);
+    return fail(res, 500, 'Could not save the note template permission', 'TEMPLATE_EDIT_SAVE_FAILED');
   }
 });
 

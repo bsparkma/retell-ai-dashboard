@@ -29,6 +29,8 @@ const OWN_PRACTICE_DOOR: UserDoor = {
   update: (email, patch) => api.updateUser(email, patch),
   getSignature: (email) => api.getUserSignature(email),
   saveSignature: (email, input) => api.saveUserSignature(email, input),
+  getTemplateEdit: (email) => api.getUserTemplateEdit(email),
+  saveTemplateEdit: (email, input) => api.saveUserTemplateEdit(email, input),
 };
 
 export default function AdminUsers() {

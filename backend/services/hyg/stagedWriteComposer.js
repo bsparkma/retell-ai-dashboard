@@ -194,11 +194,16 @@ function visitTypeLabel(visitType) {
  * the template's hardcoded six. An interval nobody set is a sentence nobody
  * said.
  *
+ * TE-1: `template` is the office's EFFECTIVE template lines for this visit
+ * type (noteTemplateStore.effectiveTemplate, already validated), or undefined
+ * for the shipped template — which renders byte-identically to before TE-1.
+ *
  * @param {{ slip: Record<string, any> }} visit
  * @param {ReadonlyArray<{ trigger: string, text: string, placement?: string }>} [officeNoteLines]
+ * @param {ReadonlyArray<Record<string, unknown>>} [template]
  * @returns {string[]}
  */
-function noteTemplateLines(visit, officeNoteLines) {
+function noteTemplateLines(visit, officeNoteLines, template) {
   const slip = visit.slip || {};
   const next = slip.nextVisit || {};
   return contract.renderVisitNote({
@@ -223,7 +228,60 @@ function noteTemplateLines(visit, officeNoteLines) {
     officeNoteLines: Array.isArray(officeNoteLines) ? officeNoteLines : [],
     // HN-2: printed last, after the template and the office lines.
     additionalNotes: typeof slip.additionalNotes === 'string' ? slip.additionalNotes : '',
+    // TE-1: only an OFFICE template is passed; absent = NOTE_TEMPLATES, exactly as before.
+    ...(Array.isArray(template) ? { template } : {}),
   });
+}
+
+/**
+ * TE-1: which template the NOTE is composed from, from the effective template
+ * the staging route loaded for the VISIT's own office (never from a request).
+ *
+ *   undefined / null  the caller did not load one: the shipped template, as
+ *                     before TE-1 (every caller written before it)
+ *   ok, shipped       the shipped template; no marker on the payload
+ *   ok, office        the office's lines, and the marker `<visitType>:v<N>`
+ *   not ok, or for a different visit type than the slip's
+ *                     REFUSED (NOTE_TEMPLATE_INVALID). Never the shipped
+ *                     template in its place: that would print wording the
+ *                     office replaced.
+ *
+ * @param {Record<string, any>} slip
+ * @param {any} noteTemplate
+ * @returns {{ ok: true, lines?: ReadonlyArray<Record<string, unknown>>, ref: string|null }
+ *         | { ok: false, code: string, message: string }}
+ */
+function noteTemplateFor(slip, noteTemplate) {
+  // undefined: a caller that never loads templates (parity fixtures, goldens) — shipped.
+  if (!slip.visitType || noteTemplate === undefined) return { ok: true, ref: null };
+  // null with a visit type: the caller loaded NONE because the slip had no type
+  // when it looked. Never guess shipped for a type nobody checked (fail closed).
+  if (noteTemplate === null) {
+    return {
+      ok: false,
+      code: 'NOTE_TEMPLATE_INVALID',
+      message: 'The visit type changed while the note was being staged. Stage it again.',
+    };
+  }
+  if (noteTemplate.visitType !== slip.visitType) {
+    return {
+      ok: false,
+      code: 'NOTE_TEMPLATE_INVALID',
+      message: 'The visit type changed while the note was being staged. Stage it again.',
+    };
+  }
+  if (!noteTemplate.ok) {
+    const reasons = Array.isArray(noteTemplate.reasons) ? noteTemplate.reasons.join(' ') : '';
+    return {
+      ok: false,
+      code: 'NOTE_TEMPLATE_INVALID',
+      message:
+        `This office's saved ${visitTypeLabel(slip.visitType)} note template (version ${noteTemplate.version}) ` +
+        `cannot be used${reasons ? ': ' + reasons : '.'} Ask an administrator to save, restore or reset it. Nothing was staged.`,
+    };
+  }
+  if (noteTemplate.source !== 'office') return { ok: true, ref: null };
+  return { ok: true, lines: noteTemplate.lines, ref: `${noteTemplate.visitType}:v${noteTemplate.version}` };
 }
 
 /**
@@ -506,11 +564,14 @@ function medicalHistoryDigest(slip) {
  * @param {{ visit: Record<string, any>, items: Record<string, any>[], actor: string }} ctx
  * @returns {{ title: string, summary: string, preview: string[], payload: Record<string, unknown> }
  *          | { unavailable: string }
- *          | { empty: string }}
+ *          | { empty: string }
+ *          | { refused: { code: string, message: string } }}
  *   `unavailable` — this kind is not built yet. `empty` — there is genuinely
  *   nothing to send, which is a refusal rather than an empty envelope.
+ *   `refused` (TE-1) — a refusal with its own code: the office's note template
+ *   for this visit type cannot be used (NOTE_TEMPLATE_INVALID).
  */
-function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, officeNoteLines }) {
+function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, officeNoteLines, noteTemplate }) {
   const slip = visit.slip || {};
   const dateLabel = visit.visitDate || 'today';
 
@@ -580,7 +641,11 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
   if (kind === 'note') {
     // THE TEMPLATE, WHEN SHE HAS SAID WHICH ONE. A null visitType composes the
     // generic note this module wrote before templates existed — see the header.
-    const lines = slip.visitType ? noteTemplateLines(visit, officeNoteLines) : [...slipLines(visit)];
+    // TE-1: the office's own template when it has one, refused when it is
+    // unusable — see noteTemplateFor. A refusal stages NOTHING.
+    const tpl = noteTemplateFor(slip, noteTemplate);
+    if (!tpl.ok) return { refused: { code: tpl.code, message: tpl.message } };
+    const lines = slip.visitType ? noteTemplateLines(visit, officeNoteLines, tpl.lines) : [...slipLines(visit)];
     // CHECKOUT V2: the medical-history answer, RIGHT AFTER the visit type's
     // opening line (first, on the generic note, which has no opening). Spliced
     // in here rather than written into the shared templates, so the templates
@@ -651,6 +716,11 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
         // HN-2: which Additional notes these words print. Only when it prints
         // some, so a note with the box empty stages exactly the payload it did.
         ...(additional.length > 0 ? { additionalNotesDigest: additionalNotesDigest(slip) } : {}),
+        // TE-1: which office template version these words came from. Only for
+        // an office template, so a note on the shipped template stages exactly
+        // the payload it always did. existingTxStale compares it, so a template
+        // saved between preview and send trips PREVIEW_CHANGED.
+        ...(tpl.ref ? { noteTemplateRef: tpl.ref } : {}),
       },
     };
   }
