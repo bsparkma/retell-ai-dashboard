@@ -254,6 +254,9 @@ async function submitCheckout(req, res) {
   // CO-9: a card arrived (created, or merged onto a hand-added card, which
   // also reopens an answered one). Its transaction has committed; tell the
   // office's open Checkout windows to look now. Never throws, never waits.
+  // Deliberately NOT on 'updated' (the visit Send's final notes on a card that
+  // already arrived): no new arrival or message, so nothing to announce; the
+  // 60 s poll carries it as before.
   if (outcome.action === 'created' || outcome.action === 'merged') checkoutSignal.signal(sessionTenantSlug(req), office);
   if (outcome.action !== 'replayed') {
     await auditTc(

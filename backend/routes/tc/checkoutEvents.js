@@ -90,8 +90,6 @@ router.get('/', (req, res) => {
       code: 'CHECKOUT_STREAM_LIMIT',
     });
   }
-  perUser.set(userKey, open + 1);
-
   res.status(200);
   res.set({
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -138,6 +136,8 @@ router.get('/', (req, res) => {
     }
   };
 
+  // Counted only once the response is committed, so nothing above can leak a slot.
+  perUser.set(userKey, open + 1);
   live.add(close);
   req.on('close', cleanup);
   res.on('close', cleanup);

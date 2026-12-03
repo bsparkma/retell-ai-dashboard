@@ -64,6 +64,8 @@ export function connectCheckoutLiveSignal(
 ): LiveSignalConnection {
   let stopped = false;
   let failures = 0;
+  /** Streams that have opened so far; every one after the first starts with a catch-up check. */
+  let opened = 0;
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -103,13 +105,18 @@ export function connectCheckoutLiveSignal(
         failed();
         return;
       }
+      // A REconnect: changes made while the stream was down get their check now,
+      // not at the next poll. (The first open follows the watch's own tick.)
+      if (opened > 0) onSignal();
+      opened += 1;
       const reader = body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       for (;;) {
         const { done, value } = await reader.read();
         if (done || stopped) break;
-        buffer += decoder.decode(value, { stream: true });
+        // CRLF-tolerant: a proxy that rewrites line endings must not silence it.
+        buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n?/g, "\n");
         let end = buffer.indexOf("\n\n");
         while (end >= 0) {
           const block = buffer.slice(0, end);

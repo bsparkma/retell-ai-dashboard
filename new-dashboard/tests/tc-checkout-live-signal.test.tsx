@@ -256,10 +256,14 @@ describe("a signal", () => {
     await waitFor(() => expect(shown).toHaveLength(1));
     expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_BODY);
     expect(lastWatch?.arrivals.map((a) => a.patientName)).toEqual([LATER_NAME]);
+    // A CRLF-rewritten event still counts (after the 2 s gap).
+    await advance(SIGNAL_MIN_GAP_MS + 10);
+    await signal(live()[0].stream, "event: checkout\r\ndata: roland\r\n\r\n");
+    await waitFor(() => expect(state.calls).toBe(3));
     // Comments (open, heartbeat) are not signals.
     await signal(live()[0].stream, ": hb\n\n");
     await advance(SIGNAL_MIN_GAP_MS + 10);
-    expect(state.calls).toBe(2);
+    expect(state.calls).toBe(3);
   });
 
   it("a burst is one check now and at most one more at the 2 s mark — never five", async () => {
@@ -326,8 +330,11 @@ describe("the fallback", () => {
       live()[0].stream.end();
       await vi.advanceTimersByTimeAsync(0);
     });
+    const before = state.calls;
     await advance(1_100);
     expect(streams).toHaveLength(2);
+    // The reconnect starts with one catch-up check for anything missed meanwhile.
+    expect(state.calls).toBe(before + 1);
     // This one ends immediately: a failure, so the next try waits RETRY_BASE_MS.
     await act(async () => {
       streams[1].stream.end();
