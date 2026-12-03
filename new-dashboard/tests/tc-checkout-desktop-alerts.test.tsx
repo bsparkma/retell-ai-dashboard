@@ -81,6 +81,7 @@ import {
   DESKTOP_ALERTS_STORAGE_KEY,
   deferSignInWhileHidden,
   resetDesktopAlertsForTests,
+  setHiddenWatchActive,
   signInDeferred,
 } from "@/features/tc/notifications/desktopAlerts";
 import { useUnreadTitle, titleWithCount } from "@/features/tc/notifications/useUnreadTitle";
@@ -332,6 +333,49 @@ describe("announcing", () => {
     expect(screen.queryByTestId("checkout-arrival-banner")).toBeNull();
   });
 
+  it("a message sent before the card existed rides on the card's arrival: one pop-up, one line", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: early })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_BODY);
+    expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
+    await tick();
+    expect(shown).toHaveLength(1);
+  });
+
+  it("a message line goes away once that card has nothing unacknowledged (Got it on the page)", async () => {
+    alertsOn(false);
+    const fresh = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T16:30:00.000Z", patientName: NAME };
+    const seen = { ...fresh, unacknowledged: 0 };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", FIRST, { [ID_1]: fresh }), summary("roland", FIRST, { [ID_1]: seen })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(screen.getAllByTestId("checkout-message-alert")).toHaveLength(1));
+    expect(document.title).toBe("(1) CareIN");
+    await tick();
+    await waitFor(() => expect(screen.queryByTestId("checkout-message-alert")).toBeNull());
+    expect(document.title).toBe("CareIN");
+  });
+
+  it("an office that fails one tick keeps its last markers (no vanish-and-return)", async () => {
+    alertsOn(false);
+    const v = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T14:00:00.000Z", patientName: NAME };
+    state.summaries.set("roland", [summary("roland", FIRST)]);
+    state.summaries.set("valley", [summary("valley", null, { [ID_2]: v }), new Error("network"), summary("valley", null, { [ID_2]: v })]);
+    renderShell(["roland", "valley"]);
+    await settleFirst();
+    await waitFor(() => expect(getCheckoutMarkers()[ID_2]?.office).toBe("valley"));
+    const before = getCheckoutMarkers();
+    await tick(); // valley fails, roland answers
+    expect(getCheckoutMarkers()).toBe(before);
+    expect(getCheckoutMarkers()[ID_2]?.total).toBe(1);
+  });
+
   it("a newer message that someone already acknowledged elsewhere is not announced", async () => {
     alertsOn();
     const fresh = { unacknowledged: 0, total: 1, newestAt: "2026-12-02T16:30:00.000Z", patientName: NAME };
@@ -497,6 +541,36 @@ describe("a 401 while desktop alerts are on", () => {
     focus.mockRestore();
   });
 
+  it("two tabs of one browser: one signed-out pop-up per outage, and again after a recovery", async () => {
+    alertsOn();
+    const script = () => [summary("roland", FIRST), expired(), expired(), summary("roland", FIRST), expired()];
+    state.summaries.set("roland", script());
+    renderShell();
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown.filter((n) => n.options.body === DESKTOP_SIGNED_OUT_BODY)).toHaveLength(1));
+    await tick();
+    await tick();
+    await tick();
+    await waitFor(() => expect(shown.filter((n) => n.options.body === DESKTOP_SIGNED_OUT_BODY)).toHaveLength(2));
+    await tick();
+    expect(shown.filter((n) => n.options.body === DESKTOP_SIGNED_OUT_BODY)).toHaveLength(2);
+  });
+
+  it("the hidden-poll flag the 401 hold depends on follows the watch", async () => {
+    alertsOn();
+    const signIn = vi.fn();
+    state.summaries.set("roland", [summary("roland", FIRST)]);
+    const { unmount } = renderShell();
+    await settleFirst();
+    setVisibility("hidden");
+    expect(deferSignInWhileHidden(signIn, vi.fn())).toBe(true);
+    resetDesktopAlertsForTests();
+    unmount();
+    expect(deferSignInWhileHidden(signIn, vi.fn())).toBe(false);
+  });
+
   it("with alerts off, no pop-up", async () => {
     alertsOn(false);
     state.summaries.set("roland", [summary("roland", FIRST), expired()]);
@@ -512,8 +586,13 @@ describe("a 401 while desktop alerts are on", () => {
     const signIn = vi.fn();
     const relatch = vi.fn();
     // Visible: never deferred (redirect now, as always).
+    setHiddenWatchActive(true);
     expect(deferSignInWhileHidden(signIn, relatch)).toBe(false);
     setVisibility("hidden");
+    // Hidden, but the watch is NOT polling hidden (e.g. every office silent): no pop-up would come, so no hold.
+    setHiddenWatchActive(false);
+    expect(deferSignInWhileHidden(signIn, relatch)).toBe(false);
+    setHiddenWatchActive(true);
     expect(deferSignInWhileHidden(signIn, relatch)).toBe(true);
     expect(signInDeferred()).toBe(true);
     setVisibility("visible");
@@ -531,6 +610,7 @@ describe("a 401 while desktop alerts are on", () => {
     const relatch = vi.fn();
     state.summaries.set("roland", [summary("roland", FIRST)]);
     setVisibility("hidden");
+    setHiddenWatchActive(true);
     expect(deferSignInWhileHidden(signIn, relatch)).toBe(true);
     renderShell();
     await settleFirst();

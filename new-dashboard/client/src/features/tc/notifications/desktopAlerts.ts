@@ -27,7 +27,7 @@
  *     which is why this module also de-duplicates in the tab, and across this
  *     browser's tabs over a BroadcastChannel.
  */
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 /** The ONE localStorage key this feature uses. It holds only "true" or "false". */
 export const DESKTOP_ALERTS_STORAGE_KEY = "carein.checkoutDesktopAlerts.enabled";
@@ -131,7 +131,9 @@ export function subscribeDesktopAlerts(onChange: () => void): () => void {
  */
 export function useDesktopAlertState(): DesktopAlertState {
   const state = useSyncExternalStore(subscribeDesktopAlerts, desktopAlertState, () => "unsupported" as const);
-  if (state === "on") sharedChannel();
+  useEffect(() => {
+    if (state === "on") sharedChannel();
+  }, [state]);
   return state;
 }
 
@@ -151,6 +153,8 @@ export function alertTag(key: string): string {
   return `carein-${h.toString(16).padStart(8, "0")}`;
 }
 
+const FORGET_PREFIX = "forget:";
+
 /** Event keys already raised by this tab or announced by another (hashed; never an id). */
 const raised = new Set<string>();
 let channel: BroadcastChannel | null | undefined;
@@ -162,7 +166,9 @@ function sharedChannel(): BroadcastChannel | null {
     try {
       channel = new BroadcastChannel(CHANNEL_NAME);
       channel.onmessage = (e: MessageEvent<unknown>) => {
-        if (typeof e.data === "string" && e.data.startsWith("carein-")) raised.add(e.data);
+        if (typeof e.data !== "string") return;
+        if (e.data.startsWith("carein-")) raised.add(e.data);
+        else if (e.data.startsWith(FORGET_PREFIX)) raised.delete(e.data.slice(FORGET_PREFIX.length));
       };
     } catch {
       channel = null;
@@ -176,7 +182,23 @@ export function resetDesktopAlertsForTests(): void {
   raised.clear();
   channel?.close();
   channel = undefined;
+  hiddenWatchActive = false;
   cancelDeferredSignIn({ resetLatch: false });
+}
+
+/**
+ * Allow an event key to pop again (in this tab and the others of this
+ * browser). For a recurring condition with one fixed key — "signed out" — once
+ * it has cleared, so the NEXT outage pops once more.
+ */
+export function forgetDesktopAlert(key: string): void {
+  const dedupe = alertTag(key);
+  if (!raised.delete(dedupe)) return;
+  try {
+    sharedChannel()?.postMessage(FORGET_PREFIX + dedupe);
+  } catch {
+    // The other tabs keep their record; Chrome/Edge still replace by tag.
+  }
 }
 
 export interface DesktopAlertSpec {
@@ -244,6 +266,13 @@ export function raiseDesktopAlert(spec: DesktopAlertSpec): boolean {
 // ── a 401 while hidden (item 7) ─────────────────────────────────────────────
 
 let pendingSignIn: (() => void) | null = null;
+/** True while the checkout watch is polling in a hidden window (alerts on, a non-silent preference). */
+let hiddenWatchActive = false;
+
+/** The checkout watch reports whether it keeps polling when hidden. */
+export function setHiddenWatchActive(active: boolean): void {
+  hiddenWatchActive = active;
+}
 let onVisibleForSignIn: (() => void) | null = null;
 let resetLatchFn: (() => void) | null = null;
 
@@ -260,7 +289,9 @@ let resetLatchFn: (() => void) | null = null;
  */
 export function deferSignInWhileHidden(run: () => void, resetLatch: () => void): boolean {
   if (typeof document === "undefined" || document.visibilityState !== "hidden") return false;
-  if (!desktopAlertsActive()) return false;
+  // Only when the watch is really polling hidden: otherwise no "signed out"
+  // pop-up would ever come, and holding the redirect would just be silence.
+  if (!desktopAlertsActive() || !hiddenWatchActive) return false;
   if (pendingSignIn) return true;
   pendingSignIn = run;
   resetLatchFn = resetLatch;

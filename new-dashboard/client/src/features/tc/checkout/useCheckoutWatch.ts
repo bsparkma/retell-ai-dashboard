@@ -54,12 +54,14 @@ import { useLocation } from "wouter";
 import { usePolling } from "@/hooks/usePolling";
 import { TcApiError } from "@/features/tc/api";
 import { getCheckoutSummary } from "@/features/tc/checkout/checkoutApi";
-import { publishCheckoutMarkers, type CheckoutMarker } from "@/features/tc/checkout/checkoutMarkers";
+import { getCheckoutMarkers, publishCheckoutMarkers, type CheckoutMarker } from "@/features/tc/checkout/checkoutMarkers";
 import { getNotificationPrefs } from "@/features/tc/notifications/notificationsApi";
 import { playChime } from "@/features/tc/notifications/chime";
 import {
   cancelDeferredSignIn,
+  forgetDesktopAlert,
   raiseDesktopAlert,
+  setHiddenWatchActive,
   useDesktopAlertState,
 } from "@/features/tc/notifications/desktopAlerts";
 import { TC_OFFICE_LABELS } from "@/features/tc/officeScope";
@@ -113,6 +115,8 @@ export const DESKTOP_ARRIVAL_BODY = "A patient is headed to checkout";
 export const DESKTOP_MESSAGE_BODY = "New message from hygiene";
 export const DESKTOP_SIGNED_OUT_TITLE = "CareIN";
 export const DESKTOP_SIGNED_OUT_BODY = "CareIN signed out. Checkout alerts are paused.";
+/** One fixed key per outage, shared by every tab of this browser; forgotten once a poll succeeds. */
+const SIGNED_OUT_KEY = "signed-out";
 
 export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
   const [state, setState] = useState<{ enabled: boolean; waiting: number }>({ enabled: false, waiting: 0 });
@@ -138,7 +142,7 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
   const seen = useRef<Map<OfficeId, string>>(new Map());
   /** CO-8: per card, the newest message time already seen (recorded or announced). */
   const seenMessages = useRef<Map<string, string>>(new Map());
-  /** CO-8: the one "signed out" pop-up is up until a poll succeeds again. */
+  /** CO-8: a 401 outage is under way (its one "signed out" pop-up raised) until a poll succeeds again. */
   const signedOutRaised = useRef(false);
   /** The scope the CURRENT render is for — a response for an older scope is dropped. */
   const currentKey = useRef(key);
@@ -178,6 +182,8 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
       let chime = false;
       let anyOk = false;
       let wantsPopup = false;
+      /** Offices that answered this tick: only their markers and message lines are re-judged. */
+      const answered = new Set<OfficeId>();
       let unauthorized = false;
       results.forEach((r, i) => {
         if (r.status !== "fulfilled") {
@@ -187,6 +193,7 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
         anyOk = true;
         const office = offices[i] as OfficeId;
         const s = r.value;
+        answered.add(office);
         if (!s.enabled) return;
         enabled = true;
         waiting += s.waiting;
@@ -220,6 +227,9 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
           const before = seenMessages.current.get(handoffId) ?? "";
           if (m.newestAt > before) seenMessages.current.set(handoffId, m.newestAt);
           if (!known || m.newestAt <= before || m.unacknowledged === 0 || level === "silent") continue;
+          // The card's own arrival this tick already sends them to it (where
+          // the block shows the message): one event, one alert.
+          if (fresh.some((a) => a.handoffId === handoffId)) continue;
           if (level === "sound_banner") chime = true;
           freshMessages.push({
             office,
@@ -253,27 +263,41 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
       if (fresh.length > 0) {
         setArrivals((prev) => [...prev, ...fresh.filter((f) => !prev.some((p) => p.handoffId === f.handoffId))]);
       }
-      if (freshMessages.length > 0) {
-        // A newer message for a card already in the banner replaces its line.
-        setMessages((prev) => [
-          ...prev.filter((p) => !freshMessages.some((f) => f.handoffId === p.handoffId)),
-          ...freshMessages,
-        ]);
-      }
+      // A newer message for a card already in the banner replaces its line;
+      // a line whose card (in an office that answered) no longer has anything
+      // unacknowledged — "Got it" pressed, or the card left the waiting list —
+      // goes away, so the title count does not stick.
+      setMessages((prev) => {
+        const kept = prev.filter(
+          (p) =>
+            !freshMessages.some((f) => f.handoffId === p.handoffId) &&
+            (!answered.has(p.office) || (markers[p.handoffId]?.unacknowledged ?? 0) > 0),
+        );
+        if (freshMessages.length === 0 && kept.length === prev.length) return prev;
+        return [...kept, ...freshMessages];
+      });
       // CO-8: session expiry. One pop-up per outage; a success re-arms it (and
       // drops a sign-in redirect the app was holding for a hidden window).
       if (anyOk) {
+        if (signedOutRaised.current) forgetDesktopAlert(SIGNED_OUT_KEY);
         signedOutRaised.current = false;
         cancelDeferredSignIn();
+        // An office that did not answer keeps its last markers: a transient
+        // failure must not read as "its messages vanished" (and re-read words).
+        const previous = getCheckoutMarkers();
+        for (const [id, m] of Object.entries(previous)) {
+          if (!answered.has(m.office) && !(id in markers)) markers[id] = m;
+        }
         publishCheckoutMarkers(markers);
         if (enabled) setPopupWanted(wantsPopup);
       } else if (unauthorized && !signedOutRaised.current) {
-        signedOutRaised.current = raiseDesktopAlert({
+        // Every tab records the outage (so each forgets the key on recovery);
+        // the shared key means only one of this browser's tabs pops it.
+        signedOutRaised.current = true;
+        raiseDesktopAlert({
           title: DESKTOP_SIGNED_OUT_TITLE,
           body: DESKTOP_SIGNED_OUT_BODY,
-          // Unique per outage: the in-tab de-dup must not swallow the next one.
-          key: `signed-out:${Date.now()}`,
-          replaceKey: "signed-out",
+          key: SIGNED_OUT_KEY,
           // Clicking it only focuses this window (raiseDesktopAlert does that first).
         });
       }
@@ -282,7 +306,13 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
     // `offices` is described by `key`.
   }, [key]);
 
-  usePolling(tick, offices.length > 0 ? 60_000 : null, { whileHidden: desktopOn && popupWanted });
+  const pollHidden = offices.length > 0 && desktopOn && popupWanted;
+  usePolling(tick, offices.length > 0 ? 60_000 : null, { whileHidden: pollHidden });
+  // The app's 401 reaction holds a hidden window's redirect only while this is true.
+  useEffect(() => {
+    setHiddenWatchActive(pollHidden);
+    return () => setHiddenWatchActive(false);
+  }, [pollHidden]);
 
   return { ...state, arrivals, acknowledge, messages, acknowledgeMessage, unread: arrivals.length + messages.length };
 }
