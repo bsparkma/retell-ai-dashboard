@@ -3,29 +3,48 @@
 Branch `feature/hyg-template-data` off `origin/develop` b415eb1, which contains 14e10ce, #377, #378 and #382.
 RED lane. No editor screen in this slice.
 
-## Status: BLOCKED on one existing test (not edited)
+## Status: pushed, PR open to develop (not merged, no auto-merge)
 
-`backend/routes/hyg/hygNoOdWrites.test.js:367` fails, in the test
-"exactly ONE file registers non-GET hyg routes, and it is the named one". The allow-list is at line 390:
+## The one existing-test edit (approved by the PM ruling)
+
+`backend/routes/hyg/hygNoOdWrites.test.js:367` failed, in the test
+"exactly ONE file registers non-GET hyg routes, and it is the named one". The brief requires
+`POST /api/hyg/note-templates/...`, which makes `routes/hyg/noteTemplates.js` a fourth file that
+registers hyg mutations. The PM approved one array entry and nothing else. The edit, at line 390:
 
 ```js
+// old
 const ALLOWED = ['visit.js', 'voice.js', 'noteLines.js'];
+// new
+const ALLOWED = ['visit.js', 'voice.js', 'noteLines.js', 'noteTemplates.js'];
 ```
 
-**Why the premise changed.** The brief requires `POST /api/hyg/note-templates/...`. That makes
-`routes/hyg/noteTemplates.js` a fourth file that registers hyg mutations. This test exists to
-make adding a new writer a deliberate act.
+No comment, message or other line of that file changed. **No other existing test was edited.**
 
-- HN-1 did exactly this when it added `noteLines.js`. It edited the list and added a companion
-  test pinning that file to its one route and to no store or Open Dental reach.
-- Per the brief, I did not edit the test. Nothing has been pushed and no PR is open.
-
-**The change I'd make, if approved:**
-- Add `'noteTemplates.js'` to `ALLOWED`, with a comment in the HN-1 style.
-- Add a companion test pinning `noteTemplates.js` to:
-  - exactly its five verbs: `get '/'`, `get '/:visitType/versions'` and the four `post`s;
-  - naming no Open Dental client, `getOdOffice`, `resolveHygOd`, `odWriter`, `apiWriteRaw`,
-    visit store or sender.
+**The companion test** is a new file, `backend/routes/hyg/hygNoteTemplatesReach.test.js` (4 tests),
+following the HN-1 pattern for `noteLines.js`:
+- **Routes:** exactly six, by verb and path: `get '/'`, `get '/:visitType/versions'`,
+  `post '/:visitType'`, `post '/:visitType/restore'`, `post '/:visitType/reset'`,
+  `post '/:visitType/copy'` (two GET, four POST).
+- **Requires:** the exact direct list (express, the contract bundle, `platform/tenantDb`,
+  `platform/audit`, `platform/officeGate`, `utils/sanitizeForOd`, `./helpers`,
+  `services/hyg/noteTemplateStore`, `services/hyg/noteTemplateEditors`). From `./helpers` it takes
+  only `actorEmail`; that file also exports `resolveHygOd`, the OD handle, and taking it fails the pin.
+- **No reach:** the route and the two feature modules it owns name no Open Dental client or office
+  handle (`odOffices`, `getOdOffice`, `assertOfficeMatch`, `resolveHygOd`, `openDental`, the raw OD
+  transport), no visit store or other hyg store, no composer, no `sendVisit`, `perioSend`,
+  `tcHandoffClient` or other sender, and no messaging module (`services/messaging`, ACS, Twilio,
+  `sendMessage`/`sendEmail`/`sendSms`). The two owned modules' own requires are pinned too: the
+  store requires only the contract bundle, the editors module only `config/permissions`.
+- **Not vacuous:** planted violations of each kind fail it: a seventh route, a PUT in place of a
+  POST, a new require, a wider helpers import, `odOffices`, `getOdOffice`, `visitStore`, `sendVisit`,
+  `services/messaging` and the raw write transport. Prose in a comment does not trip it. I also
+  appended a real `require('../../config/odOffices')` to `noteTemplates.js` and ran it: two tests
+  failed. The file was then restored.
+- **The limit, stated plainly:** shared platform modules (`tenantDb`, `audit`, `officeGate`) are
+  pinned by the exact require list, not scanned transitively. `tenantDb` loads the office registry,
+  which loads `config/odOffices`, for every tenant route in the app. A transitive scan would flag
+  that infrastructure rather than this feature.
 
 ## Step 0: inventory (read-only)
 
@@ -83,6 +102,22 @@ Client:
   2. The map's role lists would claim "admin only" when the real answer depends on a per-user row.
 - No lead-hygienist role was added.
 - Only an admin can change the grant, because both doors are admin-only at their mounts: `/api/users` is behind `admin.all`, and `/api/platform` is super_admin only.
+- **Server-side on every write.** All four POSTs go through one `write()` wrapper in `routes/hyg/noteTemplates.js`. It calls `editors.canEditTemplates(req, pool)` before the body is parsed, and answers `403 FORBIDDEN { action: 'hyg.template_edit' }`. The two GETs only read; GET reports `canEdit` for the UI.
+
+**Every place the name `hyg.template_edit` appears** (`git grep`, excluding this report):
+- `backend/routes/hyg/noteTemplates.js:25` and `:28`, in the header comment;
+- `backend/routes/hyg/noteTemplates.js:112`, the `action` in the 403 body (`forbid`);
+- `backend/services/hyg/noteTemplateEditors.js:14`, in the header comment;
+- `backend/routes/hyg/hygNoteTemplates.test.js:406`, which asserts the 403 body's `action`.
+
+It is in neither `config/permissions.js` nor the client's `lib/permissions.ts`.
+
+**Gate coverage** (`hygNoteTemplates.test.js`):
+- no grant = 403 on all four writes, and a revoked grant is the same; nothing stored or audited;
+- with the grant = all four writes allowed;
+- admin and super admin = allowed without a grant;
+- a disabled user holding the grant = 403, and nothing is stored;
+- only an admin can change the grant: a new test drives `PUT /api/users/:email/template-edit`, mounted as `server.js` mounts it. As hygiene (holding the grant, for another user and for themself), office and doctor, each call gets `403 { action: 'admin.all' }`, no grant changes and nothing is audited. As admin it is 200. A source pin also covers both doors' mounts.
 - `PUT` on an admin answers `409 ADMIN_ALWAYS_EDITS`. Granting to a disabled account answers `409 USER_DISABLED`. Revoking from one is allowed.
 
 **Versions.**
@@ -126,9 +161,10 @@ Client:
 
 ## Migration number (push-time check)
 
-- `origin/develop` is still b415eb1 at the time of writing.
-- Newest tenant migration there: `1796600000000_hyg_checkout_messages`. Newest control migration: `1790000000000_tc_nurture_send_control`.
-- **TE-1 is tenant `1796700000000`. No control migration.**
+- Before push, `git fetch` showed develop had moved from b415eb1 to 6b2fe95 (#387, CO-9 live Checkout signal).
+- I merged `origin/develop` into the branch (no rebase). It merged cleanly; `routes/hyg/visit.js` was the only file both sides touched, and it auto-merged.
+- #387 adds no migration. Newest tenant migration on develop is still `1796600000000_hyg_checkout_messages`; newest control migration is still `1790000000000_tc_nurture_send_control`.
+- **TE-1 is tenant `1796700000000`, still above develop's newest. No control migration.**
 
 ## Readers grep
 
@@ -150,7 +186,9 @@ Audit verbs: the `audit_log.action` CHECK (`READ`/`CREATE`/`UPDATE`/`DELETE`) is
 
 ## Tests added
 
-Backend, `routes/hyg/hygNoteTemplates.test.js` (27, including two for the review fixes):
+Backend, `routes/hyg/hygNoteTemplatesReach.test.js` (4): the companion pin described at the top.
+
+Backend, `routes/hyg/hygNoteTemplates.test.js` (28: two for the review fixes, one for the Users door):
 - **Byte-identical:**
   - the shipped lines passed explicitly reproduce #378's golden hashes for every render case and placement;
   - with Additional notes absent, empty or filled, the output is identical with and without the template input;
@@ -202,15 +240,17 @@ Dashboard, `tests/hyg-note-templates.test.tsx` (10):
 - The checkbox: grant sends `{granted}` only, admin is locked, a disabled account is locked, a refusal is shown inline, and a door without the grant functions shows no toggle.
 - The contract accepts `note_template`.
 
-**No existing test was edited.** The goldens (#378 matrix, `autonoteParity`) pass unchanged.
+**One existing test was edited:** the single approved `ALLOWED` entry above. The goldens (#378 matrix, `autonoteParity`) pass unchanged.
 
 ## Suite counts
 
-**Backend:** `node --check server.js` passes. `node --test` ran 5523 tests: 5517 pass, 3 skipped, 3 fail.
-- `hygNoOdWrites.test.js:367` is the allow-list test above. It is the one real failure.
-- `routes/platform.test.js` and `routes/sendToTc.test.js` are the known Node-22 "deserialize cloned data" crash. In isolation they pass 31/31 and 18/18.
+After the ruling's changes and the merge of develop 6b2fe95:
 
-**Dashboard:** `pnpm run check` is clean. `pnpm run test`: 255 files and 3701 tests pass, 283 skipped.
+**Backend:** `node --check server.js` passes. `node --test` ran 5572 tests: 5568 pass, 3 skipped, 1 fail.
+- The one failure is `routes/platform.test.js`, the known Node-22 "Unable to deserialize cloned data" runner crash. In isolation it passes 31/31.
+- `hygNoOdWrites.test.js` now passes, all 21 tests, with the one approved entry.
+
+**Dashboard:** `pnpm run check` is clean. `pnpm run test`: 256 files and 3712 tests pass, 283 skipped (develop's CO-9 tests included).
 
 **Review.** One fresh-context reviewer round found no critical or high issues. I fixed these:
 - **Visit page office switch.** The page could show the previous office's template until the new read finished. The map is now cleared when the office changes, and re-read when the server reports `note_template` stale.
@@ -222,7 +262,6 @@ Not changed: on a write, a bad visit type answers 400 before the permission chec
 
 ## Not done / notes
 
-- **The allow-list test above.** It needs your ruling before push.
-- **`services/setupStatus.js` P8** still reads the shipped `DRAFT_VISIT_TYPES`. It does not yet treat an office's saved template as "no longer draft". This is a follow-up.
-- **`NOTE_TEMPLATE_NOT_OD_SAFE` is defence in depth.** The schema's plain-ASCII rule rejects curly quotes and long dashes first (as 400 `INVALID_BODY`, naming the line). The sanitizer check stays in case the two ever diverge.
+- **Follow-up (accepted by the PM): `services/setupStatus.js` P8** still reads the shipped `DRAFT_VISIT_TYPES`. It does not yet treat an office's saved template as "no longer draft".
+- **`NOTE_TEMPLATE_NOT_OD_SAFE` is defence in depth (kept, per the ruling).** The schema's plain-ASCII rule rejects curly quotes and long dashes first (as 400 `INVALID_BODY`, naming the line). The sanitizer check stays in case the two ever diverge.
 - **No editor screen**, by design. The API is complete for TE-2.
