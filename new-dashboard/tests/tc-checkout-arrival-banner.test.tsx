@@ -146,6 +146,29 @@ describe("checkout arrival banner", () => {
     expect(screen.queryByTestId("checkout-arrival-banner")).toBeNull();
   });
 
+  it("CO-8b: an arrival with a message reads '<patient> is headed to checkout, with a message from hygiene'", () => {
+    const ack = vi.fn();
+    render(
+      <WouterRouter hook={memoryLocation({ path: "/" }).hook}>
+        <CheckoutArrivalBanner
+          arrivals={[
+            { office: "roland", handoffId: "a", patientName: "Kiwi, Pat", createdAt: "", href: "/tc/checkout", withMessage: true },
+            { office: "roland", handoffId: "b", patientName: "Fern, Pat", createdAt: "", href: "/tc/checkout" },
+          ]}
+          onAcknowledge={ack}
+        />
+      </WouterRouter>,
+    );
+    const lines = screen.getAllByTestId("checkout-arrival");
+    expect(lines).toHaveLength(2);
+    expect(lines[0].textContent).toContain("Kiwi, Pat is headed to checkout, with a message from hygiene");
+    expect(lines[1].textContent).toContain("Fern, Pat is headed to checkout");
+    expect(lines[1].textContent).not.toContain("with a message");
+    expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
+    fireEvent.click(screen.getAllByTestId("checkout-arrival-ack")[0]);
+    expect(ack).toHaveBeenCalledWith("a");
+  });
+
   it("is high-contrast and its pulse is motion-safe", () => {
     render(
       <WouterRouter hook={memoryLocation({ path: "/" }).hook}>
