@@ -31,6 +31,8 @@ const tenantDb = require('../../platform/tenantDb');
 const { withTenantTx } = require('./tx');
 const checkoutStore = require('./checkoutStore');
 const messageStore = require('../../services/hyg/checkoutMessageStore');
+const checkoutSignal = require('../../services/tc/checkoutSignal');
+const { sessionTenantSlug } = require('../../platform/sessionTenant');
 
 const { z, TcHygieneMessagesAckRequest } = contract;
 
@@ -98,6 +100,8 @@ function mount(router, deps) {
         }
         return n;
       });
+      // CO-9: "Got it" committed; other windows' banners and pills catch up now. Never throws.
+      if (acknowledged > 0) checkoutSignal.signal(sessionTenantSlug(req), office);
 
       const { messages } = await tenantDb.withTenantDb(req, (pool) => messageStore.messagesForCard(pool, office, card));
       // Holds when every id that was sent AND is on this card reads back as

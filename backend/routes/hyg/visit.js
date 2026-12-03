@@ -105,6 +105,7 @@ const transitions = require('../tc/referralTransitions');
 const checkoutQuestionStore = require('../tc/checkoutQuestionStore');
 const checkoutQuestions = require('../../services/hyg/checkoutQuestions');
 const checkoutMessageStore = require('../../services/hyg/checkoutMessageStore');
+const checkoutSignal = require('../../services/tc/checkoutSignal');
 const { withTenantTx } = require('../tc/tx');
 const addendumService = require('../../services/hyg/addendum');
 const hygWarm = require('../../config/hygWarm');
@@ -3508,6 +3509,9 @@ router.post(
       });
       return id;
     });
+    // CO-9: the message and its audit row committed together; tell the
+    // office's open Checkout windows to look now. Never throws, never waits.
+    checkoutSignal.signal(sessionTenantSlug(req), office);
     const now = await tenantDb.withTenantDb(req, (pool) => checkoutMessagesFor(pool, office, aptNum));
     if (!now.messages.some((m) => m.messageId === messageId)) {
       return res.status(500).json({
