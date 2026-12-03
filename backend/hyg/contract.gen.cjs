@@ -14934,6 +14934,7 @@ __export(contract_entry_exports, {
   NOTE_CONTROLS: () => NOTE_CONTROLS,
   NOTE_LINE_SCHEMA_MATCHES_UNION: () => NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES: () => NOTE_TEMPLATES,
+  NOTE_TEMPLATE_CHANGED: () => NOTE_TEMPLATE_CHANGED,
   NOTE_TEMPLATE_MAX_LINES: () => NOTE_TEMPLATE_MAX_LINES,
   NOTE_TEMPLATE_TEXT_MAX: () => NOTE_TEMPLATE_TEXT_MAX,
   NextVisitSchema: () => NextVisitSchema,
@@ -19150,7 +19151,8 @@ var NoteTemplateVersionSchema = import_zod11.z.object({
   createdAt: import_zod11.z.string(),
   createdBy: import_zod11.z.string()
 }).strict();
-var NoteTemplateSaveRequestSchema = import_zod11.z.object({ lines: NoteTemplateLinesSchema }).strict();
+var NoteTemplateSaveRequestSchema = import_zod11.z.object({ lines: NoteTemplateLinesSchema, baseVersion: import_zod11.z.number().int().positive().nullable().optional() }).strict();
+var NOTE_TEMPLATE_CHANGED = "NOTE_TEMPLATE_CHANGED";
 var NoteTemplateRestoreRequestSchema = import_zod11.z.object({ version: import_zod11.z.number().int().positive() }).strict();
 var NoteTemplateResetRequestSchema = import_zod11.z.object({}).strict();
 var NoteTemplateCopyRequestSchema = import_zod11.z.object({ targetOffice: OfficeKeySchema2 }).strict();
@@ -19285,6 +19287,7 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   NOTE_CONTROLS,
   NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES,
+  NOTE_TEMPLATE_CHANGED,
   NOTE_TEMPLATE_MAX_LINES,
   NOTE_TEMPLATE_TEXT_MAX,
   NextVisitSchema,

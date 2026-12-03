@@ -415,7 +415,7 @@ class FakeHygDb extends FakeAuditDb {
    * live visit types, the four actions, `(action = 'reset') = (lines IS NULL)`,
    * the restore/copy pairings, UNIQUE (office_id, visit_type, version) and the
    * write-once trigger (no UPDATE/DELETE statement is taught, so one throws).
-   * Only the FIVE statements noteTemplateStore.js runs are matched, verbatim.
+   * Only the SIX statements noteTemplateStore.js runs are matched, verbatim.
    * scripts/hyg-note-templates-verify-queries.js runs them on real Postgres.
    */
   queryNoteTemplates(text, params) {
@@ -465,8 +465,8 @@ class FakeHygDb extends FakeAuditDb {
         .map((r) => pick(r, ['version', 'action', 'restored_from_version', 'copied_from_office', 'created_at', 'created_by']));
       return { rows, rowCount: rows.length };
     }
-    if (text === STATEMENTS.INSERT_NEXT) {
-      const [office, vt, action, json, restoredFrom, copiedFrom, by] = params;
+    if (text === STATEMENTS.INSERT_NEXT || text === STATEMENTS.INSERT_NEXT_IF_BASE) {
+      const [office, vt, action, json, restoredFrom, copiedFrom, by, base] = params;
       if (!OFFICE.test(office)) throw new Error('hyg_note_templates_office_format violated');
       if (!EDITABLE_VISIT_TYPES.includes(vt)) throw new Error('hyg_note_templates_visit_type_check violated: ' + vt);
       if (!ACTIONS.includes(action)) throw new Error('hyg_note_templates_action_check violated: ' + action);
@@ -477,6 +477,12 @@ class FakeHygDb extends FakeAuditDb {
       }
       const mine = this.hyg_note_templates.filter((r) => r.office_id === office && r.visit_type === vt);
       const version = mine.reduce((m, r) => Math.max(m, r.version), 0) + 1;
+      if (text === STATEMENTS.INSERT_NEXT_IF_BASE) {
+        // The HAVING: the newest row's version, NULL for none or a reset, IS NOT DISTINCT FROM $8.
+        const newest = mine.reduce((n, r) => (!n || r.version > n.version ? r : n), null);
+        const current = !newest || newest.action === 'reset' ? null : newest.version;
+        if (current !== (base === null ? null : Number(base))) return { rows: [], rowCount: 0 };
+      }
       if ((action === 'restore') !== (restoredFrom !== null) || (restoredFrom !== null && !(restoredFrom < version))) {
         throw new Error('hyg_note_templates_restore_check violated');
       }

@@ -418,8 +418,23 @@ export const NoteTemplateVersionSchema = z
   .strict();
 export type NoteTemplateVersion = z.infer<typeof NoteTemplateVersionSchema>;
 
-/** POST /note-templates/:visitType — the lines, and nothing else (never an office or a user). */
-export const NoteTemplateSaveRequestSchema = z.object({ lines: NoteTemplateLinesSchema }).strict();
+/**
+ * POST /note-templates/:visitType — the lines, and nothing else (never an
+ * office or a user).
+ *
+ * TE-2: optional `baseVersion`, the effective version the editor LOADED (a
+ * number, or null for CareIN's shipped template). Present, the save is refused
+ * 409 NOTE_TEMPLATE_CHANGED when it is no longer the office's current version,
+ * so a save can never silently bury one somebody else made meanwhile. Absent,
+ * exactly TE-1's behaviour. The editor screen always sends it.
+ */
+export const NoteTemplateSaveRequestSchema = z
+  .object({ lines: NoteTemplateLinesSchema, baseVersion: z.number().int().positive().nullable().optional() })
+  .strict();
+export type NoteTemplateSaveRequest = z.infer<typeof NoteTemplateSaveRequestSchema>;
+
+/** The refusal a save with a stale `baseVersion` gets (409). */
+export const NOTE_TEMPLATE_CHANGED = "NOTE_TEMPLATE_CHANGED";
 /** POST …/restore */
 export const NoteTemplateRestoreRequestSchema = z.object({ version: z.number().int().positive() }).strict();
 /** POST …/reset — no body fields at all. */

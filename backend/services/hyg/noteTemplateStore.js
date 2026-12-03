@@ -42,6 +42,25 @@
  * store retries — now reading N and inserting N+1. Two saves can never both
  * become version N, and neither is lost.
  *
+ * ═════════════════════════════════════════════════════════════════════════════
+ * THE EDITOR'S BASE VERSION (TE-2)
+ * ═════════════════════════════════════════════════════════════════════════════
+ * "Neither is lost" is about ROWS. The editor screen needs more: a person who
+ * loaded version 3, edited for ten minutes, and saves must not silently bury a
+ * version 4 someone else saved meanwhile. So a save MAY carry `baseVersion` —
+ * the effective version the editor loaded (a number, or null for CareIN's
+ * shipped template) — and then lands only if that is STILL the office's
+ * current effective version. "Effective" is the same rule effectiveFrom uses:
+ * no row, or a newest row that is a reset, is null; otherwise the newest row's
+ * version (an unusable one included, which is what the editor was shown).
+ *
+ * The check is IN the insert (INSERT_NEXT_IF_BASE's HAVING), not a read before
+ * it, so there is no window between checking and writing: two editors who both
+ * loaded version 3 race, the UNIQUE index makes the second wait, its retry
+ * re-reads the newest row, finds 4, and inserts nothing. The store then names
+ * that NOTE_TEMPLATE_CHANGED rather than retrying forever. Absent baseVersion
+ * is exactly TE-1's INSERT_NEXT; restore, reset and copy never carry one.
+ *
  * No Open Dental anywhere in this file.
  */
 
@@ -71,7 +90,32 @@ const STATEMENTS = Object.freeze({
       WHERE office_id = $1 AND visit_type = $2
      ON CONFLICT (office_id, visit_type, version) DO NOTHING
      RETURNING version`,
+  // TE-2: INSERT_NEXT, plus "only while the current effective version is $8".
+  // An aggregate with no GROUP BY yields one row even when the office has no
+  // rows yet (MAX is NULL), so the HAVING is what decides; its subquery is the
+  // effective version (NULL for none or a reset), compared NULL-safely.
+  INSERT_NEXT_IF_BASE: `INSERT INTO hyg_note_templates
+            (office_id, visit_type, version, action, lines, restored_from_version, copied_from_office, created_by)
+     SELECT $1::text, $2::text, COALESCE(MAX(version), 0) + 1, $3::text, $4::jsonb, $5::integer, $6::text, $7::text
+       FROM hyg_note_templates
+      WHERE office_id = $1 AND visit_type = $2
+     HAVING (SELECT CASE WHEN n.action = 'reset' THEN NULL ELSE n.version END
+               FROM hyg_note_templates n
+              WHERE n.office_id = $1 AND n.visit_type = $2
+              ORDER BY n.version DESC
+              LIMIT 1) IS NOT DISTINCT FROM $8::integer
+     ON CONFLICT (office_id, visit_type, version) DO NOTHING
+     RETURNING version`,
 });
+
+/** The editor's refusal when the template moved under it (TE-2). */
+const CHANGED_MESSAGE = 'Someone else saved this template while you were editing. Reload to see their version.';
+
+/** The effective version an editor would have been shown: null for shipped (none, or a reset). */
+function effectiveVersionOf(effective) {
+  if (!effective.ok) return effective.version;
+  return effective.source === 'office' ? effective.version : null;
+}
 
 /** How many times a save retries after losing the version race. */
 const RACE_RETRIES = 5;
@@ -201,24 +245,34 @@ async function listVersions(pool, office, visitType) {
  * @returns {Promise<{ ok: true, version: number, prior: { source: 'shipped'|'office'|'invalid', version: number|null } }
  *                  | { ok: false, code: string, message: string }>}
  */
-async function insertNext(pool, { office, visitType, action, lines, restoredFrom = null, copiedFrom = null, actor }) {
+async function insertNext(
+  pool,
+  { office, visitType, action, lines, restoredFrom = null, copiedFrom = null, actor, baseVersion = undefined }
+) {
   const priorEffective = await effectiveTemplate(pool, office, visitType);
   const prior = priorEffective.ok
     ? { source: priorEffective.source, version: priorEffective.version }
     : { source: 'invalid', version: priorEffective.version };
+  const guarded = baseVersion !== undefined;
+  const changed = (current) => ({ ok: false, code: 'NOTE_TEMPLATE_CHANGED', message: CHANGED_MESSAGE, currentVersion: current });
+  // Already moved: say so without trying. (The insert below re-checks atomically.)
+  if (guarded && effectiveVersionOf(priorEffective) !== baseVersion) return changed(effectiveVersionOf(priorEffective));
   const json = lines === null ? null : JSON.stringify(lines);
+  const params = [office, visitType, action, json, restoredFrom, copiedFrom, actor];
   let version = null;
   for (let attempt = 0; attempt < RACE_RETRIES && version === null; attempt += 1) {
-    const { rows } = await pool.query(STATEMENTS.INSERT_NEXT, [
-      office,
-      visitType,
-      action,
-      json,
-      restoredFrom,
-      copiedFrom,
-      actor,
-    ]);
-    if (rows[0]) version = Number(rows[0].version);
+    const { rows } = guarded
+      ? await pool.query(STATEMENTS.INSERT_NEXT_IF_BASE, [...params, baseVersion])
+      : await pool.query(STATEMENTS.INSERT_NEXT, params);
+    if (rows[0]) {
+      version = Number(rows[0].version);
+    } else if (guarded) {
+      // No row: either the base moved (another save landed first) or this lost
+      // the version race to a save that has not changed the effective version.
+      // Only the first is a refusal; the second retries like INSERT_NEXT.
+      const now = effectiveVersionOf(await effectiveTemplate(pool, office, visitType));
+      if (now !== baseVersion) return changed(now);
+    }
   }
   if (version === null) {
     return {
@@ -249,11 +303,16 @@ async function insertNext(pool, { office, visitType, action, lines, restoredFrom
 /**
  * Save new lines for this office's visit type. The lines must already have
  * passed the route's checks; they are checked again here (one rule set).
+ *
+ * `baseVersion` (TE-2, optional): the effective version the editor loaded —
+ * a number, or null for the shipped template. Present, the save lands only
+ * while that is still current, else NOTE_TEMPLATE_CHANGED. Absent (undefined),
+ * exactly TE-1's behaviour.
  */
-async function save(pool, { office, visitType, lines, actor }) {
+async function save(pool, { office, visitType, lines, actor, baseVersion = undefined }) {
   const checked = checkLines(visitType, lines);
   if (!checked.ok) return { ok: false, code: 'NOTE_TEMPLATE_INVALID', message: checked.reasons.join(' '), reasons: checked.reasons, codes: checked.codes };
-  return insertNext(pool, { office, visitType, action: 'save', lines: checked.lines, actor });
+  return insertNext(pool, { office, visitType, action: 'save', lines: checked.lines, actor, baseVersion });
 }
 
 /** Make an earlier version current again, as a NEW version. */
@@ -333,6 +392,7 @@ function templateRef(effective) {
 module.exports = {
   STATEMENTS,
   RACE_RETRIES,
+  CHANGED_MESSAGE,
   effectiveTemplate,
   effectiveTemplates,
   listVersions,

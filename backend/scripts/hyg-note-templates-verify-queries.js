@@ -32,6 +32,15 @@
  *   synthetic office and are removed afterwards with the trigger switched off
  *   by the owner for exactly that DELETE, so part B still finds the table empty.
  *
+ * PART R2 — TE-2's base-version guard (INSERT_NEXT_IF_BASE), COMMITTED on two
+ *   connections: both editors loaded CareIN's template (baseVersion null);
+ *   connection 1 saves inside an open transaction; connection 2's guarded save
+ *   blocks on the UNIQUE index; 1 commits; 2 is REFUSED NOTE_TEMPLATE_CHANGED
+ *   with currentVersion 1 and writes nothing — one row, not two. Then the
+ *   statement itself, with the store's pre-check bypassed: a stale $8 inserts
+ *   no row (the HAVING refuses), a current one inserts the next version.
+ *   Removed afterwards exactly as part R's rows are.
+ *
  * PART B — this migration's REAL down() and up(), via node-pg-migrate. RUNS
  *   ONLY when it is the newest applied one. NESTED, the #370–#382 way: while
  *   it is DOWN, 1796600000000 (HM-1) is the newest again, so HM-1's part B
@@ -65,6 +74,7 @@ const APP_ROLE = (process.env.AUDIT_APP_ROLE || 'carein_app').trim();
 const ACTOR = 'verify.admin@fixture.invalid';
 const VT = 'adult_prophy_recall';
 const RACE_OFFICE = 'verify_race';
+const BASE_OFFICE = 'verify_base';
 const MARK = 'Verify synthetic recall wording.';
 
 const PG_CHECK_VIOLATION = '23514';
@@ -310,16 +320,7 @@ async function partR(databaseUrl, owner) {
     assert.equal(first.version, 1);
     // Connection 2 reads N = 0 and tries version 1: the UNIQUE index makes it WAIT for connection 1.
     const racing = store.save(two, { office: RACE_OFFICE, visitType: VT, lines: customLines(), actor: 'two@fixture.invalid' });
-    let blocked = false;
-    for (let i = 0; i < 50 && !blocked; i += 1) {
-      const r = await owner.query(
-        "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'",
-        [two.processID]
-      );
-      blocked = r.rows.length > 0;
-      if (!blocked) await new Promise((res) => setTimeout(res, 50));
-    }
-    assert.ok(blocked, 'connection 2 waited on the UNIQUE index');
+    await waitUntilBlocked(owner, two, 'connection 2 waited on the UNIQUE index');
     await one.query('COMMIT');
     const second = await racing;
     assert.equal(second.ok, true, JSON.stringify(second));
@@ -334,23 +335,89 @@ async function partR(databaseUrl, owner) {
     await one.query('ROLLBACK').catch(() => {});
     await one.end();
     await two.end();
-    // Remove the race rows. The trigger refuses every DELETE, so the OWNER
-    // switches it off for exactly this statement, inside one transaction.
-    await owner.query('BEGIN');
-    try {
-      await owner.query(`ALTER TABLE ${TABLE} DISABLE TRIGGER ${'hyg_note_templates_write_once'}`);
-      await owner.query(`DELETE FROM ${TABLE} WHERE office_id = $1`, [RACE_OFFICE]);
-      await owner.query(`ALTER TABLE ${TABLE} ENABLE TRIGGER ${'hyg_note_templates_write_once'}`);
-      await owner.query('COMMIT');
-    } catch (err) {
-      await owner.query('ROLLBACK');
-      throw err;
-    }
+    await removeCommitted(owner, RACE_OFFICE);
   }
-  const left = await owner.query(`SELECT count(*)::int AS n FROM ${TABLE} WHERE office_id = $1`, [RACE_OFFICE]);
-  assert.equal(left.rows[0].n, 0, 'the race rows are gone');
+  return true;
+}
+
+/**
+ * Remove a part's committed rows. The trigger refuses every DELETE, so the
+ * OWNER switches it off for exactly this statement, inside one transaction,
+ * and proves it is back on.
+ */
+async function removeCommitted(owner, office) {
+  await owner.query('BEGIN');
+  try {
+    await owner.query(`ALTER TABLE ${TABLE} DISABLE TRIGGER ${'hyg_note_templates_write_once'}`);
+    await owner.query(`DELETE FROM ${TABLE} WHERE office_id = $1`, [office]);
+    await owner.query(`ALTER TABLE ${TABLE} ENABLE TRIGGER ${'hyg_note_templates_write_once'}`);
+    await owner.query('COMMIT');
+  } catch (err) {
+    await owner.query('ROLLBACK');
+    throw err;
+  }
+  const left = await owner.query(`SELECT count(*)::int AS n FROM ${TABLE} WHERE office_id = $1`, [office]);
+  assert.equal(left.rows[0].n, 0, `the ${office} rows are gone`);
   const trig = await owner.query("SELECT tgenabled FROM pg_trigger WHERE tgname = 'hyg_note_templates_write_once'");
   assert.equal(trig.rows[0].tgenabled, 'O', 'the trigger is back on');
+}
+
+/** Wait until `client`'s backend is blocked on a lock, or fail. */
+async function waitUntilBlocked(owner, client, what) {
+  for (let i = 0; i < 50; i += 1) {
+    const r = await owner.query("SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'", [client.processID]);
+    if (r.rows.length > 0) return;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.fail(what);
+}
+
+// ── PART R2: TE-2's base-version guard, committed ───────────────────────────
+
+async function partR2(databaseUrl, owner) {
+  const one = new Client({ connectionString: databaseUrl });
+  const two = new Client({ connectionString: databaseUrl });
+  await one.connect();
+  await two.connect();
+  try {
+    // Both editors loaded CareIN's template: baseVersion null.
+    await one.query('BEGIN');
+    const first = await store.save(one, { office: BASE_OFFICE, visitType: VT, lines: customLines(), actor: 'one@fixture.invalid', baseVersion: null });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.version, 1);
+    // Connection 2 cannot see the uncommitted row, so its pre-check passes and
+    // its guarded INSERT waits on the UNIQUE index for version 1.
+    const racing = store.save(two, { office: BASE_OFFICE, visitType: VT, lines: customLines(), actor: 'two@fixture.invalid', baseVersion: null });
+    await waitUntilBlocked(owner, two, 'connection 2 waited on the UNIQUE index');
+    await one.query('COMMIT');
+    const second = await racing;
+    assert.equal(second.ok, false, JSON.stringify(second));
+    assert.equal(second.code, 'NOTE_TEMPLATE_CHANGED');
+    assert.equal(second.currentVersion, 1);
+    const rows = await owner.query(`SELECT version, created_by FROM ${TABLE} WHERE office_id = $1 ORDER BY version`, [BASE_OFFICE]);
+    assert.deepEqual(rows.rows.map((r) => [r.version, r.created_by]), [[1, 'one@fixture.invalid']]);
+    console.log('  ok  two committed guarded saves from one base: the second is refused NOTE_TEMPLATE_CHANGED, one row');
+
+    // The statement alone, the store's pre-check bypassed: the HAVING decides.
+    const params = (base) => [BASE_OFFICE, VT, 'save', JSON.stringify(customLines()), null, null, 'raw@fixture.invalid', base];
+    for (const stale of [null, 2]) {
+      const r = await owner.query(store.STATEMENTS.INSERT_NEXT_IF_BASE, params(stale));
+      assert.equal(r.rows.length, 0, `a stale base (${stale}) inserts no row`);
+    }
+    const landed = await owner.query(store.STATEMENTS.INSERT_NEXT_IF_BASE, params(1));
+    assert.deepEqual(landed.rows.map((r) => Number(r.version)), [2], 'the current base inserts the next version');
+    // A reset makes the effective version NULL again: null is then current, 2 is stale.
+    const reset = await store.reset(owner, { office: BASE_OFFICE, visitType: VT, actor: 'raw@fixture.invalid' });
+    assert.equal(reset.ok, true, JSON.stringify(reset));
+    assert.equal((await owner.query(store.STATEMENTS.INSERT_NEXT_IF_BASE, params(2))).rows.length, 0, 'after a reset, 2 is stale');
+    assert.equal((await owner.query(store.STATEMENTS.INSERT_NEXT_IF_BASE, params(null))).rows.length, 1, 'after a reset, null is current');
+    console.log('  ok  INSERT_NEXT_IF_BASE alone: stale bases insert nothing; the current one (null after a reset) inserts');
+  } finally {
+    await one.query('ROLLBACK').catch(() => {});
+    await one.end();
+    await two.end();
+    await removeCommitted(owner, BASE_OFFICE);
+  }
   return true;
 }
 
@@ -446,11 +513,13 @@ async function main() {
     const a = await partA(tenant);
     console.log('Tenant, part R (the version race, two connections, committed then removed):');
     const r = await partR(tenantUrl, tenant);
+    console.log('Tenant, part R2 (TE-2 base-version guard, two connections, committed then removed):');
+    const r2 = await partR2(tenantUrl, tenant);
     console.log(`Tenant, part B (${SELF} down → up):`);
     const b = await partB(tenant, tenantUrl);
     const word = (ran) => (ran ? 'verified' : 'SKIPPED');
     console.log(
-      `hyg note templates verification passed: ${a.length} checks; race ${word(r)}; tenant down/up ${word(b)}` +
+      `hyg note templates verification passed: ${a.length} checks; race ${word(r)}; base-version guard ${word(r2)}; tenant down/up ${word(b)}` +
         `; nested hyg checkout messages (1796600000000) ${word(b && b.m)}` +
         `; nested tc nurture send claim (1796500000000) ${word(b && b.c)}` +
         `; nested hyg note line placement (1796400000000) ${word(b && b.l)}` +
