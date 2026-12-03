@@ -282,11 +282,12 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
         if (signedOutRaised.current) forgetDesktopAlert(SIGNED_OUT_KEY);
         signedOutRaised.current = false;
         cancelDeferredSignIn();
-        // An office that did not answer keeps its last markers: a transient
-        // failure must not read as "its messages vanished" (and re-read words).
+        // An office in scope that did not answer keeps its last markers: a
+        // transient failure must not read as "its messages vanished" (and
+        // re-read words). An office no longer in scope is dropped.
         const previous = getCheckoutMarkers();
         for (const [id, m] of Object.entries(previous)) {
-          if (!answered.has(m.office) && !(id in markers)) markers[id] = m;
+          if (offices.includes(m.office) && !answered.has(m.office) && !(id in markers)) markers[id] = m;
         }
         publishCheckoutMarkers(markers);
         if (enabled) setPopupWanted(wantsPopup);
