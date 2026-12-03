@@ -55,6 +55,11 @@
  * is headed to checkout, with a message from hygiene" in the pop-up (fixed
  * words; the office suffix as before). Only when the same answer counts
  * something unacknowledged for that card; otherwise today's words.
+ *
+ * CO-9 — INSTANT: a server-sent "Checkout changed" signal
+ * (checkoutLiveSignal.ts) runs the same tick at once instead of waiting for
+ * the next poll. It carries nothing but the office; every rule above is the
+ * tick's, unchanged, and the 60 s poll stays as the fallback.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
@@ -62,6 +67,7 @@ import { useLocation } from "wouter";
 import { usePolling } from "@/hooks/usePolling";
 import { TcApiError } from "@/features/tc/api";
 import { getCheckoutSummary } from "@/features/tc/checkout/checkoutApi";
+import { useCheckoutLiveSignal } from "@/features/tc/checkout/checkoutLiveSignal";
 import { getCheckoutMarkers, publishCheckoutMarkers, type CheckoutMarker } from "@/features/tc/checkout/checkoutMarkers";
 import { getNotificationPrefs } from "@/features/tc/notifications/notificationsApi";
 import { playChime } from "@/features/tc/notifications/chime";
@@ -334,6 +340,12 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
 
   const pollHidden = offices.length > 0 && desktopOn && popupWanted;
   usePolling(tick, offices.length > 0 ? 60_000 : null, { whileHidden: pollHidden });
+  // CO-9: the server's "Checkout changed" signal runs this same tick at once
+  // (at most every 2 s), so an alert no longer waits for the next 60 s poll.
+  // One stream for every office in scope, open while some office has checkout
+  // on, and in a hidden window only under the rule that keeps the poll going
+  // there. The poll above is unchanged and remains the fallback.
+  useCheckoutLiveSignal(offices, { active: state.enabled, whileHidden: pollHidden, check: tick });
   // The app's 401 reaction holds a hidden window's redirect only while this is true.
   useEffect(() => {
     setHiddenWatchActive(pollHidden);

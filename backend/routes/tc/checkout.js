@@ -136,6 +136,7 @@ const checkoutAppointments = require('./checkoutAppointments');
 const odOffices = require('../../config/odOffices');
 const autoCheckout = require('../../services/tc/autoCheckout');
 const { audit } = require('../../platform/audit');
+const checkoutSignal = require('../../services/tc/checkoutSignal');
 
 const {
   z,
@@ -602,6 +603,8 @@ router.post(
     }
 
     if (result.created) {
+      // CO-9: committed above; tell the office's open Checkout windows. Never throws.
+      checkoutSignal.signal(sessionTenantSlug(req), office);
       await auditTc(req, 'CREATE', 'tc_checkout_handoff', result.handoffId, { office, sourceRef: 'checkout_manual_add' });
     }
     const row = await tenantDb.withTenantDb(req, (pool) => checkoutStore.findById(pool, office, result.handoffId));
