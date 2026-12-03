@@ -11,6 +11,9 @@
  *   hidden    the poll continues in a hidden window only while alerts are on.
  *   markers   the watch publishes each card's marker (counts + time only).
  *   banner    "New message from hygiene for <patient>" with Open / Acknowledge.
+ *   CO-8b     an arrival whose card carries an unacknowledged message in the
+ *             SAME answer: one pop-up / one line, "…, with a message from
+ *             hygiene"; acknowledged-only or none: today's words.
  *   title     "(n) CareIN" while anything is unacknowledged; restored at zero.
  *   401       one "signed out" pop-up, not repeated until a poll succeeds;
  *             a hidden window holds the sign-in redirect meanwhile.
@@ -71,6 +74,7 @@ import { TcApiError } from "@/features/tc/api";
 import {
   DESKTOP_ALERT_TITLE,
   DESKTOP_ARRIVAL_BODY,
+  DESKTOP_ARRIVAL_WITH_MESSAGE_BODY,
   DESKTOP_MESSAGE_BODY,
   DESKTOP_SIGNED_OUT_BODY,
   useCheckoutWatch,
@@ -341,10 +345,153 @@ describe("announcing", () => {
     await settleFirst();
     await tick();
     await waitFor(() => expect(shown).toHaveLength(1));
-    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_BODY);
+    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_WITH_MESSAGE_BODY);
+    expect(screen.getAllByTestId("checkout-arrival")).toHaveLength(1);
+    expect(screen.getByTestId("checkout-arrival").textContent).toContain(
+      `${LATER_NAME} is headed to checkout, with a message from hygiene`,
+    );
     expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
     await tick();
     expect(shown).toHaveLength(1);
+    expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
+  });
+
+  // ── CO-8b ──
+
+  it("CO-8b: an arrival with only acknowledged messages uses today's words", async () => {
+    alertsOn();
+    const seenAlready = { unacknowledged: 0, total: 2, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: seenAlready })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_BODY);
+    expect(screen.getByTestId("checkout-arrival").querySelector("p")?.textContent).toBe(`${LATER_NAME} is headed to checkout`);
+    expect(screen.queryByTestId("checkout-arrival-with-message")).toBeNull();
+    expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
+  });
+
+  it("CO-8b: an arrival with no message uses today's words", async () => {
+    alertsOn();
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER)]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_BODY);
+    expect(screen.getByTestId("checkout-arrival").querySelector("p")?.textContent).toBe(`${LATER_NAME} is headed to checkout`);
+  });
+
+  it("CO-8b: a NEWER message on a later tick than the with-message arrival still raises 'New message from hygiene'", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    const next = { unacknowledged: 2, total: 2, newestAt: "2026-12-02T16:10:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [
+      summary("roland", FIRST),
+      summary("roland", LATER, { [ID_2]: early }),
+      summary("roland", LATER, { [ID_2]: next }),
+    ]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0].options.body).toBe(DESKTOP_ARRIVAL_WITH_MESSAGE_BODY);
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(2));
+    expect(shown[1].options.body).toBe(DESKTOP_MESSAGE_BODY);
+    expect(screen.getByTestId("checkout-message-alert").textContent).toContain(`New message from hygiene for ${LATER_NAME}`);
+    await tick();
+    expect(shown).toHaveLength(2);
+  });
+
+  it("CO-8b: two offices in scope — the office suffix follows the new body", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: early })]);
+    state.summaries.set("valley", [summary("valley", null)]);
+    renderShell(["roland", "valley"]);
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0].options.body).toBe(`${DESKTOP_ARRIVAL_WITH_MESSAGE_BODY} — Roland`);
+  });
+
+  it("CO-8b: two offices arriving on one tick — only the one with a message says so", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", null), summary("roland", LATER, { [ID_2]: early })]);
+    state.summaries.set("valley", [summary("valley", null), summary("valley", FIRST)]);
+    renderShell(["roland", "valley"]);
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(2));
+    expect(shown.map((n) => n.options.body).sort()).toEqual(
+      [`${DESKTOP_ARRIVAL_WITH_MESSAGE_BODY} — Roland`, `${DESKTOP_ARRIVAL_BODY} — Valley`].sort(),
+    );
+    const words = screen.getAllByTestId("checkout-arrival").map((l) => l.querySelector("p")?.textContent);
+    expect(words.sort()).toEqual(
+      [`${LATER_NAME} is headed to checkout, with a message from hygiene`, `${NAME} is headed to checkout`].sort(),
+    );
+    expect(screen.queryByTestId("checkout-message-alert")).toBeNull();
+  });
+
+  it("CO-8b: the first answer with a with-message card announces nothing", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T14:50:00.000Z", patientName: NAME };
+    state.summaries.set("roland", [summary("roland", FIRST, { [ID_1]: early })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await tick();
+    expect(shown).toHaveLength(0);
+    expect(screen.queryByTestId("checkout-arrival-banner")).toBeNull();
+  });
+
+  it("CO-8b: silent — a with-message arrival shows no banner and no pop-up", async () => {
+    alertsOn();
+    state.level = "silent";
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: early })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await tick();
+    expect(shown).toHaveLength(0);
+    expect(screen.queryByTestId("checkout-arrival-banner")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
+  });
+
+  it("CO-8b: sound_banner chimes once for a with-message arrival", async () => {
+    alertsOn();
+    state.level = "sound_banner";
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: early })]);
+    renderShell();
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    await tick();
+    expect(chime).toHaveBeenCalledTimes(1);
+  });
+
+  it("CO-8b: the with-message pop-up carries no name, no message words, no id", async () => {
+    alertsOn();
+    const early = { unacknowledged: 1, total: 1, newestAt: "2026-12-02T15:50:00.000Z", patientName: LATER_NAME };
+    state.summaries.set("roland", [summary("roland", FIRST), summary("roland", LATER, { [ID_2]: early })]);
+    state.summaries.set("valley", [summary("valley", null)]);
+    renderShell(["roland", "valley"]);
+    await settleFirst();
+    await tick();
+    await waitFor(() => expect(shown).toHaveLength(1));
+    const n = shown[0];
+    expect(n.options.body).toBe(`${DESKTOP_ARRIVAL_WITH_MESSAGE_BODY} — Roland`);
+    const carried = JSON.stringify([n.title, n.options.body, n.options.tag, n.options.data ?? null]);
+    for (const forbidden of [NAME, LATER_NAME, "Zqxname", "Vwyname", WORDS, "ZQXWORDS", ID_1, ID_2, "c08000000001", "c08000000002"]) {
+      expect(carried).not.toContain(forbidden);
+    }
+    expect(n.options.data).toBeUndefined();
+    expect(n.options.tag).toMatch(/^carein-[0-9a-f]{8}$/);
   });
 
   it("a message line goes away once that card has nothing unacknowledged (Got it on the page)", async () => {

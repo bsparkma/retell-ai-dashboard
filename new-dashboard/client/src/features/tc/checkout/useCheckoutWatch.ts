@@ -47,6 +47,14 @@
  *     checkoutMarkers so the list pill and an open page's block refresh.
  *   - A 401 while desktop alerts are on raises ONE "signed out" pop-up, not
  *     repeated until a poll succeeds again.
+ *
+ * CO-8b — AN ARRIVAL WITH A MESSAGE: hygiene usually writes the message before
+ * sending the patient, so the marker first appears in the same answer as the
+ * card's arrival. That is still ONE alert, but its words say so — "<patient>
+ * is headed to checkout, with a message from hygiene" in the banner, "A patient
+ * is headed to checkout, with a message from hygiene" in the pop-up (fixed
+ * words; the office suffix as before). Only when the same answer counts
+ * something unacknowledged for that card; otherwise today's words.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
@@ -76,6 +84,12 @@ export interface CheckoutArrival {
   createdAt: string;
   /** Where Open goes: the Checkout page with this handoff's sidebar open. */
   href: string;
+  /**
+   * CO-8b: the SAME summary answer that announced this arrival carried an
+   * unacknowledged hygiene message for this card, so the line (and the pop-up)
+   * says so — the one alert for this card on this tick.
+   */
+  withMessage?: boolean;
 }
 
 /** CO-8: one unacknowledged "new message from hygiene", as the banner shows it. Memory only. */
@@ -112,6 +126,8 @@ export function checkoutArrivalHref(office: OfficeId, handoffId: string): string
 /** The desktop pop-ups' fixed words. Never a name, never message text, never an id. */
 export const DESKTOP_ALERT_TITLE = "CareIN Checkout";
 export const DESKTOP_ARRIVAL_BODY = "A patient is headed to checkout";
+/** CO-8b: an arrival whose card already carries an unacknowledged message from hygiene. */
+export const DESKTOP_ARRIVAL_WITH_MESSAGE_BODY = "A patient is headed to checkout, with a message from hygiene";
 export const DESKTOP_MESSAGE_BODY = "New message from hygiene";
 export const DESKTOP_SIGNED_OUT_TITLE = "CareIN";
 export const DESKTOP_SIGNED_OUT_BODY = "CareIN signed out. Checkout alerts are paused.";
@@ -210,12 +226,18 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
         else if (!known) seen.current.set(office, latestSeen);
         if (known && s.newest && arrival > latestSeen && level !== "silent") {
           if (level === "sound_banner") chime = true;
+          // CO-8b: hygiene normally writes the message BEFORE sending the
+          // patient, so it lands in the same answer as the arrival — and the
+          // loop below folds it into this alert. Say so here, or checkout is
+          // never told a message is waiting.
+          const withMessage = (s.hygieneMessages?.[s.newest.handoffId]?.unacknowledged ?? 0) > 0;
           fresh.push({
             office,
             handoffId: s.newest.handoffId,
             patientName: s.newest.patientName,
             createdAt: s.newest.createdAt,
             href: checkoutArrivalHref(office, s.newest.handoffId),
+            withMessage,
           });
         }
         // CO-8: messages from hygiene. Same first-answer rule as arrivals: an
@@ -228,7 +250,9 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
           if (m.newestAt > before) seenMessages.current.set(handoffId, m.newestAt);
           if (!known || m.newestAt <= before || m.unacknowledged === 0 || level === "silent") continue;
           // The card's own arrival this tick already sends them to it (where
-          // the block shows the message): one event, one alert.
+          // the block shows the message), and its words say a message is
+          // waiting (CO-8b): one event, one alert. Recorded as seen above, so
+          // it never raises a second alert later.
           if (fresh.some((a) => a.handoffId === handoffId)) continue;
           if (level === "sound_banner") chime = true;
           freshMessages.push({
@@ -244,9 +268,10 @@ export function useCheckoutWatch(offices: readonly OfficeId[]): CheckoutWatch {
       if (chime) playChime();
       // CO-8: the desktop pop-ups — fixed words only (+ the office when more than one is in scope).
       for (const a of fresh) {
+        const words = a.withMessage ? DESKTOP_ARRIVAL_WITH_MESSAGE_BODY : DESKTOP_ARRIVAL_BODY;
         raiseDesktopAlert({
           title: DESKTOP_ALERT_TITLE,
-          body: manyOffices ? `${DESKTOP_ARRIVAL_BODY} — ${TC_OFFICE_LABELS[a.office] ?? a.office}` : DESKTOP_ARRIVAL_BODY,
+          body: manyOffices ? `${words} — ${TC_OFFICE_LABELS[a.office] ?? a.office}` : words,
           key: `${a.handoffId}:arrival`,
           onClick: () => navigateRef.current(a.href),
         });

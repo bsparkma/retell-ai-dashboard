@@ -17,6 +17,10 @@
  * lines (Open / Acknowledge), from the watch's memory too. Acknowledge only
  * dismisses the line here; marking the message seen stays the patient page's
  * "Got it", which is where the words are shown.
+ *
+ * CO-8b: an arrival whose card already had an unacknowledged message when it
+ * was announced reads "<patient> is headed to checkout, with a message from
+ * hygiene" — one line, not an arrival line plus a message line.
  */
 import { BellRing, Check, DoorOpen, MessageSquareText } from "lucide-react";
 import { useLocation } from "wouter";
@@ -58,6 +62,7 @@ export function CheckoutArrivalBanner({
             <BellRing className="h-4 w-4 shrink-0" aria-hidden />
             <p className="min-w-0 flex-1 text-sm font-semibold">
               <span data-testid="checkout-arrival-name">{a.patientName}</span> is headed to checkout
+              {a.withMessage && <span data-testid="checkout-arrival-with-message">, with a message from hygiene</span>}
             </p>
             <div className="flex items-center gap-2">
               <Button
