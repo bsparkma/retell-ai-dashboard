@@ -127,6 +127,7 @@ import {
 } from "@shared/hyg/existingTx";
 import { OrthoScreening } from "@/features/hyg/visit/OrthoScreening";
 import { CheckoutAlert } from "@/features/hyg/visit/CheckoutAlert";
+import { CheckoutMessage } from "@/features/hyg/visit/CheckoutMessage";
 import type { OrthoScreening as OrthoScreeningValue } from "@shared/hyg/orthoScreening";
 import type { CheckoutDelivery } from "@shared/hyg/contract";
 import { cn } from "@/lib/utils";
@@ -1297,6 +1298,20 @@ export default function HygVisit() {
             perioHref={`/hyg/visit/${aptNum}/perio?office=${office}&date=${date}`}
             perio={trayPerio}
             onResumePerio={() => void onRetryPerio()}
+            checkoutMessage={
+              // HM-1: its own immediate action. Opening the visit first is the
+              // page's usual open (adopt never touches the draft).
+              isOfficeId(office) && page.checkoutEnabled === true ? (
+                <CheckoutMessage
+                  office={office}
+                  aptNum={aptNum}
+                  visitStarted={Boolean(page.visit)}
+                  ensureVisit={async () => {
+                    if (!page.visit) adopt(await openVisit(office, aptNum, date));
+                  }}
+                />
+              ) : null
+            }
           />
           {page.visit ? (
             <VisitAddenda

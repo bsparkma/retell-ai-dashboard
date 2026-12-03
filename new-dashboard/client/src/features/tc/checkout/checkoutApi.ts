@@ -23,6 +23,13 @@ import {
   type TcCheckoutRouteRequest,
   type TcCheckoutQuestionThread,
 } from "@shared/tc/checkoutRouting";
+import {
+  TcHygieneMessagesResponse,
+  TcHygieneMessageCountMap,
+  TcHygieneMessagesAckResponse,
+  type HygCheckoutMessage as HygCheckoutMessageValue,
+  type TcHygieneMessagesAckResponse as TcHygieneMessagesAck,
+} from "@shared/tc/checkoutMessages";
 import type { OfficeId } from "@shared/tc/contract";
 
 export type CheckoutView = "waiting" | "done";
@@ -34,6 +41,8 @@ const ListResponse = z.object({
   handoffs: z.array(TcCheckoutHandoff),
   /** CO-7: handoffId → open ask-hygiene questions, for the cards that have any. */
   openQuestions: z.record(z.string(), z.number().int().min(0)).default({}),
+  /** HM-1: handoffId → { unacknowledged, total } messages from hygiene. Counts only. */
+  hygieneMessages: TcHygieneMessageCountMap.default({}),
 });
 
 const OneResponse = z.object({ success: z.literal(true), handoff: TcCheckoutHandoff });
@@ -76,6 +85,22 @@ export async function getCheckoutSummary(office: OfficeId): Promise<TcCheckoutSu
 export async function getCheckoutHandoff(office: OfficeId, handoffId: string): Promise<TcCheckoutHandoff> {
   const res = parse(OneResponse, await tcRequest<unknown>(`/tc/checkout/${handoffId}`, { office }));
   return res.handoff;
+}
+
+/** The card's messages from hygiene, newest first. A card with no visit has none. */
+export async function getCheckoutHygieneMessages(office: OfficeId, handoffId: string): Promise<HygCheckoutMessageValue[]> {
+  return parse(
+    TcHygieneMessagesResponse,
+    await tcRequest<unknown>(`/tc/checkout/${handoffId}/hygiene-messages`, { office }),
+  ).messages;
+}
+
+/** "Got it": every unacknowledged message from hygiene on this card is seen. Idempotent. */
+export async function acknowledgeHygieneMessages(office: OfficeId, handoffId: string): Promise<TcHygieneMessagesAck> {
+  return parse(
+    TcHygieneMessagesAckResponse,
+    await tcRequest<unknown>(`/tc/checkout/${handoffId}/hygiene-messages/acknowledge`, { office, method: "POST", body: {} }),
+  );
 }
 
 const ManualAddResponse = z.object({
