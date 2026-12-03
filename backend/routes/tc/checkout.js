@@ -444,10 +444,22 @@ router.get(
     }
     const today = officeToday();
     await sweep(req, office, today);
-    const rows = await tenantDb.withTenantDb(req, (pool) =>
-      checkoutStore.listForDay(pool, office, today, checkoutStore.WAITING_STATUSES)
-    );
+    const { rows, markers } = await tenantDb.withTenantDb(req, async (pool) => {
+      const found = await checkoutStore.listForDay(pool, office, today, checkoutStore.WAITING_STATUSES);
+      // CO-8: each waiting card's hygiene-message marker (counts and the
+      // newest time; never the words or the author), so the watch can raise a
+      // desktop alert and refresh the pill/block only when one changed.
+      return { rows: found, markers: await hygieneMessageStore.markersForCards(pool, office, found) };
+    });
     const newest = rows[0] ? checkoutStore.toHandoff(rows[0]) : null;
+    /** @type {Record<string, { unacknowledged: number, total: number, newestAt: string, patientName: string }>} */
+    const hygieneMessages = {};
+    for (const row of rows) {
+      const m = markers[String(row.handoff_id)];
+      // The name is the card's own (as `newest` already carries it), for the
+      // in-app banner line only; the desktop pop-up never shows it.
+      if (m) hygieneMessages[String(row.handoff_id)] = { ...m, patientName: checkoutStore.toHandoff(row).patientName };
+    }
     return res.json({
       success: true,
       office,
@@ -457,6 +469,7 @@ router.get(
       newest: newest
         ? { handoffId: newest.handoffId, patientName: newest.patientName, createdAt: newest.createdAt }
         : null,
+      hygieneMessages,
     });
   })
 );

@@ -15119,6 +15119,7 @@ __export(contract_entry_exports, {
   TcCheckoutCaseTreatment: () => TcCheckoutCaseTreatment,
   TcCheckoutDismissRequest: () => TcCheckoutDismissRequest,
   TcCheckoutHandoff: () => TcCheckoutHandoff,
+  TcCheckoutHygieneMarker: () => TcCheckoutHygieneMarker,
   TcCheckoutItemPriority: () => TcCheckoutItemPriority,
   TcCheckoutManualAddRequest: () => TcCheckoutManualAddRequest,
   TcCheckoutNextVisit: () => TcCheckoutNextVisit,
@@ -18595,6 +18596,13 @@ var TcCheckoutOutcomeRequest = import_zod10.z.object({
   aptNum: import_zod10.z.number().int().positive().nullable().optional()
 }).strict();
 var TcCheckoutDismissRequest = import_zod10.z.object({ reason: import_zod10.z.string().trim().min(1).max(500) }).strict();
+var TcCheckoutHygieneMarker = import_zod10.z.object({
+  unacknowledged: import_zod10.z.number().int().min(0),
+  total: import_zod10.z.number().int().min(1),
+  /** The newest message's created time (ISO), acknowledged or not. */
+  newestAt: import_zod10.z.string(),
+  patientName: import_zod10.z.string()
+});
 var TcCheckoutSummary = import_zod10.z.object({
   success: import_zod10.z.literal(true),
   office: OfficeKeySchema,
@@ -18603,7 +18611,14 @@ var TcCheckoutSummary = import_zod10.z.object({
   today: import_zod10.z.string().nullable(),
   waiting: import_zod10.z.number().int().nonnegative(),
   /** The newest waiting handoff — what an arrival toast names. Null when none. */
-  newest: import_zod10.z.object({ handoffId: import_zod10.z.string().uuid(), patientName: import_zod10.z.string(), createdAt: import_zod10.z.string() }).nullable()
+  newest: import_zod10.z.object({ handoffId: import_zod10.z.string().uuid(), patientName: import_zod10.z.string(), createdAt: import_zod10.z.string() }).nullable(),
+  /**
+   * CO-8: handoffId → that waiting card's hygiene-message marker (cards with
+   * no message are absent). Counts and the newest message's time — never the
+   * words or the author — plus the card's own patient name for the in-app
+   * banner line (as `newest` carries it). Absent on a switched-off office.
+   */
+  hygieneMessages: import_zod10.z.record(import_zod10.z.string(), TcCheckoutHygieneMarker).default({})
 });
 var TcCheckoutSubmitResponse = import_zod10.z.object({
   success: import_zod10.z.literal(true),
@@ -22028,6 +22043,7 @@ function odToothText(tooth) {
   TcCheckoutCaseTreatment,
   TcCheckoutDismissRequest,
   TcCheckoutHandoff,
+  TcCheckoutHygieneMarker,
   TcCheckoutItemPriority,
   TcCheckoutManualAddRequest,
   TcCheckoutNextVisit,
