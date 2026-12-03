@@ -137,13 +137,7 @@ function makeRequireOffice(reqField) {
   function requireOffice(req, res, next) {
     const decide = () => {
       const office = req.query.office;
-      if (typeof office !== 'string' || !isSessionOffice(req, office)) {
-        return res.status(400).json({
-          success: false,
-          error: `office query param is required and must be one of: ${officeListText(req)}`,
-          code: 'INVALID_OFFICE',
-        });
-      }
+      if (typeof office !== 'string' || !isSessionOffice(req, office)) return refuseOffice(req, res);
       /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (req))[reqField] = office;
       return next();
     };
@@ -151,6 +145,53 @@ function makeRequireOffice(reqField) {
     return ensureSessionOffices(req).then(decide, next);
   }
   return requireOffice;
+}
+
+/**
+ * The one refusal every office gate sends. Its bytes are pinned by
+ * backend/test/officeGateWiring.test.js (LEGACY_REFUSAL).
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+function refuseOffice(req, res) {
+  return res.status(400).json({
+    success: false,
+    error: `office query param is required and must be one of: ${officeListText(req)}`,
+    code: 'INVALID_OFFICE',
+  });
+}
+
+/**
+ * The SAME gate for a route that serves several offices at once (CO-9: one
+ * live Checkout connection per browser tab, however many offices are in
+ * scope). `?office=` is one key or a comma-joined list ("roland,valley").
+ * EVERY key must pass isSessionOffice, or the whole request is refused with
+ * the byte-identical body requireOffice sends, so a single-office request
+ * reads exactly as it does at requireOffice. Duplicates collapse; an empty
+ * entry ("roland,"), an array, or more keys than the tenant has offices is
+ * refused. req[reqField] is the frozen, de-duplicated list.
+ *
+ * @param {string} reqField  e.g. 'tcOffices'
+ * @returns {import('express').RequestHandler}
+ */
+function makeRequireOffices(reqField) {
+  /** @type {import('express').RequestHandler} */
+  function requireOffices(req, res, next) {
+    const decide = () => {
+      const raw = req.query.office;
+      if (typeof raw !== 'string') return refuseOffice(req, res);
+      const keys = raw.split(',');
+      const unique = [...new Set(keys)];
+      if (keys.length > sessionOfficeKeys(req).length || !unique.every((k) => isSessionOffice(req, k))) {
+        return refuseOffice(req, res);
+      }
+      /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (req))[reqField] = Object.freeze(unique);
+      return next();
+    };
+    if (!needsOnDemandRead(sessionTenantSlug(req))) return decide();
+    return ensureSessionOffices(req).then(decide, next);
+  }
+  return requireOffices;
 }
 
 /**
@@ -190,4 +231,5 @@ module.exports = {
   isSessionOfficeFresh,
   officeListText,
   makeRequireOffice,
+  makeRequireOffices,
 };
