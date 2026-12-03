@@ -676,6 +676,20 @@ export type TcCheckoutDismissRequest = z.infer<typeof TcCheckoutDismissRequest>;
  * `enabled: false` means the office has checkout switched off: no badge, no
  * nav item, no toast.
  */
+/**
+ * CO-8: one waiting card's hygiene-message marker in the summary. What the
+ * checkout watch compares tick to tick to notice a new message (desktop alert)
+ * or a changed count (the pill and the open page's block refresh themselves).
+ */
+export const TcCheckoutHygieneMarker = z.object({
+  unacknowledged: z.number().int().min(0),
+  total: z.number().int().min(1),
+  /** The newest message's created time (ISO), acknowledged or not. */
+  newestAt: z.string(),
+  patientName: z.string(),
+});
+export type TcCheckoutHygieneMarker = z.infer<typeof TcCheckoutHygieneMarker>;
+
 export const TcCheckoutSummary = z.object({
   success: z.literal(true),
   office: OfficeKeySchema,
@@ -687,6 +701,13 @@ export const TcCheckoutSummary = z.object({
   newest: z
     .object({ handoffId: z.string().uuid(), patientName: z.string(), createdAt: z.string() })
     .nullable(),
+  /**
+   * CO-8: handoffId → that waiting card's hygiene-message marker (cards with
+   * no message are absent). Counts and the newest message's time — never the
+   * words or the author — plus the card's own patient name for the in-app
+   * banner line (as `newest` carries it). Absent on a switched-off office.
+   */
+  hygieneMessages: z.record(z.string(), TcCheckoutHygieneMarker).default({}),
 });
 export type TcCheckoutSummary = z.infer<typeof TcCheckoutSummary>;
 

@@ -61,6 +61,7 @@ import { isTcSharedRoute, resolveTcOfficeScope } from "@/features/tc/officeScope
 import { getUnseenTotal } from "@/features/tc/messaging/messagingApi";
 import { useCheckoutWatch } from "@/features/tc/checkout/useCheckoutWatch";
 import { CheckoutArrivalBanner } from "@/features/tc/checkout/CheckoutArrivalBanner";
+import { useUnreadTitle } from "@/features/tc/notifications/useUnreadTitle";
 import { useSignoffWatch } from "@/features/tc/referrals/useSignoffWatch";
 import { useReferralsOn } from "@/features/tc/referrals/useReferralsOn";
 import type { OfficeId } from "@shared/tc/contract";
@@ -487,6 +488,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
    * at all. The arrival alert still obeys the checkout_handoff preference.
    */
   const checkout = useCheckoutWatch(watchScopeFor("tc.full"));
+  // CO-8: "(n) CareIN" in the tab title while arrivals / hygiene messages are unacknowledged.
+  useUnreadTitle(checkout.unread);
 
   /**
    * Item 53: the sign-off waiting-count badge (on the Referrals item) and the
@@ -568,7 +571,14 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   // and on /home none is chosen yet (the page brings its own header).
   // The checkout arrival banner (prominence ruling): app-wide like the toast
   // it replaced, but never on the patient-facing presentation screen.
-  const arrivalBanner = <CheckoutArrivalBanner arrivals={checkout.arrivals} onAcknowledge={checkout.acknowledge} />;
+  const arrivalBanner = (
+    <CheckoutArrivalBanner
+      arrivals={checkout.arrivals}
+      onAcknowledge={checkout.acknowledge}
+      messages={checkout.messages}
+      onAcknowledgeMessage={checkout.acknowledgeMessage}
+    />
+  );
   if (location.startsWith("/tc/present")) {
     return <>{children}</>;
   }

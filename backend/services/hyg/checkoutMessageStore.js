@@ -208,6 +208,39 @@ async function countsForCards(q, office, cards) {
 }
 
 /**
+ * CO-8: the checkout watch's per-card markers — handoffId → { unacknowledged,
+ * total, newestAt } for the cards (of ONE office) that have any message. What
+ * the desktop alert and the self-refreshing pill need to notice a change, and
+ * nothing else: the read names only the visit, the time and the acknowledged
+ * stamp, so neither the words nor the author ever leave the table here.
+ * `newestAt` is the newest message's created time (ISO), acknowledged or not.
+ *
+ * @returns {Promise<Record<string, { unacknowledged: number, total: number, newestAt: string }>>}
+ */
+async function markersForCards(q, office, cards) {
+  const visitsByCard = await visitIdsForCards(q, office, cards);
+  const ids = [...new Set([...visitsByCard.values()].flat())].filter((id) => UUID_RE.test(id));
+  /** @type {Record<string, { unacknowledged: number, total: number, newestAt: string }>} */
+  const out = {};
+  if (ids.length === 0) return out;
+  const res = await q.query(
+    `SELECT visit_id, created_at, acknowledged_at FROM ${TABLE} WHERE office_id = $1 AND visit_id = ANY($2)`,
+    [office, ids]
+  );
+  for (const [handoffId, visitIds] of visitsByCard) {
+    const mine = res.rows.filter((r) => visitIds.includes(String(r.visit_id)));
+    if (mine.length === 0) continue;
+    const newestAt = mine.map((r) => iso(r.created_at)).sort().pop();
+    out[handoffId] = {
+      unacknowledged: mine.filter((r) => r.acknowledged_at == null).length,
+      total: mine.length,
+      newestAt,
+    };
+  }
+  return out;
+}
+
+/**
  * Display names for these author emails: the office's hygiene roster
  * (hyg_staff sign-in ids), else nothing (toMessage then shows the email).
  * Staff identity only.
@@ -262,6 +295,7 @@ module.exports = {
   acknowledgeForVisits,
   visitIdsForCards,
   countsForCards,
+  markersForCards,
   authorNames,
   messagesForCard,
 };

@@ -94,6 +94,15 @@ export function _resetUnauthorizedLatch(): void {
 }
 
 /**
+ * CO-8: re-arm the latch after a session that 401'd has recovered (a hidden
+ * window held its sign-in redirect and a later request succeeded), so the
+ * NEXT expiry is still noticed. Only desktopAlerts.cancelDeferredSignIn calls it.
+ */
+export function resetUnauthorizedLatch(): void {
+  unauthorizedFired = false;
+}
+
+/**
  * A non-2xx API response, with the parts a caller needs to react precisely:
  * the HTTP `status` and the backend's structured `code`. Still an Error, so the
  * many `err instanceof Error ? err.message` call sites keep working unchanged.

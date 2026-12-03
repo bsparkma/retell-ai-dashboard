@@ -12,23 +12,35 @@
  *
  * NO SOUND. The pulse respects reduced motion (motion-safe). The arrivals come
  * from useCheckoutWatch, which holds them in memory only.
+ *
+ * CO-8: the same banner also carries "New message from hygiene for <patient>"
+ * lines (Open / Acknowledge), from the watch's memory too. Acknowledge only
+ * dismisses the line here; marking the message seen stays the patient page's
+ * "Got it", which is where the words are shown.
  */
-import { BellRing, Check, DoorOpen } from "lucide-react";
+import { BellRing, Check, DoorOpen, MessageSquareText } from "lucide-react";
 import { useLocation } from "wouter";
 
 import { Button } from "@/components/ui/button";
-import type { CheckoutArrival } from "@/features/tc/checkout/useCheckoutWatch";
+import type { CheckoutArrival, CheckoutMessageAlert } from "@/features/tc/checkout/useCheckoutWatch";
 
 export function CheckoutArrivalBanner({
   arrivals,
   onAcknowledge,
+  messages = [],
+  onAcknowledgeMessage,
 }: {
   arrivals: readonly CheckoutArrival[];
   /** One arrival by id, or all of them with no id. */
   onAcknowledge: (handoffId?: string) => void;
+  /** CO-8: "new message from hygiene" lines. */
+  messages?: readonly CheckoutMessageAlert[];
+  /** CO-8: one message line by card id, or all of them with no id. */
+  onAcknowledgeMessage?: (handoffId?: string) => void;
 }) {
   const [, navigate] = useLocation();
-  if (arrivals.length === 0) return null;
+  const total = arrivals.length + messages.length;
+  if (total === 0) return null;
   return (
     <div
       role="alert"
@@ -71,16 +83,49 @@ export function CheckoutArrivalBanner({
             </div>
           </div>
         ))}
-        {arrivals.length > 1 && (
+        {messages.map((m) => (
+          <div key={`msg-${m.handoffId}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-testid="checkout-message-alert">
+            <MessageSquareText className="h-4 w-4 shrink-0" aria-hidden />
+            <p className="min-w-0 flex-1 text-sm font-semibold">
+              New message from hygiene for <span data-testid="checkout-message-alert-name">{m.patientName}</span>
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                className="h-8 gap-1.5 bg-black text-white hover:bg-black/80"
+                onClick={() => {
+                  onAcknowledgeMessage?.(m.handoffId);
+                  navigate(m.href);
+                }}
+                data-testid="checkout-message-alert-open"
+              >
+                <DoorOpen className="h-3.5 w-3.5" aria-hidden /> Open
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1.5 border-black bg-transparent text-black hover:bg-black/10"
+                onClick={() => onAcknowledgeMessage?.(m.handoffId)}
+                data-testid="checkout-message-alert-ack"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden /> Acknowledge
+              </Button>
+            </div>
+          </div>
+        ))}
+        {total > 1 && (
           <div className="flex justify-end">
             <Button
               size="sm"
               variant="ghost"
               className="h-7 text-xs text-black underline hover:bg-black/10"
-              onClick={() => onAcknowledge()}
+              onClick={() => {
+                onAcknowledge();
+                onAcknowledgeMessage?.();
+              }}
               data-testid="checkout-arrival-ack-all"
             >
-              Acknowledge all {arrivals.length}
+              Acknowledge all {total}
             </Button>
           </div>
         )}

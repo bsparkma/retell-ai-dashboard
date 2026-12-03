@@ -6,7 +6,8 @@
  *   Office default   what everyone in this office gets unless they chose —
  *                    editable by a practice admin, read-only for everyone else
  *
- * In-app only: a badge, a banner, and optionally a chime from this tab.
+ * In-app: a badge, a banner, and optionally a chime from this tab. CO-8 adds,
+ * per browser, desktop alerts for checkout (DesktopAlertsSetting).
  * Every value shown is the server's answer after the save, never the click.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -21,6 +22,7 @@ import {
   setOfficeNotificationLevel,
 } from "@/features/tc/notifications/notificationsApi";
 import { playChime } from "@/features/tc/notifications/chime";
+import { DesktopAlertsSetting } from "@/features/tc/settings/DesktopAlertsSetting";
 import {
   DEFAULT_NOTIFICATION_LEVEL,
   TC_NOTIFICATION_EVENT_LABELS,
@@ -161,6 +163,8 @@ export function NotificationsSection({ office }: { office: OfficeId }) {
           </div>
         ))}
       </div>
+
+      <DesktopAlertsSetting />
 
       <Button variant="outline" size="sm" className="gap-1.5" onClick={() => playChime()} data-testid="tc-notify-test-sound">
         <Volume2 className="w-4 h-4" aria-hidden /> Test the sound

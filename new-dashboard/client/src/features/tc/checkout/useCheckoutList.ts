@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TcApiError } from "@/features/tc/api";
 import { fanOutOfficeValues } from "@/features/tc/officeScope";
 import { listCheckout, type CheckoutView } from "@/features/tc/checkout/checkoutApi";
+import { useCheckoutMarkers } from "@/features/tc/checkout/checkoutMarkers";
 import type { TcCheckoutHandoff } from "@shared/tc/checkout";
 import type { OfficeId } from "@shared/tc/contract";
 import type { TcHygieneMessageCountMap, TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
@@ -99,6 +100,29 @@ export function useCheckoutList(offices: OfficeId[]): CheckoutList {
     },
     [tab],
   );
+
+  /**
+   * CO-8: when the app-wide checkout watch publishes a changed marker, the
+   * pills follow it — counts straight from the marker, so no request at all.
+   * Runs only when the watch's snapshot changes (not on every local update),
+   * so an older marker can never undo a fresher "Got it" read-back.
+   */
+  const markers = useCheckoutMarkers();
+  useEffect(() => {
+    const ids = Object.keys(markers);
+    if (ids.length === 0) return;
+    setHygieneMessages((prev) => {
+      let next: TcHygieneMessageCountMap | null = null;
+      for (const id of ids) {
+        const m = markers[id];
+        if (!m) continue;
+        const was = prev[id];
+        if (was && was.unacknowledged === m.unacknowledged && was.total === m.total) continue;
+        next = { ...(next ?? prev), [id]: { unacknowledged: m.unacknowledged, total: m.total } };
+      }
+      return next ?? prev;
+    });
+  }, [markers]);
 
   const adoptHygieneMessageCounts = useCallback((handoffId: string, counts: TcHygieneMessageCounts) => {
     setHygieneMessages((prev) => {

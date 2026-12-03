@@ -14,8 +14,17 @@ import { useEffect, useRef } from "react";
  *
  * @param fn        what to run; re-reads on every tick without restarting the timer
  * @param intervalMs how often to run while visible; pass null to disable entirely
+ * @param options.whileHidden  CO-8: keep the same cadence while the tab is hidden or the
+ *        window minimised. ONLY the checkout watch passes it, and only while desktop
+ *        alerts are on in this browser — a pop-up that waits for someone to look at the
+ *        tab is no pop-up. Off (the default) keeps the visible-only behaviour above.
  */
-export function usePolling(fn: () => void, intervalMs: number | null): void {
+export function usePolling(
+  fn: () => void,
+  intervalMs: number | null,
+  options: { whileHidden?: boolean } = {},
+): void {
+  const whileHidden = options.whileHidden === true;
   // Held in a ref so a caller passing an inline arrow doesn't restart the timer on
   // every render — the interval depends on the CADENCE, not the closure.
   const saved = useRef(fn);
@@ -27,7 +36,7 @@ export function usePolling(fn: () => void, intervalMs: number | null): void {
     let timer: ReturnType<typeof setInterval> | null = null;
 
     const visible = () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden";
+      whileHidden || typeof document === "undefined" || document.visibilityState !== "hidden";
 
     const stop = () => {
       if (timer !== null) { clearInterval(timer); timer = null; }
@@ -39,6 +48,7 @@ export function usePolling(fn: () => void, intervalMs: number | null): void {
     };
 
     const onVisibilityChange = () => {
+      if (whileHidden) return; // never stopped, so nothing to catch up on
       if (visible()) {
         // Catch up first, then resume the cadence.
         saved.current();
@@ -58,5 +68,5 @@ export function usePolling(fn: () => void, intervalMs: number | null): void {
       stop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [intervalMs]);
+  }, [intervalMs, whileHidden]);
 }
