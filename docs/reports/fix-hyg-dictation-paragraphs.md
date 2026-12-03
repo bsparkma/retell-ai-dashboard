@@ -131,29 +131,21 @@ All green locally (Windows, Node 22, pnpm 10.4.1):
 
 ## Reviewer
 
-One round, fresh-context reviewer subagent over the diff. Found **one real bug**, now fixed:
+One round, fresh-context reviewer subagent over the diff. It found **one real bug**, now fixed:
 - *Breaks on both sides of a break-only insert.* With a focused caret inside an existing gap
-  (`spliceDictated("a
+  (`spliceDictated("a\n\nb", 2, 2, "\n\n")`), the lead and trail trims each counted only
+  their own side, giving `a\n\n\nb` (two blank lines). Fix: a break-only phrase now shares
+  ONE budget of 2 with the breaks before and after the caret. A new test covers both of the
+  reviewer's inputs.
 
-b", 2, 2, "
+Nits taken:
+- The end-trim now strips every whitespace character except a line break (`[^\S\n]`), so
+  NBSP and the rest are still trimmed, as the old `trim()` did.
+- Added component tests for a single `\n` final and a `\r\n` final.
 
-")`), the lead and trail trims each budgeted against
-  one side only, giving `a
-
-
-b` (two blank lines). Fix: a break-only phrase now shares
-  ONE budget of 2 with the breaks before and after the caret. New test covers both reviewer inputs.
-
-Nits taken: end-trim is now "every whitespace but a line break" (`[^\S
-]`), so NBSP etc. are still
-trimmed as the old `trim()` did; added component tests for a single `
-` and a `
-` final.
-Nits left as-is (documented): a space already beside a break (e.g. `"foo 
-
-"`, or a caret after
-"pink. ") is not removed — the slice adds no padding but does not rewrite what is there, and the note
-renderer already drops trailing whitespace per line.
+Nit left as is: a space already beside a break (e.g. `"foo \n\n"`, or a caret placed after
+"pink. ") is not removed. The slice adds no padding but does not rewrite what is already
+there, and the note renderer already drops trailing whitespace on each line.
 
 ## Staging walk (to do; a real microphone was NOT tested)
 
