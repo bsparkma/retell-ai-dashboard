@@ -1,7 +1,7 @@
 # VD-1b — dictation keeps paragraph breaks
 
 Branch `fix/hyg-dictation-paragraphs`, off `origin/develop` at `a12e2f9`. RED lane.
-PR: __PR__
+PR: #384 (not merged; auto-merge not armed). CI `build-test` on the pull_request merge ref: **pass** (7m02s, head 9b1ea5c).
 
 ## Step 0: what a FINAL's display text contains for "new paragraph" / "new line"
 
