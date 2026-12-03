@@ -13,9 +13,12 @@
  *            — counts only, no words.
  *   detail   GET /api/tc/checkout/:id carries the card's messages, newest
  *            first, with the author's roster name; their disclosure is audited.
- *   Got it   POST /:id/hygiene-messages/acknowledge marks every unacknowledged
- *            message seen (who, when), idempotently; the hygiene side then
- *            reads "Seen by checkout".
+ *   Got it   POST /:id/hygiene-messages/acknowledge { messageIds } marks seen
+ *            (who, when) ONLY the named messages that are this card's, in this
+ *            office, and unseen — idempotently; the hygiene side then reads
+ *            "Seen by checkout" for those and only those. A message that
+ *            committed after the page's read stays unseen. Ids from another
+ *            card or office change nothing; a bad body is a 400.
  *   roles    a non-checkout role (hygiene) can neither read nor acknowledge.
  *   offices  a message for one office never shows on, or is acknowledged by,
  *            the other office's card — both directions, same AptNum.
@@ -212,8 +215,18 @@ const list = async (baseUrl, office = 'roland') => {
   return res.body;
 };
 const detail = (baseUrl, id, office = 'roland') => api(baseUrl, 'GET', `/api/tc/checkout/${id}?office=${office}`);
-const ack = (baseUrl, id, office = 'roland', body = {}) =>
-  api(baseUrl, 'POST', `/api/tc/checkout/${id}/hygiene-messages/acknowledge?office=${office}`, body);
+/** "Got it", naming the messages that were on screen. */
+const ack = (baseUrl, id, office, body) => {
+  assert.ok(office && body, 'every press names its office and its body');
+  return api(baseUrl, 'POST', `/api/tc/checkout/${id}/hygiene-messages/acknowledge?office=${office}`, body);
+};
+/** The message ids stored for an office (optionally only the ones whose words match). */
+const msgIds = (db, office = 'roland', words = null) =>
+  db
+    .table('hyg_checkout_messages')
+    .filter((r) => r.office_id === office && (words === null || r.body === words))
+    .map((r) => String(r.message_id));
+const shown = (messageIds) => ({ messageIds });
 
 function assertNoWords(value, where) {
   assert.ok(!JSON.stringify(value).includes('HM1TC'), `${where} must not carry the words`);
@@ -263,7 +276,9 @@ test('origin 2, added by hand then merged: no messages until the visit merges, t
   // A card added by hand carries no visit yet: nothing to show, nothing to acknowledge.
   assert.deepEqual((await detail(baseUrl, manualId)).body.hygieneMessages, []);
   assert.deepEqual((await list(baseUrl)).hygieneMessages, {});
-  assert.equal((await ack(baseUrl, manualId)).body.acknowledged, 0);
+  // Even naming the visit's real message: it is not this card's yet, so nothing changes.
+  assert.equal((await ack(baseUrl, manualId, 'roland', shown(msgIds(db)))).body.acknowledged, 0);
+  assert.equal(db.table('hyg_checkout_messages')[0].acknowledged_at ?? null, null);
 
   const merged = await api(baseUrl, 'POST', '/api/tc/hygiene-intakes?office=roland', hygieneSubmit(visitId));
   assert.ok([200, 201].includes(merged.status), JSON.stringify(merged.body));
@@ -325,7 +340,9 @@ test('"Got it": every unacknowledged message is seen (who, when), once; idempote
   const filed = await api(app.baseUrl, 'POST', '/api/tc/hygiene-intakes?office=roland', hygieneSubmit(visitId));
   const handoffId = filed.body.handoff.handoffId;
 
-  const first = await ack(app.baseUrl, handoffId);
+  const both = msgIds(db);
+  assert.equal(both.length, 2);
+  const first = await ack(app.baseUrl, handoffId, 'roland', shown(both));
   assert.equal(first.status, 200, JSON.stringify(first.body));
   const parsed = contract.TcHygieneMessagesAckResponse.parse(first.body);
   assert.equal(parsed.acknowledged, 2);
@@ -333,9 +350,9 @@ test('"Got it": every unacknowledged message is seen (who, when), once; idempote
     assert.equal(m.acknowledgedBy, 'tc@carein.ai');
     assert.equal(m.acknowledgedAt, NOW.toISOString());
   }
-  const second = await ack(app.baseUrl, handoffId);
+  const second = await ack(app.baseUrl, handoffId, 'roland', shown(both));
   assert.equal(second.status, 200);
-  assert.equal(second.body.acknowledged, 0, 'a second press acknowledges nothing');
+  assert.equal(second.body.acknowledged, 0, 'a second press with the same ids acknowledges nothing');
   assert.deepEqual(second.body.messages, parsed.messages, 'and keeps the first time and person');
 
   // Audited once, with ids and a count — never the words.
@@ -355,17 +372,83 @@ test('"Got it": every unacknowledged message is seen (who, when), once; idempote
   assert.ok(hyg.messages.every((m) => m.acknowledgedBy === 'tc@carein.ai' && m.acknowledgedAt === NOW.toISOString()));
 });
 
-test('"Got it" refuses a body, a bad id and an unknown card; nothing changes', async (t) => {
+test('"Got it" refuses a bad body with a named reason — empty, bad id, duplicates, extra keys, over 50, none — and a bad or unknown card; nothing changes', async (t) => {
   switchCheckout(t);
   const db = new FakeTenantDb();
   seedVisit(db, { aptNum: 900003 });
   await hygSend(db, { aptNum: 900003 });
   const cardId = await scheduleCard(db, { aptNum: 900003 });
+  const [real] = msgIds(db);
   const { baseUrl } = await tcApp(t, db);
-  assert.equal((await ack(baseUrl, cardId, 'roland', { messageIds: ['x'] })).status, 400);
-  assert.equal((await ack(baseUrl, 'not-a-uuid')).status, 400);
-  assert.equal((await ack(baseUrl, randomUUID())).status, 404);
+  const many = Array.from({ length: 51 }, () => randomUUID());
+  for (const [label, body, reason] of [
+    ['no body at all', {}, /^messageIds: /],
+    ['an empty list', shown([]), /^messageIds: Name at least one message$/],
+    ['a non-uuid', shown([real, 'x']), /^messageIds\.1: Each message id must be a UUID$/],
+    ['a duplicate', shown([real, real]), /^messageIds: A message id may appear only once$/],
+    ['a duplicate in another case', shown([real, real.toUpperCase()]), /^messageIds: A message id may appear only once$/],
+    ['an extra key', { messageIds: [real], all: true }, /Unrecognized key/],
+    ['more than 50', shown([real, ...many.slice(1)]), /^messageIds: Name at most 50 messages$/],
+    ['not a list', { messageIds: real }, /^messageIds: /],
+  ]) {
+    const res = await ack(baseUrl, cardId, 'roland', body);
+    assert.equal(res.status, 400, `${label}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.code, 'VALIDATION_FAILED', label);
+    assert.match(res.body.error, reason, label);
+  }
+  assert.equal(many.length, 51);
+  assert.equal((await ack(baseUrl, 'not-a-uuid', 'roland', shown([real]))).status, 400);
+  assert.equal((await ack(baseUrl, randomUUID(), 'roland', shown([real]))).status, 404);
   assert.equal(db.table('hyg_checkout_messages')[0].acknowledged_at ?? null, null);
+  assert.equal(auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'UPDATE').length, 0);
+});
+
+test('"Got it" ignores ids from another card and from the other office: nothing changes there, and the answer does not tell them apart', async (t) => {
+  switchCheckout(t);
+  const db = new FakeTenantDb();
+  seedVisit(db, { office: 'roland', aptNum: 900001 });
+  seedVisit(db, { office: 'roland', aptNum: 900002 });
+  seedVisit(db, { office: 'valley', aptNum: 900001, patNum: 7115 });
+  await hygSend(db, { office: 'roland', aptNum: 900001, words: 'HM1TC this card' });
+  await hygSend(db, { office: 'roland', aptNum: 900002, words: 'HM1TC another card' });
+  await hygSend(db, { office: 'valley', aptNum: 900001, words: 'HM1TC the other office' });
+  const mine = await scheduleCard(db, { office: 'roland', aptNum: 900001 });
+  const other = await scheduleCard(db, { office: 'roland', aptNum: 900002 });
+  const valley = await scheduleCard(db, { office: 'valley', aptNum: 900001, patNum: 7115 });
+  const [thisId] = msgIds(db, 'roland', 'HM1TC this card');
+  const [otherCardId] = msgIds(db, 'roland', 'HM1TC another card');
+  const [valleyId] = msgIds(db, 'valley');
+  const { baseUrl } = await tcApp(t, db);
+
+  // Only foreign ids (and one that exists nowhere): 200, nothing acknowledged, no audit.
+  const foreign = await ack(baseUrl, mine, 'roland', shown([otherCardId, valleyId, randomUUID()]));
+  const nowhere = await ack(baseUrl, mine, 'roland', shown([randomUUID()]));
+  assert.equal(foreign.status, 200, JSON.stringify(foreign.body));
+  assert.deepEqual(foreign.body, nowhere.body, 'a foreign id answers exactly as an id that exists nowhere');
+  assert.equal(foreign.body.acknowledged, 0);
+  assert.deepEqual(foreign.body.messages.map((m) => [m.body, m.acknowledgedAt]), [['HM1TC this card', null]], "only this card's messages come back");
+  assert.equal(auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'UPDATE').length, 0);
+
+  // Mixed with this card's own id: only that one is seen.
+  const mixed = await ack(baseUrl, mine, 'roland', shown([otherCardId, thisId, valleyId]));
+  assert.equal(mixed.status, 200, JSON.stringify(mixed.body));
+  assert.equal(mixed.body.acknowledged, 1);
+  assert.deepEqual(
+    db.table('hyg_checkout_messages').map((r) => [r.office_id, r.body, r.acknowledged_at != null]).sort(),
+    [
+      ['roland', 'HM1TC another card', false],
+      ['roland', 'HM1TC this card', true],
+      ['valley', 'HM1TC the other office', false],
+    ]
+  );
+  assert.deepEqual((await list(baseUrl, 'roland')).hygieneMessages, {
+    [mine]: { unacknowledged: 0, total: 1 },
+    [other]: { unacknowledged: 1, total: 1 },
+  });
+  assert.deepEqual((await list(baseUrl, 'valley')).hygieneMessages, { [valley]: { unacknowledged: 1, total: 1 } });
+  const updates = auditRows(db).filter((a) => a.resource_type === 'hyg_checkout_message' && a.action === 'UPDATE');
+  assert.deepEqual(updates.map((a) => [a.resource_id, a.office, a.source_ref]), [[mine, 'roland', 'checkout_hygiene_messages_acknowledged:1']]);
+  assertNoWords(auditRows(db), 'the audit trail');
 });
 
 // ── roles ──────────────────────────────────────────────────────────────────
@@ -379,7 +462,7 @@ test('a non-checkout role (hygiene) can neither read the messages nor acknowledg
   const { baseUrl } = await tcApp(t, db, 'hygiene');
   assert.equal((await api(baseUrl, 'GET', '/api/tc/checkout?office=roland&view=waiting')).status, 403);
   assert.equal((await detail(baseUrl, cardId)).status, 403);
-  assert.equal((await ack(baseUrl, cardId)).status, 403);
+  assert.equal((await ack(baseUrl, cardId, 'roland', shown(msgIds(db)))).status, 403);
   assert.equal(db.table('hyg_checkout_messages')[0].acknowledged_at ?? null, null);
 });
 
@@ -391,7 +474,7 @@ test('the tc role reads and acknowledges', async (t) => {
   const cardId = await scheduleCard(db, { aptNum: 900003 });
   const { baseUrl } = await tcApp(t, db, 'tc');
   assert.equal((await detail(baseUrl, cardId)).body.hygieneMessages.length, 1);
-  assert.equal((await ack(baseUrl, cardId)).body.acknowledged, 1);
+  assert.equal((await ack(baseUrl, cardId, 'roland', shown(msgIds(db)))).body.acknowledged, 1);
 });
 
 // ── offices ────────────────────────────────────────────────────────────────
@@ -420,11 +503,11 @@ test('cross-office, both directions: the same AptNum in each office — each car
 
   // Another office's card id is a 404 under this office, and acknowledges nothing.
   assert.equal((await detail(baseUrl, valley, 'roland')).status, 404);
-  assert.equal((await ack(baseUrl, valley, 'roland')).status, 404);
-  assert.equal((await ack(baseUrl, roland, 'valley')).status, 404);
+  assert.equal((await ack(baseUrl, valley, 'roland', shown(msgIds(db, 'valley')))).status, 404);
+  assert.equal((await ack(baseUrl, roland, 'valley', shown(msgIds(db, 'roland')))).status, 404);
 
   // Acknowledging roland's card leaves valley's (and the misfiled row) unseen.
-  assert.equal((await ack(baseUrl, roland, 'roland')).body.acknowledged, 1);
+  assert.equal((await ack(baseUrl, roland, 'roland', shown(msgIds(db, 'roland')))).body.acknowledged, 1);
   const rows = db.table('hyg_checkout_messages');
   assert.deepEqual(
     rows.map((r) => [r.office_id, r.body, r.acknowledged_at != null]).sort(),
@@ -462,7 +545,7 @@ test('NEVER: routing the card into a case writes none of the words into the case
   assert.equal((await detail(baseUrl, handoffId)).body.hygieneMessages.length, 1, 'the words were in play');
   const routed = await api(baseUrl, 'POST', `/api/tc/checkout/${handoffId}/route?office=roland`, { destination: 'pipeline', status: 'presented', note: '' });
   assert.equal(routed.status, 200, JSON.stringify(routed.body));
-  assert.equal((await ack(baseUrl, handoffId)).status, 200);
+  assert.equal((await ack(baseUrl, handoffId, 'roland', shown(msgIds(db)))).status, 200);
   const answered = await api(baseUrl, 'POST', `/api/tc/checkout/${handoffId}/outcome?office=roland`, { outcome: 'not_scheduled', note: '' });
   assert.ok([200, 400].includes(answered.status), JSON.stringify(answered.body));
 
@@ -513,15 +596,52 @@ test("GET /:id/hygiene-messages: the detail's list exactly; audited without the 
 
 // ── review round 1 ─────────────────────────────────────────────────────────
 
-test('"Got it" while a message commits mid-press (stamped earlier, committed after the UPDATE): no false 500; the new one waits unseen', async (t) => {
+test('a message committed after the page read, before the press: stays unseen, comes back unseen, and the hygiene side never says "Seen by checkout" for it', async (t) => {
+  switchCheckout(t);
+  const db = new FakeTenantDb();
+  seedVisit(db, { aptNum: 900003 });
+  await hygSend(db, { aptNum: 900003, words: 'HM1TC on screen' });
+  const cardId = await scheduleCard(db, { aptNum: 900003 });
+  let app = await tcApp(t, db);
+  // The page's read: what the person is shown.
+  const read = await api(app.baseUrl, 'GET', `/api/tc/checkout/${cardId}/hygiene-messages?office=roland`);
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  const onScreen = read.body.messages.filter((m) => m.acknowledgedAt === null).map((m) => m.messageId);
+  assert.equal(onScreen.length, 1);
+  await app.close();
+
+  // The hygienist sends another before the press; it was never on screen.
+  await hygSend(db, { aptNum: 900003, words: 'HM1TC arrived after the read', at: new Date(SENT_AT.getTime() + 60000) });
+  app = await tcApp(t, db);
+  const res = await ack(app.baseUrl, cardId, 'roland', shown(onScreen));
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.acknowledged, 1);
+  const byBody = Object.fromEntries(res.body.messages.map((m) => [m.body, m.acknowledgedAt]));
+  assert.equal(byBody['HM1TC on screen'], NOW.toISOString());
+  assert.equal(byBody['HM1TC arrived after the read'], null, 'a message the person was never shown is not marked seen');
+  assert.deepEqual((await list(app.baseUrl)).hygieneMessages, { [cardId]: { unacknowledged: 1, total: 2 } }, 'the pill stays prominent');
+
+  // The same press again changes nothing.
+  const again = await ack(app.baseUrl, cardId, 'roland', shown(onScreen));
+  assert.equal(again.body.acknowledged, 0);
+  assert.deepEqual(again.body.messages, res.body.messages);
+  await app.close();
+
+  // The hygienist's side: "Seen by checkout" only for the one that was shown.
+  const hyg = await hygRead(db, { aptNum: 900003 });
+  const seen = Object.fromEntries(hyg.messages.map((m) => [m.body, m.acknowledgedAt]));
+  assert.equal(seen['HM1TC on screen'], NOW.toISOString());
+  assert.equal(seen['HM1TC arrived after the read'], null);
+});
+
+test('"Got it" while a message commits mid-press (after the UPDATE ran): no false 500; the new one waits unseen', async (t) => {
   switchCheckout(t);
   const db = new FakeTenantDb();
   const visitId = seedVisit(db, { aptNum: 900003 });
   await hygSend(db, { aptNum: 900003, words: 'HM1TC pressed on' });
   const cardId = await scheduleCard(db, { aptNum: 900003 });
+  const onScreen = msgIds(db);
   const { baseUrl } = await tcApp(t, db);
-  // The hygienist's insert stamped its time BEFORE this press but commits just
-  // as the press's transaction commits — after its UPDATE already ran.
   let landed = false;
   db.onQuery(/^COMMIT$/, () => {
     if (!landed) {
@@ -534,7 +654,7 @@ test('"Got it" while a message commits mid-press (stamped earlier, committed aft
     }
     return { rows: [], rowCount: 0 };
   });
-  const res = await ack(baseUrl, cardId);
+  const res = await ack(baseUrl, cardId, 'roland', shown(onScreen));
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.acknowledged, 1);
   const byBody = Object.fromEntries(res.body.messages.map((m) => [m.body, m.acknowledgedAt]));

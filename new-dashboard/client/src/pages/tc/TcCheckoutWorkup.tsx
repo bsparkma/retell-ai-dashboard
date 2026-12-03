@@ -23,7 +23,7 @@ import { TcApiError, tcErrorMessage } from "@/features/tc/api";
 import { officeScopeKey, useTcOfficeScope } from "@/features/tc/officeScope";
 import { getCheckoutHandoff, getCheckoutHygieneMessages } from "@/features/tc/checkout/checkoutApi";
 import { FromHygieneBlock } from "@/features/tc/checkout/CheckoutHygieneMessages";
-import type { HygCheckoutMessage } from "@shared/tc/checkoutMessages";
+import type { HygCheckoutMessage, TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 import { CheckoutWorkup } from "@/features/tc/checkout/CheckoutWorkup";
 import { CheckoutPatientRail } from "@/features/tc/checkout/CheckoutPatientRail";
 import { checkoutWorkupHref } from "@/features/tc/checkout/CheckoutSidebar";
@@ -53,8 +53,12 @@ export function CheckoutWorkupScreen({
   /** Every read-back of this checkout, so the rail's card keeps up. */
   onChanged?: (next: TcCheckoutHandoff) => void;
   onBusyChange?: (busy: boolean) => void;
-  /** HM-1: "Got it" landed, so the rail's pill can go muted without a reload. */
-  onHygieneMessagesSeen?: (handoffId: string) => void;
+  /**
+   * HM-1: "Got it" landed — the card's counts from the read-back, so the
+   * rail's pill goes muted without a reload, or stays prominent when a
+   * message arrived that nobody was shown yet.
+   */
+  onHygieneMessagesSeen?: (handoffId: string, counts: TcHygieneMessageCounts) => void;
 }) {
   const [handoff, setHandoff] = useState<TcCheckoutHandoff | null>(null);
   const [hygieneMessages, setHygieneMessages] = useState<HygCheckoutMessage[]>([]);
@@ -144,7 +148,10 @@ export function CheckoutWorkupScreen({
             messages={hygieneMessages}
             onAcknowledged={(next) => {
               setHygieneMessages(next);
-              onHygieneMessagesSeen?.(handoff.handoffId);
+              onHygieneMessagesSeen?.(handoff.handoffId, {
+                unacknowledged: next.filter((m) => m.acknowledgedAt === null).length,
+                total: next.length,
+              });
             }}
           />
           <CheckoutWorkup office={office} handoff={handoff} showOfficeBadge={showOfficeBadge} onChange={adopt} onReload={reload} onBusyChange={onBusyChange} />
@@ -225,7 +232,7 @@ export function CheckoutWorkupLayout({
         showOfficeBadge={showOfficeBadges}
         onChanged={list.replace}
         onBusyChange={onBusyChange}
-        onHygieneMessagesSeen={list.markHygieneMessagesSeen}
+        onHygieneMessagesSeen={list.adoptHygieneMessageCounts}
       />
     </div>
   );

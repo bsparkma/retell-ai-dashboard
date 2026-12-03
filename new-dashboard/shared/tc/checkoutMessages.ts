@@ -4,7 +4,9 @@
  * The hygienist writes it from the visit's "Ready to send" area; the front
  * desk sees it at the TOP of that patient's checkout page ("From hygiene") and
  * as a pill on the patient's card in the Checkout list and the workup rail.
- * "Got it" acknowledges every unacknowledged message on the card at once.
+ * "Got it" acknowledges exactly the messages the person was shown: the
+ * client sends their ids, and a message that arrived after the page was read
+ * stays unseen until it is shown and pressed on.
  *
  * PRIVATE, AND IN-APP ONLY. Unlike the slip's "For the front desk" note (which
  * prints on the Router), a message is never in the visit note, the Router, the
@@ -21,7 +23,7 @@
  *   POST /api/hyg/visit/:aptNum/checkout-messages      HygCheckoutMessagePost → 201 HygCheckoutMessagesResponse
  *   GET  /api/tc/checkout                              + hygieneMessages: handoffId → counts
  *   GET  /api/tc/checkout/:id                          + hygieneMessages: HygCheckoutMessage[]
- *   POST /api/tc/checkout/:id/hygiene-messages/acknowledge   {} → TcHygieneMessagesAckResponse
+ *   POST /api/tc/checkout/:id/hygiene-messages/acknowledge   TcHygieneMessagesAckRequest → TcHygieneMessagesAckResponse
  */
 import { z } from "zod";
 
@@ -96,8 +98,26 @@ export const TcHygieneMessagesAckResponse = z.object({
 });
 export type TcHygieneMessagesAckResponse = z.infer<typeof TcHygieneMessagesAckResponse>;
 
-/** The ack's body: nothing. */
-export const TcHygieneMessagesAckRequest = z.object({}).strict();
+/** The most message ids one "Got it" may name. */
+export const HYG_CHECKOUT_ACK_MAX = 50;
+
+/**
+ * The ack's body: the ids of the unseen messages on screen when "Got it" was
+ * pressed — 1 to 50 of them, no repeats, nothing else. The server
+ * acknowledges only those of them that belong to this card and are unseen.
+ */
+export const TcHygieneMessagesAckRequest = z
+  .object({
+    messageIds: z
+      .array(z.string().uuid({ message: "Each message id must be a UUID" }))
+      .min(1, { message: "Name at least one message" })
+      .max(HYG_CHECKOUT_ACK_MAX, { message: `Name at most ${HYG_CHECKOUT_ACK_MAX} messages` })
+      .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
+        message: "A message id may appear only once",
+      }),
+  })
+  .strict();
+export type TcHygieneMessagesAckRequest = z.infer<typeof TcHygieneMessagesAckRequest>;
 
 /** The pill's words: "Message from hygiene", with a count when more than one. */
 export function hygieneMessagePillLabel(count: number): string {

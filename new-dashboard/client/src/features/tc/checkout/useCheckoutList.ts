@@ -14,7 +14,7 @@ import { fanOutOfficeValues } from "@/features/tc/officeScope";
 import { listCheckout, type CheckoutView } from "@/features/tc/checkout/checkoutApi";
 import type { TcCheckoutHandoff } from "@shared/tc/checkout";
 import type { OfficeId } from "@shared/tc/contract";
-import type { TcHygieneMessageCountMap } from "@shared/tc/checkoutMessages";
+import type { TcHygieneMessageCountMap, TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 
 /** The list's filters: the Checkout page's tabs, and the workup rail's. */
 export const CHECKOUT_TABS: { id: CheckoutView; label: string }[] = [
@@ -38,7 +38,8 @@ export interface CheckoutList {
   /** HM-1: handoffId → messages from hygiene { unacknowledged, total } (absent = none). */
   hygieneMessages: TcHygieneMessageCountMap;
   /** HM-1: after "Got it", mark one card's messages seen without a reload. */
-  markHygieneMessagesSeen: (handoffId: string) => void;
+  /** After "Got it": the card's counts from the server's read-back (an unseen one keeps the pill prominent). */
+  adoptHygieneMessageCounts: (handoffId: string, counts: TcHygieneMessageCounts) => void;
 }
 
 export function useCheckoutList(offices: OfficeId[]): CheckoutList {
@@ -99,11 +100,11 @@ export function useCheckoutList(offices: OfficeId[]): CheckoutList {
     [tab],
   );
 
-  const markHygieneMessagesSeen = useCallback((handoffId: string) => {
+  const adoptHygieneMessageCounts = useCallback((handoffId: string, counts: TcHygieneMessageCounts) => {
     setHygieneMessages((prev) => {
-      const counts = prev[handoffId];
-      if (!counts || counts.unacknowledged === 0) return prev;
-      return { ...prev, [handoffId]: { unacknowledged: 0, total: counts.total } };
+      const was = prev[handoffId];
+      if (was && was.unacknowledged === counts.unacknowledged && was.total === counts.total) return prev;
+      return { ...prev, [handoffId]: counts };
     });
   }, []);
 
@@ -119,6 +120,6 @@ export function useCheckoutList(offices: OfficeId[]): CheckoutList {
     replace,
     openQuestions,
     hygieneMessages,
-    markHygieneMessagesSeen,
+    adoptHygieneMessageCounts,
   };
 }

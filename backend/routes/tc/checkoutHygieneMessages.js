@@ -6,8 +6,12 @@
  *   GET  /api/tc/checkout/:id/hygiene-messages   the card's messages, newest
  *        first (the "From hygiene" block's own read, so the workup page's card
  *        read stays what it was). The detail (GET /:id) carries the same list.
- *   POST /api/tc/checkout/:id/hygiene-messages/acknowledge   "Got it": every
- *        unacknowledged message on the card is marked seen (who, when). Idempotent.
+ *   POST /api/tc/checkout/:id/hygiene-messages/acknowledge   "Got it":
+ *        { messageIds } — the unseen messages the person was SHOWN. Only those
+ *        of them that are on this card, in this office, and still unseen are
+ *        marked seen (who, when); anything else in the list changes nothing
+ *        and is not reported on. A message that arrived after the page was
+ *        read was never shown, so it stays unseen. Idempotent.
  *
  * The list's per-card counts and the detail's "From hygiene" block are served
  * by routes/tc/checkout.js (GET / and GET /:id) through the same store.
@@ -73,27 +77,35 @@ function mount(router, deps) {
 
       const at = deps.clock().toISOString();
       const actor = actorEmail(req);
-      const { acknowledged, pressedOn } = await withTenantTx(req, async (client) => {
+      const shown = body.messageIds.map((m) => m.toLowerCase());
+      const acknowledged = await withTenantTx(req, async (client) => {
         const visitIds = (await messageStore.visitIdsForCards(client, card.office_id, [card])).get(String(card.handoff_id)) || [];
-        // The messages this press is about: every one on the card right now.
-        // The read-back checks THESE ids, not a time — a message the hygienist
-        // commits a moment later is a new message and rightly waits.
-        const before = (await messageStore.listForVisits(client, card.office_id, visitIds)).map((r) => String(r.message_id));
-        const n = await messageStore.acknowledgeForVisits(client, { office: card.office_id, visitIds, actor, at });
+        // ONE UPDATE: the ids sent AND this card's visits in this office AND
+        // still unseen. Nothing the person was not shown is touched.
+        const n = await messageStore.acknowledgeForVisits(client, {
+          office: card.office_id,
+          visitIds,
+          messageIds: shown,
+          actor,
+          at,
+        });
         if (n > 0) {
-          // Inside the transaction: no trail, no acknowledgement.
+          // Inside the transaction: no trail, no acknowledgement. Ids and counts only.
           await auditTc(req, 'UPDATE', 'hyg_checkout_message', String(card.handoff_id), {
             office,
             sourceRef: `checkout_hygiene_messages_acknowledged:${n}`,
           });
         }
-        return { acknowledged: n, pressedOn: new Set(before) };
+        return n;
       });
 
       const { messages } = await tenantDb.withTenantDb(req, (pool) => messageStore.messagesForCard(pool, office, card));
-      // Holds when every message the press was about reads back as seen. By id,
-      // not by time: two clocks (and a commit landing mid-press) cannot make it lie.
-      const stillOpen = messages.some((m) => m.acknowledgedAt === null && pressedOn.has(m.messageId));
+      // Holds when every id that was sent AND is on this card reads back as
+      // seen. Ids not on the card are not in `messages`, so they cannot fail
+      // it (or be told apart from a no-op); a message nobody was shown is not
+      // in the list, so it rightly stays unseen.
+      const sent = new Set(shown);
+      const stillOpen = messages.some((m) => m.acknowledgedAt === null && sent.has(m.messageId.toLowerCase()));
       if (stillOpen) {
         return res.status(500).json({
           success: false,

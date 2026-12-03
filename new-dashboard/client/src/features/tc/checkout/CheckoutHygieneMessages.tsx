@@ -8,9 +8,12 @@
  *                       Checkout page, newest first, with "Got it". Seen
  *                       messages stay, calmer.
  *
- * The words come from the card's detail read (GET /api/tc/checkout/:id); the
- * list carries only counts. "Got it" marks every unseen message on the card
- * seen, and the block shows the server's read-back — never a local guess.
+ * The words come from the card's own read (GET /api/tc/checkout/:id/hygiene-
+ * messages); the list carries only counts. "Got it" sends exactly the ids of
+ * the unseen messages ON SCREEN, so only what the person was shown is marked
+ * seen. The block then shows the server's read-back — never a local guess —
+ * and any message in it that was not on screen at the press is marked New,
+ * highlighted, with "Got it" offered again for it.
  * Nothing here pops up, chimes or banners: the existing list refresh and the
  * page's own load pick new messages up.
  */
@@ -65,14 +68,23 @@ export function FromHygieneBlock({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Every message id on screen at the last press; null before any press. */
+  const [onScreenAtPress, setOnScreenAtPress] = useState<ReadonlySet<string> | null>(null);
   if (messages.length === 0) return null;
   const unseen = messages.some((m) => m.acknowledgedAt === null);
+  const isNew = (m: HygCheckoutMessage) =>
+    m.acknowledgedAt === null && onScreenAtPress !== null && !onScreenAtPress.has(m.messageId);
 
   const gotIt = async () => {
+    // Exactly what is rendered right now: the unseen ones the person can read.
+    const shown = messages.filter((m) => m.acknowledgedAt === null).map((m) => m.messageId);
+    if (shown.length === 0) return;
+    const onScreen = new Set(messages.map((m) => m.messageId));
     setBusy(true);
     setError(null);
     try {
-      const res = await acknowledgeHygieneMessages(office, handoffId);
+      const res = await acknowledgeHygieneMessages(office, handoffId, shown);
+      setOnScreenAtPress(onScreen);
       onAcknowledged(res.messages);
     } catch (e) {
       setError(tcErrorMessage(e));
@@ -119,7 +131,16 @@ export function FromHygieneBlock({
             className={cn("text-sm", m.acknowledgedAt ? "text-muted-foreground" : "text-foreground")}
             data-testid="checkout-from-hygiene-message"
             data-seen={m.acknowledgedAt ? "true" : "false"}
+            data-new={isNew(m) ? "true" : "false"}
           >
+            {isNew(m) && (
+              <Badge
+                className="mb-1 border-sky-800 bg-sky-600 text-white hover:bg-sky-600 dark:border-sky-300 dark:bg-sky-400 dark:text-black dark:hover:bg-sky-400"
+                data-testid="checkout-from-hygiene-new"
+              >
+                New
+              </Badge>
+            )}
             <p className="whitespace-pre-wrap break-words">{m.body}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {m.authorName} · {checkoutClock(m.createdAt)}

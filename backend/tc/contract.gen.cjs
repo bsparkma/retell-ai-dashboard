@@ -14884,6 +14884,7 @@ __export(contract_entry_exports, {
   FollowupSource: () => FollowupSource,
   FollowupStatus: () => FollowupStatus,
   FooterBlock: () => FooterBlock,
+  HYG_CHECKOUT_ACK_MAX: () => HYG_CHECKOUT_ACK_MAX,
   HYG_CHECKOUT_MESSAGE_EMPTY: () => HYG_CHECKOUT_MESSAGE_EMPTY,
   HYG_CHECKOUT_MESSAGE_MAX: () => HYG_CHECKOUT_MESSAGE_MAX,
   HYG_CHECKOUT_MESSAGE_TOO_LONG: () => HYG_CHECKOUT_MESSAGE_TOO_LONG,
@@ -18802,7 +18803,12 @@ var TcHygieneMessagesAckResponse = import_zod12.z.object({
   acknowledged: import_zod12.z.number().int().min(0),
   messages: import_zod12.z.array(HygCheckoutMessage)
 });
-var TcHygieneMessagesAckRequest = import_zod12.z.object({}).strict();
+var HYG_CHECKOUT_ACK_MAX = 50;
+var TcHygieneMessagesAckRequest = import_zod12.z.object({
+  messageIds: import_zod12.z.array(import_zod12.z.string().uuid({ message: "Each message id must be a UUID" })).min(1, { message: "Name at least one message" }).max(HYG_CHECKOUT_ACK_MAX, { message: `Name at most ${HYG_CHECKOUT_ACK_MAX} messages` }).refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
+    message: "A message id may appear only once"
+  })
+}).strict();
 function hygieneMessagePillLabel(count) {
   return count > 1 ? `Message from hygiene (${count})` : "Message from hygiene";
 }
@@ -21787,6 +21793,7 @@ function odToothText(tooth) {
   FollowupSource,
   FollowupStatus,
   FooterBlock,
+  HYG_CHECKOUT_ACK_MAX,
   HYG_CHECKOUT_MESSAGE_EMPTY,
   HYG_CHECKOUT_MESSAGE_MAX,
   HYG_CHECKOUT_MESSAGE_TOO_LONG,

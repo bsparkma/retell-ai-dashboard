@@ -95,11 +95,22 @@ export async function getCheckoutHygieneMessages(office: OfficeId, handoffId: st
   ).messages;
 }
 
-/** "Got it": every unacknowledged message from hygiene on this card is seen. Idempotent. */
-export async function acknowledgeHygieneMessages(office: OfficeId, handoffId: string): Promise<TcHygieneMessagesAck> {
+/**
+ * "Got it": exactly these messages (the unseen ones on screen) are seen. The
+ * server ignores any id that is not this card's; idempotent.
+ */
+export async function acknowledgeHygieneMessages(
+  office: OfficeId,
+  handoffId: string,
+  messageIds: string[],
+): Promise<TcHygieneMessagesAck> {
   return parse(
     TcHygieneMessagesAckResponse,
-    await tcRequest<unknown>(`/tc/checkout/${handoffId}/hygiene-messages/acknowledge`, { office, method: "POST", body: {} }),
+    await tcRequest<unknown>(`/tc/checkout/${handoffId}/hygiene-messages/acknowledge`, {
+      office,
+      method: "POST",
+      body: { messageIds },
+    }),
   );
 }
 

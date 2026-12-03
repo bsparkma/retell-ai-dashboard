@@ -43,6 +43,8 @@ const { state, toastMock } = vi.hoisted(() => ({
     messages: [] as HygCheckoutMessage[],
     acks: [] as unknown[][],
     ackFail: false,
+    /** A message the hygienist commits while "Got it" is in flight (never on screen). */
+    arrivesMidPress: null as HygCheckoutMessage | null,
     slow: null as null | ((id: string) => Promise<HygCheckoutMessage[]>),
   },
 }));
@@ -62,11 +64,17 @@ vi.mock("@/features/tc/checkout/checkoutApi", () => ({
   })),
   getCheckoutHandoff: vi.fn(async (_office: string, id: string) => state.rows.find((r) => r.handoffId === id)),
   getCheckoutHygieneMessages: vi.fn(async (_o: string, id: string) => (state.slow ? state.slow(id) : state.messages)),
-  acknowledgeHygieneMessages: vi.fn(async (office: string, id: string) => {
-    state.acks.push([office, id]);
+  // The server's rule: only the ids sent, and only while unseen.
+  acknowledgeHygieneMessages: vi.fn(async (office: string, id: string, messageIds: string[]) => {
+    state.acks.push([office, id, messageIds]);
     if (state.ackFail) throw new Error("Could not reach CareIN");
-    const n = state.messages.filter((m) => m.acknowledgedAt === null).length;
-    state.messages = state.messages.map((m) => (m.acknowledgedAt ? m : { ...m, acknowledgedAt: SEEN_AT, acknowledgedBy: "tc@carein.ai" }));
+    if (state.arrivesMidPress) {
+      state.messages = [state.arrivesMidPress, ...state.messages];
+      state.arrivesMidPress = null;
+    }
+    const hit = (m: HygCheckoutMessage) => m.acknowledgedAt === null && messageIds.includes(m.messageId);
+    const n = state.messages.filter(hit).length;
+    state.messages = state.messages.map((m) => (hit(m) ? { ...m, acknowledgedAt: SEEN_AT, acknowledgedBy: "tc@carein.ai" } : m));
     return { success: true, acknowledged: n, messages: state.messages };
   }),
   claimCheckout: vi.fn(),
@@ -149,6 +157,7 @@ beforeEach(() => {
   state.messages = [];
   state.acks = [];
   state.ackFail = false;
+  state.arrivesMidPress = null;
   state.slow = null;
   toastMock.mockClear();
   toastMock.success.mockClear();
@@ -238,7 +247,7 @@ describe('"From hygiene" on the patient\'s Checkout page', () => {
     renderLayout();
     fireEvent.click(await screen.findByTestId("checkout-from-hygiene-ack"));
     await waitFor(() => expect(screen.queryByTestId("checkout-from-hygiene-ack")).toBeNull());
-    expect(state.acks).toEqual([["roland", ID_A]]);
+    expect(state.acks).toEqual([["roland", ID_A, ["7b000000-0000-4000-8000-0000000000b1"]]]);
     const block = screen.getByTestId("checkout-from-hygiene");
     expect(block.getAttribute("data-unacknowledged")).toBe("false");
     expect(within(block).getByTestId("checkout-from-hygiene-message").getAttribute("data-seen")).toBe("true");
@@ -246,6 +255,44 @@ describe('"From hygiene" on the patient\'s Checkout page', () => {
     const rail = screen.getByTestId("workup-rail");
     expect(within(rail).getByTestId("checkout-hygiene-message-pill").getAttribute("data-unacknowledged")).toBe("false");
     expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it('"Got it" sends exactly the unseen ids on screen; one that arrived mid-press shows New and highlighted, Got it stays, the pill stays prominent', async () => {
+    const SEEN = message({ messageId: "7b000000-0000-4000-8000-0000000000b0", body: "Synthetic: seen earlier", acknowledgedAt: SEEN_AT, acknowledgedBy: "tc@carein.ai" });
+    const SHOWN = message({ body: "Synthetic: on screen" });
+    const LATE = message({ messageId: "7b000000-0000-4000-8000-0000000000b9", body: "Synthetic: arrived mid-press", createdAt: "2026-12-01T21:49:00.000Z" });
+    state.rows = [handoff()];
+    state.counts = { [ID_A]: { unacknowledged: 1, total: 2 } };
+    state.messages = [SHOWN, SEEN];
+    state.arrivesMidPress = LATE;
+    renderLayout();
+    fireEvent.click(await screen.findByTestId("checkout-from-hygiene-ack"));
+    await waitFor(() => expect(screen.getAllByTestId("checkout-from-hygiene-message")).toHaveLength(3));
+    // Only the unseen one on screen was named — not the seen one, not the late one.
+    expect(state.acks).toEqual([["roland", ID_A, [SHOWN.messageId]]]);
+
+    const block = screen.getByTestId("checkout-from-hygiene");
+    const byBody = (b: string) =>
+      within(block).getAllByTestId("checkout-from-hygiene-message").find((li) => li.textContent?.includes(b))!;
+    const late = byBody("Synthetic: arrived mid-press");
+    expect(late.getAttribute("data-seen")).toBe("false");
+    expect(late.getAttribute("data-new")).toBe("true");
+    expect(within(late).getByTestId("checkout-from-hygiene-new").textContent).toBe("New");
+    expect(byBody("Synthetic: on screen").getAttribute("data-seen")).toBe("true");
+    expect(byBody("Synthetic: on screen").getAttribute("data-new")).toBe("false");
+    expect(byBody("Synthetic: seen earlier").getAttribute("data-new")).toBe("false");
+    expect(block.getAttribute("data-unacknowledged")).toBe("true");
+    const rail = screen.getByTestId("workup-rail");
+    const pill = within(rail).getByTestId("checkout-hygiene-message-pill");
+    expect(pill.getAttribute("data-unacknowledged")).toBe("true");
+    expect(pill.textContent).toBe("Message from hygiene");
+
+    // Pressed again: now it is on screen, so it — and only it — is named.
+    fireEvent.click(screen.getByTestId("checkout-from-hygiene-ack"));
+    await waitFor(() => expect(screen.queryByTestId("checkout-from-hygiene-ack")).toBeNull());
+    expect(state.acks[1]).toEqual(["roland", ID_A, [LATE.messageId]]);
+    expect(screen.queryByTestId("checkout-from-hygiene-new")).toBeNull();
+    expect(within(rail).getByTestId("checkout-hygiene-message-pill").getAttribute("data-unacknowledged")).toBe("false");
   });
 
   it("no messages: no block at all (the workup is the top panel)", async () => {

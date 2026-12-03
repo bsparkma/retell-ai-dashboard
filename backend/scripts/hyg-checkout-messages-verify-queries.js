@@ -15,7 +15,10 @@
  *       messagesForCard for a hygiene card (source key) and a schedule card
  *       (origin_apt_num → hyg_visit, apt_num = ANY($2)), authorNames against
  *       the real hyg_staff roster;
- *     - acknowledgeForVisits stamps both columns once; a second call
+ *     - acknowledgeForVisits stamps ONLY the named ids that are on these
+ *       visits, in this office, and unseen (message_id = ANY($5) typed by
+ *       Postgres): an id from the other office, from nowhere, or a message
+ *       not named is left alone; a second call with the same ids
  *       acknowledges nothing;
  *     - CHECKs: empty, blank and 1001-character bodies, a bad office, ack
  *       half-set (either way) — all refused; 1000 characters accepted;
@@ -176,13 +179,34 @@ async function partA(client) {
       assert.equal(names.size, 0);
     });
 
-    await step('acknowledgeForVisits: stamps both columns once; a second call acknowledges nothing and keeps the first', async () => {
-      assert.equal(await store.acknowledgeForVisits(client, { office: 'valley', visitIds: [visitId], actor: CHECKOUT, at: ACK_AT }), 0);
-      assert.equal(await store.acknowledgeForVisits(client, { office: 'roland', visitIds: [visitId], actor: CHECKOUT, at: ACK_AT }), 2);
-      assert.equal(
-        await store.acknowledgeForVisits(client, { office: 'roland', visitIds: [visitId], actor: 'someone.else@fixture.invalid', at: AT }),
-        0
-      );
+    await step('acknowledgeForVisits: only the named ids on these visits in this office, unseen (message_id = ANY typed by Postgres); a second call acknowledges nothing', async () => {
+      const valleyMsg = await store.insertMessage(client, {
+        office: 'valley',
+        visitId: valleyVisitId,
+        aptNum: APT,
+        authorEmail: ACTOR,
+        body: 'Synthetic valley',
+        at: AT,
+      });
+      const [two, one] = (await store.listForVisits(client, 'roland', [visitId])).map((r) => String(r.message_id));
+      assert.equal(one, String(first));
+      const ackAs = (office, visitIds, messageIds, actor = CHECKOUT, at = ACK_AT) =>
+        store.acknowledgeForVisits(client, { office, visitIds, messageIds, actor, at });
+      // The other office's id, an id from nowhere, or this office's id under the other office: nothing.
+      assert.equal(await ackAs('roland', [visitId], [valleyMsg, randomUUID()]), 0);
+      assert.equal(await ackAs('valley', [visitId], [one, two]), 0);
+      assert.equal(await ackAs('valley', [valleyVisitId], [one, two]), 0);
+      assert.equal(await ackAs('roland', [visitId], []), 0, 'no ids, no update');
+      // One named: one stamped; the unnamed one stays unseen.
+      assert.equal(await ackAs('roland', [visitId], [one]), 1);
+      const mid = Object.fromEntries((await store.listForVisits(client, 'roland', [visitId])).map((r) => [String(r.message_id), r.acknowledged_at]));
+      assert.ok(mid[one] !== null && mid[two] === null, 'the message nobody named stays unseen');
+      // The same ids again: nothing. Mixed with foreign ids: only this card's unseen one.
+      assert.equal(await ackAs('roland', [visitId], [one]), 0);
+      assert.equal(await ackAs('roland', [visitId], [valleyMsg, two, one, randomUUID()]), 1);
+      assert.equal(await ackAs('roland', [visitId], [one, two], 'someone.else@fixture.invalid', AT), 0);
+      const valleyRow = (await store.listForVisits(client, 'valley', [valleyVisitId]))[0];
+      assert.equal(valleyRow.acknowledged_at, null, "the other office's message is untouched");
       const rows = await store.listForVisits(client, 'roland', [visitId]);
       for (const r of rows) {
         assert.equal(r.acknowledged_by, CHECKOUT);
@@ -227,7 +251,10 @@ async function partA(client) {
         await client.query(`SET LOCAL ROLE ${APP_ROLE}`);
         const id = await store.insertMessage(client, { office: 'roland', visitId, aptNum: APT, authorEmail: ACTOR, body: 'Synthetic as app', at: AT });
         assert.equal((await store.listForVisits(client, 'roland', [visitId])).some((r) => String(r.message_id) === id), true);
-        assert.equal(await store.acknowledgeForVisits(client, { office: 'roland', visitIds: [visitId], actor: CHECKOUT, at: ACK_AT }), 2, 'this one and the 1000-character row the CHECK step accepted');
+        const unseen = (await store.listForVisits(client, 'roland', [visitId])).filter((r) => r.acknowledged_at === null).map((r) => String(r.message_id));
+        assert.equal(unseen.length, 2, 'this one and the 1000-character row the CHECK step accepted');
+        assert.equal(await store.acknowledgeForVisits(client, { office: 'roland', visitIds: [visitId], messageIds: [id], actor: CHECKOUT, at: ACK_AT }), 1);
+        assert.equal(await store.acknowledgeForVisits(client, { office: 'roland', visitIds: [visitId], messageIds: unseen, actor: CHECKOUT, at: ACK_AT }), 1);
         for (const [col, val] of [
           ['body', 'rewritten'],
           ['author_email', 'other@fixture.invalid'],

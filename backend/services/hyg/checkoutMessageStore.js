@@ -122,20 +122,29 @@ async function listForVisits(q, office, visitIds) {
 }
 
 /**
- * Acknowledge every unacknowledged message on these visits. Conditional on
- * `acknowledged_at IS NULL`, so a second press acknowledges nothing and an
- * acknowledged message keeps its first time and person (the trigger insists).
+ * Acknowledge the messages "Got it" was pressed on, and only those: a row is
+ * stamped only when its message_id is one of `messageIds` AND it belongs to
+ * one of this card's `visitIds` in this `office` AND it is still
+ * unacknowledged — all three in the one UPDATE's WHERE. An id from another
+ * card, another office or nowhere matches no row: it changes nothing and the
+ * caller learns nothing from it. A message committed after the page was read
+ * was never on screen, so its id was never sent and it stays unseen. A second
+ * press acknowledges nothing, and an acknowledged message keeps its first
+ * time and person (the trigger insists).
  *
+ * @param {{ query: Function }} q
+ * @param {{ office: string, visitIds: string[], messageIds: string[], actor: string, at: string }} args
  * @returns {Promise<number>} how many were acknowledged now
  */
-async function acknowledgeForVisits(q, { office, visitIds, actor, at }) {
-  const ids = [...new Set(visitIds.map(String))].filter((id) => UUID_RE.test(id));
-  if (ids.length === 0) return 0;
+async function acknowledgeForVisits(q, { office, visitIds, messageIds, actor, at }) {
+  const visits = [...new Set(visitIds.map(String))].filter((id) => UUID_RE.test(id));
+  const shown = [...new Set((messageIds || []).map(String))].filter((id) => UUID_RE.test(id));
+  if (visits.length === 0 || shown.length === 0) return 0;
   const res = await q.query(
     `UPDATE ${TABLE} SET acknowledged_at = $3, acknowledged_by = $4
-      WHERE office_id = $1 AND visit_id = ANY($2) AND acknowledged_at IS NULL
+      WHERE office_id = $1 AND visit_id = ANY($2) AND message_id = ANY($5) AND acknowledged_at IS NULL
       RETURNING message_id`,
-    [office, ids, at, actor]
+    [office, visits, at, actor, shown]
   );
   return res.rowCount;
 }
