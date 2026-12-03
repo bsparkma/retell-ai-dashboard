@@ -45,7 +45,8 @@ import {
   type NoteField,
   type VisitType,
 } from "@shared/hyg/noteTemplates";
-import { effectiveLines, isDraftFor } from "@shared/hyg/noteTemplateData";
+import { effectiveLines, isDraftFor, isEditableVisitType } from "@shared/hyg/noteTemplateData";
+import { noteTemplatesHref } from "@/features/hyg/noteTemplates/paths";
 import type { NoteTemplateMap } from "@/features/hyg/api";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -245,6 +246,8 @@ export function VisitNoteFields({
   suggestion,
   onChange,
   templates,
+  templatesFailed = false,
+  templateEditorOffice = null,
 }: {
   slip: HygSlip;
   /** This office's supervising doctors, from the server. Never a constant. */
@@ -259,6 +262,18 @@ export function VisitNoteFields({
    * staged note from the real template regardless.
    */
   templates?: NoteTemplateMap | null;
+  /**
+   * TE-2: the office's templates could NOT be loaded (not merely "still
+   * loading"). The form then says its fields may not match the note instead of
+   * quietly showing CareIN's. The server's refusal rules are unchanged.
+   */
+  templatesFailed?: boolean;
+  /**
+   * TE-2: the office whose template editor this person may open (the server
+   * said canEdit), or null/absent for none. Offers "Edit this template", in a
+   * NEW tab so the visit she is on is not lost.
+   */
+  templateEditorOffice?: string | null;
 }) {
   const set = <K extends keyof HygSlip>(key: K, value: HygSlip[K]) =>
     onChange({ ...slip, [key]: value });
@@ -295,9 +310,33 @@ export function VisitNoteFields({
 
   return (
     <section className="space-y-4" data-testid="hyg-note-fields">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-        The clinic note
-      </h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          The clinic note
+        </h2>
+        {templateEditorOffice && visitType !== null && isEditableVisitType(visitType) ? (
+          <a
+            href={noteTemplatesHref(templateEditorOffice, visitType)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs text-primary underline-offset-2 hover:underline"
+            data-testid="hyg-note-edit-template"
+          >
+            Edit this template <span className="sr-only">(opens in a new tab)</span>
+          </a>
+        ) : null}
+      </div>
+
+      {templatesFailed ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+          data-testid="hyg-note-templates-failed"
+        >
+          This office&rsquo;s note template could not be loaded. The fields below may not match the note. Reload before
+          staging.
+        </p>
+      ) : null}
 
       <div className="space-y-1.5" data-testid="hyg-note-visit-type">
         <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

@@ -24,7 +24,8 @@
  *     replaced it, so there is no page to link to.
  *   - The hygiene pilot switch as its own card. It (MT-2c, ruling A) lives on
  *     the Office settings card with the TC per-office switches. Hygiene's one
- *     card is "Hygiene note wording" (HN-1).
+ *     cards are "Hygiene note wording" (HN-1) and "Hygiene note templates"
+ *     (TE-2).
  * The RCM cards are not links: they are RcmPostingSettingsCard and
  * RcmShadowComparisonCard, rendered in place by Admin.tsx, and each hides
  * itself without `rcm.settings`.
@@ -153,6 +154,20 @@ export const HUB_CARDS: readonly HubCard[] = [
     title: "Hygiene note wording",
     detail: "Optional wording per Done-today item, added to the visit note when it is ticked. Per office",
     module: "hyg",
+  },
+  {
+    // TE-2: the note template editor. It lives under /hyg (hyg.read, so a
+    // hygienist holding the per-user grant can reach it too), so the card
+    // checks that route like the TC cards do.
+    id: "hyg-note-templates",
+    group: "module",
+    subgroup: "Hygiene",
+    href: "/hyg/note-templates",
+    icon: FileText,
+    title: "Hygiene note templates",
+    detail: "The lines each visit type's note is made from, per office: wording, order and spacing, with every version kept",
+    module: "hyg",
+    checkRoute: true,
   },
   {
     id: "agents",

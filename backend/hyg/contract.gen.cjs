@@ -14949,6 +14949,8 @@ __export(contract_entry_exports, {
   NoteTemplateRestoreRequestSchema: () => NoteTemplateRestoreRequestSchema,
   NoteTemplateSaveRequestSchema: () => NoteTemplateSaveRequestSchema,
   NoteTemplateVersionSchema: () => NoteTemplateVersionSchema,
+  NoteTemplateVersionsResponseSchema: () => NoteTemplateVersionsResponseSchema,
+  NoteTemplateWriteResponseSchema: () => NoteTemplateWriteResponseSchema,
   NoteTemplatesResponseSchema: () => NoteTemplatesResponseSchema,
   OD_SECONDS_PER_REQUEST: () => OD_SECONDS_PER_REQUEST,
   OFFICE_TIME_ZONE: () => OFFICE_TIME_ZONE,
@@ -15019,6 +15021,7 @@ __export(contract_entry_exports, {
   PERIO_UPPER_TEETH: () => PERIO_UPPER_TEETH,
   PRIMARY_OFFSET: () => PRIMARY_OFFSET,
   PROMPT_ONLY_CONTROLS: () => PROMPT_ONLY_CONTROLS,
+  PROPHY_PROCEDURE: () => PROPHY_PROCEDURE,
   PerioArchPathSchema: () => PerioArchPathSchema,
   PerioArchPlanSchema: () => PerioArchPlanSchema,
   PerioArchStringFieldSchema: () => PerioArchStringFieldSchema,
@@ -19151,6 +19154,19 @@ var NoteTemplateVersionSchema = import_zod11.z.object({
   createdAt: import_zod11.z.string(),
   createdBy: import_zod11.z.string()
 }).strict();
+var NoteTemplateVersionsResponseSchema = import_zod11.z.object({
+  success: import_zod11.z.literal(true),
+  office: OfficeKeySchema2,
+  visitType: VisitTypeSchema,
+  versions: import_zod11.z.array(NoteTemplateVersionSchema)
+}).strict();
+var NoteTemplateWriteResponseSchema = import_zod11.z.object({
+  success: import_zod11.z.literal(true),
+  office: OfficeKeySchema2,
+  targetOffice: OfficeKeySchema2.optional(),
+  version: import_zod11.z.number().int().positive(),
+  template: EffectiveNoteTemplateSchema
+}).strict();
 var NoteTemplateSaveRequestSchema = import_zod11.z.object({ lines: NoteTemplateLinesSchema, baseVersion: import_zod11.z.number().int().positive().nullable().optional() }).strict();
 var NOTE_TEMPLATE_CHANGED = "NOTE_TEMPLATE_CHANGED";
 var NoteTemplateRestoreRequestSchema = import_zod11.z.object({ version: import_zod11.z.number().int().positive() }).strict();
@@ -19302,6 +19318,8 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   NoteTemplateRestoreRequestSchema,
   NoteTemplateSaveRequestSchema,
   NoteTemplateVersionSchema,
+  NoteTemplateVersionsResponseSchema,
+  NoteTemplateWriteResponseSchema,
   NoteTemplatesResponseSchema,
   OD_SECONDS_PER_REQUEST,
   OFFICE_TIME_ZONE,
@@ -19372,6 +19390,7 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   PERIO_UPPER_TEETH,
   PRIMARY_OFFSET,
   PROMPT_ONLY_CONTROLS,
+  PROPHY_PROCEDURE,
   PerioArchPathSchema,
   PerioArchPlanSchema,
   PerioArchStringFieldSchema,

@@ -72,6 +72,7 @@ import TcGuide from "./pages/tc/TcGuide";
 import HygDay from "./pages/hyg/HygDay";
 import HygVisit from "./pages/hyg/HygVisit";
 import HygPerio from "./pages/hyg/HygPerio";
+import HygNoteTemplates from "./pages/hyg/HygNoteTemplates";
 import FeesImports from "./pages/fees/FeesImports";
 import FeesImportDetail from "./pages/fees/FeesImportDetail";
 import TcReports from "./pages/tc/TcReports";
@@ -214,6 +215,10 @@ export function Router() {
           <Redirect to="/hyg/day" replace />
         </Route>
         <Route path="/hyg/day" component={HygDay} />
+        {/* TE-2: the note template editor. Under /hyg, so hyg.read opens it
+            (admin, office, hygiene) and the page itself is read-only without
+            the server's canEdit. Links and an Administration card; no nav tab. */}
+        <Route path="/hyg/note-templates" component={HygNoteTemplates} />
         {/* The perio chart (H4 slice 10), reached from the visit's tray. Above
             the visit route so the longer path is matched first. */}
         <Route path="/hyg/visit/:aptNum/perio" component={HygPerio} />

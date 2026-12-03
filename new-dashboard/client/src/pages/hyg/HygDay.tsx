@@ -64,6 +64,7 @@ import {
   Columns3,
   Info,
   List,
+  PenLine,
   PlugZap,
   RefreshCw,
   UserX,
@@ -85,7 +86,10 @@ import {
   fetchDayProgress,
   HygApiError,
   HYG_OFFICE_LABELS,
+  loadNoteTemplates,
 } from "@/features/hyg/api";
+import { noteTemplatesHref } from "@/features/hyg/noteTemplates/paths";
+import { Link } from "wouter";
 import {
   byStartTime,
   columnLabel,
@@ -715,6 +719,20 @@ export default function HygDay() {
   const office: OfficeId | null =
     selection !== ALL_OFFICES && isOfficeId(selection) ? selection : null;
 
+  // TE-2: "Edit note templates" is offered only when the SERVER says this
+  // person may edit this office's templates (admin, or the per-user grant).
+  // A failed or pending read offers nothing; the day itself never waits on it.
+  const [canEditTemplates, setCanEditTemplates] = useState(false);
+  useEffect(() => {
+    setCanEditTemplates(false);
+    if (office === null) return undefined;
+    const abort = new AbortController();
+    void loadNoteTemplates(office, abort.signal).then((res) => {
+      if (!abort.signal.aborted) setCanEditTemplates(res.status === "loaded" && res.canEdit);
+    });
+    return () => abort.abort();
+  }, [office]);
+
   useEffect(() => {
     if (office === null) return;
     const abort = new AbortController();
@@ -991,6 +1009,15 @@ export default function HygDay() {
             {formatDayHeading(state.kind === "ready" ? state.day.date : date)}
             {office ? ` · ${officeName}` : ""}
           </p>
+          {office && canEditTemplates ? (
+            <Link
+              href={noteTemplatesHref(office)}
+              className="mt-1 inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline"
+              data-testid="hyg-day-edit-templates"
+            >
+              <PenLine size={12} aria-hidden /> Edit note templates
+            </Link>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2">

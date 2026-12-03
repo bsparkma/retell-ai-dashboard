@@ -418,6 +418,33 @@ export const NoteTemplateVersionSchema = z
   .strict();
 export type NoteTemplateVersion = z.infer<typeof NoteTemplateVersionSchema>;
 
+/** GET /note-templates/:visitType/versions — newest first. */
+export const NoteTemplateVersionsResponseSchema = z
+  .object({
+    success: z.literal(true),
+    office: OfficeKeySchema,
+    visitType: VisitTypeSchema,
+    versions: z.array(NoteTemplateVersionSchema),
+  })
+  .strict();
+export type NoteTemplateVersionsResponse = z.infer<typeof NoteTemplateVersionsResponseSchema>;
+
+/**
+ * Every write's answer (save / restore / reset / copy): the new version and the
+ * effective template AS READ BACK. On a copy, `template` is the TARGET office's
+ * and `targetOffice` names it; `office` is always the request's own office.
+ */
+export const NoteTemplateWriteResponseSchema = z
+  .object({
+    success: z.literal(true),
+    office: OfficeKeySchema,
+    targetOffice: OfficeKeySchema.optional(),
+    version: z.number().int().positive(),
+    template: EffectiveNoteTemplateSchema,
+  })
+  .strict();
+export type NoteTemplateWriteResponse = z.infer<typeof NoteTemplateWriteResponseSchema>;
+
 /**
  * POST /note-templates/:visitType — the lines, and nothing else (never an
  * office or a user).
