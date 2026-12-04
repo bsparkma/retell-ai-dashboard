@@ -185,14 +185,11 @@ function visitTypeLabel(visitType) {
  * staging route for the office it derived from the visit — never from a
  * request. Absent or empty, the note is byte-identical to before they existed.
  *
- * Everything here is a straight read of the stored slip. The RENDERER lives in
- * the shared contract (`shared/hyg/noteTemplates.ts`) rather than in this file
- * because the FORM generates its chip rows from the same templates — one
- * definition, so a row she can fill in is a row the note prints.
- *
- * `recallMonths` is the slip's own next-visit interval and is NOT defaulted to
- * the template's hardcoded six. An interval nobody set is a sentence nobody
- * said.
+ * Everything here is a straight read of the stored slip (noteSlipReads, below).
+ * The RENDERER lives in the shared contract (`shared/hyg/noteTemplates.ts`)
+ * rather than in this file because the FORM generates its chip rows from the
+ * same templates — one definition, so a row she can fill in is a row the note
+ * prints.
  *
  * TE-1: `template` is the office's EFFECTIVE template lines for this visit
  * type (noteTemplateStore.effectiveTemplate, already validated), or undefined
@@ -205,8 +202,39 @@ function visitTypeLabel(visitType) {
  */
 function noteTemplateLines(visit, officeNoteLines, template) {
   const slip = visit.slip || {};
-  const next = slip.nextVisit || {};
   return contract.renderVisitNote({
+    // Every slip answer the template note prints, from ONE function — the same
+    // one noteFieldsDigest hashes, so what is rendered and what is checked for
+    // currency cannot drift apart.
+    ...noteSlipReads(slip),
+    officeNoteLines: Array.isArray(officeNoteLines) ? officeNoteLines : [],
+    // HN-2: printed last, after the template and the office lines.
+    additionalNotes: typeof slip.additionalNotes === 'string' ? slip.additionalNotes : '',
+    // TE-1: only an OFFICE template is passed; absent = NOTE_TEMPLATES, exactly as before.
+    ...(Array.isArray(template) ? { template } : {}),
+  });
+}
+
+/**
+ * What the TEMPLATE note reads from the slip, with the defaults the renderer
+ * is given — everything except the three things that carry their own currency
+ * check (the Additional notes box, the office template, and the medical-history
+ * line the composer splices in) and the office's own note lines.
+ *
+ * ONE DEFINITION, TWO READERS: noteTemplateLines spreads this into
+ * renderVisitNote, and noteFieldsDigest hashes it. A slip answer the note is
+ * taught to print is added HERE, and is then checked for currency without
+ * anybody remembering to.
+ *
+ * `recallMonths` is the slip's own next-visit interval and is NOT defaulted to
+ * the template's hardcoded six. An interval nobody set is a sentence nobody
+ * said.
+ *
+ * @param {Record<string, any>} slip
+ */
+function noteSlipReads(slip) {
+  const next = slip.nextVisit || {};
+  return {
     visitType: slip.visitType,
     fields: slip.noteFields || {},
     // The slip has ONE box for what the patient came in about, and the
@@ -225,12 +253,7 @@ function noteTemplateLines(visit, officeNoteLines, template) {
     srpQuads: Array.isArray(slip.srpQuads) ? slip.srpQuads : [],
     // '' unless PAs is picked — the one predicate every surface shares.
     paDetails: contract.paDetailsText(slip),
-    officeNoteLines: Array.isArray(officeNoteLines) ? officeNoteLines : [],
-    // HN-2: printed last, after the template and the office lines.
-    additionalNotes: typeof slip.additionalNotes === 'string' ? slip.additionalNotes : '',
-    // TE-1: only an OFFICE template is passed; absent = NOTE_TEMPLATES, exactly as before.
-    ...(Array.isArray(template) ? { template } : {}),
-  });
+  };
 }
 
 /**
@@ -545,9 +568,8 @@ function existingTxDigest(kind, existingTx) {
 
 /**
  * The digest of the medical-history line a note PRINTS, or null when it prints
- * none (checkout v2). The note's ONLY slip-field currency check: every other
- * slip field still keeps the words it was staged with until it is staged again
- * — the general fix is a separate item, deliberately not this one.
+ * none (checkout v2). It keeps its own digest and its own reason; the note's
+ * other slip answers are checked by noteFieldsDigest, below.
  * @param {Record<string, any>|undefined} slip
  * @returns {string|null}
  */
@@ -555,6 +577,123 @@ function medicalHistoryDigest(slip) {
   const printed = contract.medicalHistoryLine(slip ? slip.medicalHistory : null);
   if (!printed) return null;
   return crypto.createHash('sha256').update(line(printed)).digest('hex');
+}
+
+/**
+ * A value in ONE spelling: object keys sorted, every string OD-safe as the note
+ * would print it, `undefined` as null. So the same answers always hash the
+ * same, whatever order a client or a jsonb column hands the keys back in.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function canonical(value) {
+  if (typeof value === 'string') return line(value);
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])])
+    );
+  }
+  return value === undefined ? null : value;
+}
+
+/**
+ * The graded rows that say something, as the note reads them: the picked
+ * options and the trimmed detail. A row nobody answered — absent, or present
+ * and empty, which a touched-then-cleared row is — is left out, because both
+ * print the same blank.
+ *
+ * Every answered row is kept, not only the ones this visit type's template
+ * names: an office template can name any of them, and the typed-name block
+ * reads the examining doctor (`drs`) off the same record.
+ * @param {Record<string, any>} fields
+ */
+function answeredNoteFields(fields) {
+  /** @type {[string, { grades: string[], detail: string }][]} */
+  const answered = [];
+  for (const [id, field] of Object.entries(fields || {})) {
+    const grades = field && Array.isArray(field.grades) ? field.grades : [];
+    const detail = field && typeof field.detail === 'string' ? field.detail.trim() : '';
+    if (grades.length > 0 || detail !== '') answered.push([id, { grades, detail }]);
+  }
+  return Object.fromEntries(answered);
+}
+
+/**
+ * The digest of WHAT THE NOTE READS FROM THE SLIP — the visit type and every
+ * ordinary answer the note prints. Stored on the staged note's payload, and
+ * compared by existingTxStale.staleReason when the visit is read and again at
+ * the send: an answer saved after the note was staged makes it "Out of date"
+ * (reason `note_fields`) and the send refuses PREVIEW_CHANGED, writing nothing,
+ * instead of sending the words she approved without her later edit.
+ *
+ * ONE FUNCTION. The composer calls it at stage time and the staleness check
+ * calls it at read and at send, over the same stored slip — so the two cannot
+ * disagree about what "the same answers" means.
+ *
+ * WHAT IS IN IT — by construction, not by a second list:
+ *   a visit type picked   noteSlipReads(slip), the exact object the template
+ *                         renderer is given: visit type, graded rows, patient
+ *                         concerns, findings, RTC, Done-today picks, X-ray
+ *                         types, PA details (only while PAs is picked),
+ *                         products dispensed, the recall interval, perio chart
+ *                         updated, SRP quads.
+ *   no visit type         slipLines(visit), the generic note's own lines.
+ * A slip answer either note is taught to print later is therefore covered the
+ * day it prints.
+ *
+ * WHAT IS NOT, ON PURPOSE:
+ *   - existing treatment, the medical-history answer, the Additional notes box
+ *     and the office template: each has its own digest or ref, and its own
+ *     reason, above;
+ *   - the office's own note lines (HN-1): a setting changed after staging never
+ *     re-renders a staged note. Which lines a visit FIRES is in here, because
+ *     the Done-today picks are;
+ *   - anything the note does not print: the ortho screening, collect at
+ *     checkout, the records, and whether the visit type was suggested or chosen.
+ *
+ * A FALSE "OUT OF DATE" IS PREFERRED TO A MISSED CHANGE, BUT A NO-OP IS NOT A
+ * CHANGE. With a visit type the digest is over the ANSWERS, not the rendered
+ * lines, so it does not depend on which template version or office lines were
+ * in force — and so an answer this visit type's template does not print still
+ * counts. It applies the renderer's own defaults: free text is trimmed, an
+ * empty graded row is no row, SRP quads are unique and ascending. Saving the
+ * same slip again gives the same digest.
+ *
+ * Always a digest, never null: "nothing answered" is itself a state the staged
+ * words were composed from. So a payload WITHOUT one can only be a row staged
+ * before this existed; the staleness check does not compare it, and it stays
+ * current for this reason (its twins' digests are still compared).
+ *
+ * @param {Record<string, any>|undefined|null} slip
+ * @returns {string}
+ */
+function noteFieldsDigest(slip) {
+  const s = slip || {};
+  let reads;
+  if (s.visitType) {
+    const { fields, chiefComplaint, findings, rtc, srpQuads, perioChartUpdated, ...rest } = noteSlipReads(s);
+    reads = {
+      // Everything else exactly as the renderer is given it — including any
+      // answer added to noteSlipReads after this was written.
+      ...rest,
+      fields: answeredNoteFields(fields),
+      // The renderer trims all three.
+      chiefComplaint: chiefComplaint.trim(),
+      findings: findings.trim(),
+      rtc: rtc.trim(),
+      // The renderer prints them unique and ascending.
+      srpQuads: [...new Set(srpQuads)].sort((a, b) => a - b),
+      // The renderer prints anything but yes/no as unanswered.
+      perioChartUpdated: perioChartUpdated === 'yes' || perioChartUpdated === 'no' ? perioChartUpdated : null,
+    };
+  } else {
+    // The generic note: its own lines are a pure function of the slip.
+    reads = { generic: slipLines({ slip: s }) };
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(canonical(reads))).digest('hex');
 }
 
 /**
@@ -721,6 +860,12 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
         // the payload it always did. existingTxStale compares it, so a template
         // saved between preview and send trips PREVIEW_CHANGED.
         ...(tpl.ref ? { noteTemplateRef: tpl.ref } : {}),
+        // Which slip answers these words were composed from — the visit type
+        // and every ordinary answer the note prints (noteFieldsDigest). ALWAYS
+        // present: a note with nothing answered was still composed from that.
+        // existingTxStale compares it, so an answer saved after staging reads
+        // as out of date and the send refuses PREVIEW_CHANGED.
+        noteFieldsDigest: noteFieldsDigest(slip),
       },
     };
   }
@@ -925,4 +1070,6 @@ module.exports = {
   medicalHistoryDigest,
   // HN-2.
   additionalNotesDigest,
+  // The note's ordinary slip answers.
+  noteFieldsDigest,
 };

@@ -116,7 +116,7 @@ test('medical history: it reaches the note; changing it marks the NOTE out of da
     assert.equal(note.preview[1], 'Medical history: reviewed, no changes');
     assert.equal(note.existingTxStale, false);
 
-    // Another slip field: nothing goes out of date (the general fix is separate).
+    // A slip field the template note does not print: nothing goes out of date.
     visit = await saveSlip(app, { ...visit.slip, frontDeskNote: 'Prefers mornings' });
     assert.equal(byKind(visit, 'note').existingTxStale, false);
     assert.equal(byKind(visit, 'router').existingTxStale, false);

@@ -26,9 +26,7 @@
  * CHECKOUT V2: TWO MORE REASONS, AND ONLY TWO
  * ═════════════════════════════════════════════════════════════════════════════
  *   medical_history  the NOTE prints the medical-history answer; its payload
- *                    carries `medicalHistoryDigest` of that one line. This is
- *                    the ONLY slip field a staged note is checked against —
- *                    the general slip-currency fix is a separate item.
+ *                    carries `medicalHistoryDigest` of that one line.
  *   handoff          the TC HANDOFF's preview now prints what TC receives (the
  *                    items, the existing answers, the records, the collect
  *                    list). It is checked by RECOMPOSING it from what is stored
@@ -46,7 +44,35 @@
  *                    PREVIEW_CHANGED rather than send words composed from a
  *                    template the office has since replaced. Checked only when
  *                    the caller passes the CURRENT ref (both callers do).
+ *   note_fields    the NOTE prints the slip's ordinary answers — the visit
+ *                    type, the graded rows, patient concerns, findings, RTC,
+ *                    Done today, X-rays and PA details, products, the recall
+ *                    interval, perio chart updated, SRP quads; on the generic
+ *                    note, every line of the slip. Its payload carries
+ *                    `noteFieldsDigest` (stagedWriteComposer.noteFieldsDigest,
+ *                    the one function that says what is in it). An answer
+ *                    saved after the note was staged makes it out of date, so
+ *                    the send refuses PREVIEW_CHANGED rather than send the
+ *                    words she approved without her later edit. A row staged
+ *                    before the digest existed carries none and stays current.
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
+ *
+ * ═════════════════════════════════════════════════════════════════════════════
+ * THE ORDER OF REASONS, AND WHY note_fields IS LAST
+ * ═════════════════════════════════════════════════════════════════════════════
+ * existing_tx, medical_history, additional_notes, note_template, note_fields.
+ * One reason is reported, the first that applies. `note_fields` was added after
+ * the other four and is checked after them, so every case that had a reason
+ * before it existed reports the SAME reason now; it is only ever the answer
+ * where the answer used to be "current". The five are independent — none of the
+ * other four changes the slip digest, and it changes none of theirs — so the
+ * order only decides which is named when two changed at once. Whichever is
+ * named, the remedy is the same: stage the note again.
+ *
+ * NOT COVERED, AND SAID SO: the ROUTER prints the same slip and the treatment
+ * identified today, and the NOTE prints the treatment identified today; neither
+ * is checked against those here. Only the existing-treatment answers are, for
+ * both. The TC handoff is checked whole (above).
  */
 
 const contract = require('../../hyg/contract.gen.cjs');
@@ -63,11 +89,12 @@ const STALE_STATES = Object.freeze(['Staged', 'Failed']);
  *
  * @param {{ kind: string, existingTxDigest: string|null, medicalHistoryDigest: string|null,
  *           additionalNotesDigest?: string|null, noteTemplateRef?: string|null,
+ *           noteFieldsDigest?: string|null,
  *           preview: string[] }} row  the stored row's digests and preview
  * @param {{ visit: Record<string, any>, existingTx: object, noteTemplateRef?: string|null }} ctx
  *   the visit as stored now (slip and items), existingTxStore.loadForSend's
  *   answer, and (TE-1) the CURRENT note template ref — currentNoteTemplateRef
- * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|null}
+ * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|'note_fields'|null}
  */
 function staleReason(row, { visit, existingTx, noteTemplateRef }) {
   if (row.kind === 'note' || row.kind === 'router') {
@@ -91,6 +118,18 @@ function staleReason(row, { visit, existingTx, noteTemplateRef }) {
       (row.noteTemplateRef || null) !== (noteTemplateRef || null)
     ) {
       return 'note_template';
+    }
+    // The slip's ordinary answers, the note only, and LAST (see the header). A
+    // row staged before this digest existed carries none and stays current —
+    // its words are still the words she approved, and nothing recorded which
+    // answers they were composed from.
+    if (
+      row.kind === 'note' &&
+      typeof row.noteFieldsDigest === 'string' &&
+      row.noteFieldsDigest !== '' &&
+      row.noteFieldsDigest !== composer.noteFieldsDigest(visit.slip)
+    ) {
+      return 'note_fields';
     }
     return null;
   }
@@ -143,7 +182,8 @@ async function staleKinds(pool, visit) {
     `SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,
             payload->>'medicalHistoryDigest' AS medical_history_digest,
             payload->>'additionalNotesDigest' AS additional_notes_digest,
-            payload->>'noteTemplateRef' AS note_template_ref
+            payload->>'noteTemplateRef' AS note_template_ref,
+            payload->>'noteFieldsDigest' AS note_fields_digest
        FROM hyg_staged_write
       WHERE visit_id = $1 AND office = $2 AND kind = ANY($3::text[]) AND state = ANY($4::text[])`,
     [visit.visitId, visit.office, CARRIER_KINDS, STALE_STATES]
@@ -168,6 +208,7 @@ async function staleKinds(pool, visit) {
         medicalHistoryDigest: typeof row.medical_history_digest === 'string' ? row.medical_history_digest : null,
         additionalNotesDigest: typeof row.additional_notes_digest === 'string' ? row.additional_notes_digest : null,
         noteTemplateRef: typeof row.note_template_ref === 'string' ? row.note_template_ref : null,
+        noteFieldsDigest: typeof row.note_fields_digest === 'string' ? row.note_fields_digest : null,
         preview: previews.get(row.kind) || [],
       },
       { visit, existingTx, noteTemplateRef }

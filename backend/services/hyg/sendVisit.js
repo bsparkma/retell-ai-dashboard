@@ -130,6 +130,10 @@ const PAYLOAD_SCHEMAS = {
       // TE-1: which office note template version composed it. Optional, so every
       // note staged before it (and every note on the shipped template) still sends.
       noteTemplateRef: contract.z.string().regex(/^[a-z0-9_]{1,40}:v[1-9][0-9]{0,8}$/).optional(),
+      // The digest of the slip answers it was composed from (the visit type and
+      // every ordinary answer the note prints). Optional, so every note staged
+      // before it still sends — and is treated as current, as its twins are.
+      noteFieldsDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .strict(),
   router: contract.z
@@ -342,6 +346,11 @@ async function sendSlip(row, payload, ctx) {
  * decides, existingTxStale.staleReason, which is also what the tray's "Out of
  * date" reads: the screen can never call current what this refuses.
  *
+ * AND THE NOTE'S ORDINARY SLIP ANSWERS (`note_fields`): the visit type, the
+ * graded rows, patient concerns, findings, RTC and the rest of what the note
+ * prints from the slip, by the digest on its payload. An answer saved after
+ * the note was staged refuses here, like the others, with nothing written.
+ *
  * @returns {Promise<{ ok: true } | { ok: false, code: string, error: string }>}
  */
 async function checkStagedCurrent(pool, { office, visit, rows }) {
@@ -361,6 +370,7 @@ async function checkStagedCurrent(pool, { office, visit, rows }) {
         medicalHistoryDigest: typeof payload.medicalHistoryDigest === 'string' ? payload.medicalHistoryDigest : null,
         additionalNotesDigest: typeof payload.additionalNotesDigest === 'string' ? payload.additionalNotesDigest : null,
         noteTemplateRef: typeof payload.noteTemplateRef === 'string' ? payload.noteTemplateRef : null,
+        noteFieldsDigest: typeof payload.noteFieldsDigest === 'string' ? payload.noteFieldsDigest : null,
         preview: Array.isArray(row.preview) ? row.preview : [],
       },
       { visit, existingTx, noteTemplateRef }
@@ -385,6 +395,7 @@ const STALE_WORDS = Object.freeze({
   handoff: 'What the treatment coordinator would receive changed',
   additional_notes: 'The Additional notes changed',
   note_template: "This office's note template changed",
+  note_fields: "The note's answers changed",
 });
 
 /**
