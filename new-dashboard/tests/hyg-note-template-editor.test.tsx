@@ -25,7 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { emptySlip, type HygSlip } from "@shared/hyg/contract";
-import { HYG_NOTE_LINE_TRIGGERS, type HygNoteLineState } from "@shared/hyg/noteLines";
+import { HYG_NOTE_LINE_TRIGGERS, onNoteLines, sampleDoneTodayFor, type HygNoteLineState } from "@shared/hyg/noteLines";
 import {
   NOTE_TEMPLATES,
   PROPHY_PROCEDURE,
@@ -276,6 +276,41 @@ describe("the sample", () => {
     }).join("\n");
     expect(sampleNote("filled", VT, lines)).toBe(expected);
     expect(sampleNote("filled", VT, lines)).toContain("5% sodium fluoride varnish applied.");
+  });
+
+  it("'filled' matches the wording page's old sample function for EVERY visit type, with and without a template", () => {
+    // The wording page's sampleNote() exactly as it stood before TE-2 (69d385f), inlined.
+    function oldWordingPageSample(ls: readonly HygNoteLineState[], visitType: VisitType, template?: readonly NoteLine[]): string {
+      const on = onNoteLines(ls);
+      const extra = visitType === "laser" ? ["laser-ur"] : [];
+      const doneToday = ["prophy", ...extra, ...sampleDoneTodayFor(on).filter((id) => id !== "prophy" && !extra.includes(id))];
+      return renderVisitNote({
+        visitType,
+        fields: {
+          ste: { grades: ["WNL"], detail: "" },
+          hte: { grades: ["WNL"], detail: "" },
+          plaque: { grades: ["Minimal"], detail: "" },
+          calculus: { grades: ["Slight"], detail: "" },
+          bleeding: { grades: ["Minimal"], detail: "" },
+        },
+        chiefComplaint: "None",
+        findings: "",
+        rtc: "",
+        doneToday,
+        xrayTypes: [],
+        productsDispensed: [],
+        recallMonths: 6,
+        perioChartUpdated: null,
+        srpQuads: visitType === "srp" ? [1] : [],
+        officeNoteLines: on,
+        ...(template ? { template } : {}),
+      }).join("\n");
+    }
+    for (const vt of VISIT_TYPES) {
+      expect(sampleNote("filled", vt, lines)).toBe(oldWordingPageSample(lines, vt));
+      const tpl: NoteLine[] = [{ t: "text", text: "Synthetic first line." }, ...NOTE_TEMPLATES[vt].lines];
+      expect(sampleNote("filled", vt, lines, tpl)).toBe(oldWordingPageSample(lines, vt, tpl));
+    }
   });
 
   it("'blank' answers nothing and ticks nothing: labels with blanks, no office line", () => {
