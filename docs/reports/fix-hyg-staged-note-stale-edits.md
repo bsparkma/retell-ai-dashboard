@@ -12,7 +12,8 @@ again"**, the Send is held, and a Send that is attempted anyway is refused with 
 > **Start at "For the PR body" at the very end.** It is the current summary of the whole branch.
 > The report is in build order: the first part, then Fix round 1 (renamed `note_fields` → `slip_answers`,
 > added `treatment_items`, covered the treatment items and the Router, made Stage wait for her last edit),
-> then Fix round 2 (merged develop a5ebef0, made Send wait too). Where an earlier part and a later one
+> then Fix round 2 (merged develop a5ebef0, made Send wait too), then Fix round 3 (the client never stores an
+> older slip over a newer one). Where an earlier part and a later one
 > disagree — reason names, the words on screen, test file names, the open gaps, the staging walk — **the
 > later one is current.** The earlier parts are kept as the record of what was built when.
 
@@ -720,6 +721,134 @@ Node v22.23.5. pnpm 10.4.1 through corepack.
 
 ---
 
+# Fix round 3
+
+Client only. One commit, `c1f6aa7a`, plus this section. No server change, no change to what is sent, no
+existing test changed. Not pushed.
+
+## F1 — an older failed autosave could be stored over a newer slip (blocking)
+
+**The finding is right, and I introduced it.** In rounds 1 and 2 a debounced save that failed was remembered
+(`unstoredSlip`) whenever nothing was pending at that moment. But the debounce does not wait for a save in
+flight, so two saves can be out at once: A slow, B typed and stored, A then fails with nothing pending — and
+A was remembered. Stage or Send then saved A over B. The server held A, the unit was staged from A with
+digests that matched A, and her screen showed B.
+
+**I reproduced it before fixing it.** On `5b0723b2`, with the tests written first:
+
+| Test | On `5b0723b2` | After |
+| --- | --- | --- |
+| (a) A in flight, B stored, A fails, Stage | **fails**: saves asked for were `A, B, A` | passes: `A, B`; server holds B; staged words are B's |
+| (b) the same, then Send | **fails**: a third save, of A | passes: no save; the confirm opens for B's rows; the request is the untouched one |
+| (a2) B's save fails too, then A fails, Stage | **fails**: Stage stored A | passes: Stage stores B |
+| (c) one failed autosave, nothing newer, Stage | passes | passes (still retried) |
+| (d) failed autosave, send refusal reloads the page, Stage | **fails**: the old words were saved over the reloaded screen | passes: nothing saved |
+| (e) a tray action's own slip save fails late, B stored meanwhile, Stage | **fails**: A saved again | passes |
+
+**The design: one guarded ref, and no memory of failures.** I considered keeping `unstoredSlip` with a
+sequence number guard, and chose instead to remove it. `unsavedEdit` holds *the newest slip she has typed
+that no save has been acknowledged for*:
+
+- **Set** only by `onSlipChange`, to the edit just typed. So it is never anything but the latest edit. (A
+  held SRP edit, which cannot be stored, sets it to null — nothing older may stand in for it.)
+- **Cleared** when a save of that same slip object is acknowledged, by any path (`slipStored`), or when the
+  draft is replaced from the server (`forgetUnsavedEdits`).
+- **A failed save never writes it.** If the slip that failed is still the newest, it is still there; if she
+  has typed since, the newer one is.
+
+`storePendingSlip` saves `unsavedEdit` and nothing else, reading it after the wait for a save in flight.
+
+**The invariant, as implemented:** `storePendingSlip` never sends a slip older than the newest one the page
+has sent or the server has acknowledged. The proof is one line: it only ever sends the newest slip she has
+typed, and every slip the page has sent or the server has acknowledged is that one or an older one. It does
+not rely on `pendingSlip` being null, and it does not need a sequence number — "the newest edit" is held by
+identity, and nothing but a new edit can replace it. The invariant is written on the ref and on the function.
+
+Why this over a guarded `unstoredSlip`: a "remember what failed" ref has to be defended at every place a
+failure can be observed and every place something newer can happen. A "newest unsaved edit" ref has one
+writer. It is the simpler of the two and the one whose correctness can be read off its three rules.
+
+**Every place the draft is replaced from the server** now also clears the pending slip, the unsaved edit and
+the debounce, so a later Stage cannot re-save over what the screen shows:
+
+| Place | Was | Now |
+| --- | --- | --- |
+| `load()` (first load, the reload button, a send refusal) | cleared only the held edit | also `forgetUnsavedEdits()` |
+| `run()` when it adopts an action's slip as the draft | nothing | `forgetUnsavedEdits()` |
+| `onOrthoSend` after the send's answer | nothing | `forgetUnsavedEdits()` |
+
+Those are the only three (`setDraft` has four callers; the fourth is her own edit).
+
+**One adjacent fix, same defect, found while proving the invariant.** `run()` put its own failed slip back in
+line unconditionally (`pendingSlip.current = unsaved`). If she had typed and stored something newer while
+that save was out, the older slip went back in line and the next flush saved it over the newer one — test
+(e). It now goes back only while it is still the newest edit. This is `run()`'s own code from before this
+branch; I changed that one condition and nothing else in it.
+
+`run()`, the ortho send and the checkout alert also call `slipStored` after their own successful slip save,
+so the page knows that edit is stored.
+
+## F2 — the timer handle was never cleared
+
+Right. The debounce callback now sets `saveTimer.current = null` as its first act, and `forgetUnsavedEdits`
+clears it too. `slipWaiting()` is false on a page whose edits are all stored, so Send answers in the same
+tick, as the comments claimed. Tests: edit, let the autosave finish, press Send → the confirm is there
+synchronously, with no extra save (this failed on `5b0723b2`); the same for Stage.
+
+## F3 — a rejected flush was unhandled
+
+Right, and worse than reported: on `5b0723b2`, when starting the visit failed, the pending edit had already
+been taken out of line, so the **next Stage staged without it**. My test for it failed there with
+`['stageWrite']` where `['saveSlip', 'stageWrite']` was expected.
+
+- `storePendingSlip` never rejects now. Starting the visit is inside its `try`; any failure shows the page's
+  error banner, answers `failed`, and leaves the edit unsaved for the next try.
+- `onBeforeSend` turns any rejection into `false`.
+- The tray treats a rejected `onBeforeSend` as a refusal: no confirm, nothing sent, the button still
+  answers. With the old tray the same test ends with vitest's "Unhandled Rejection".
+
+## Tests this round
+
+| File | Tests | Adds |
+| --- | --- | --- |
+| `new-dashboard/tests/hyg-stage-send-after-edit.test.tsx` | 21 (was 13) | (a), (b), (a2), (e), (d) above; F2 for Send and for Stage; F3 on the page (the visit cannot be started). The mock server can now hold one save open while a later one lands, hold and refuse a send, and start with no visit. |
+| `new-dashboard/tests/hyg-staged-stale-edits.test.tsx` | 18 (was 14) | The tray's `onBeforeSend`: `true` and no prop open at once; `false` never; a promise of either; a rejection is a refusal with nothing stuck. |
+
+(c) is the existing test "an autosave that already failed is stored by Stage, not forgotten", unchanged.
+
+## Gates on the current tree (`c1f6aa7a`; develop still a5ebef0)
+
+Node v22.23.5. pnpm 10.4.1 through corepack.
+
+| Gate | Result |
+| --- | --- |
+| `cd backend && npm ci` | exit 0 |
+| `node --check server.js` | OK |
+| `node --test` | **5,669 tests, 5,666 pass, 0 fail, 3 skipped** |
+| `node scripts/shard-runner.mjs` | 4 shards, all green: **5,669 tests, 5,666 pass, 0 fail, 3 skipped** |
+| `cd new-dashboard && pnpm install --frozen-lockfile` | exit 0, lockfile unchanged |
+| `pnpm run check` | exit 0 |
+| `pnpm run test` | 261 files passed, 50 skipped; **3,838 tests passed, 288 skipped, 0 failed**, no unhandled errors |
+
+- Backend is unchanged from round 2. Dashboard is round 2's 3,826 plus 12.
+- No sandbox memory kill, no known flake, nothing re-run in isolation.
+- Whitespace: 15 files, 4,573 insertions, 59 deletions against develop before this report commit;
+  identical with whitespace ignored.
+- `classify-lane.mjs`: `LANE: RED`.
+
+## Open items added this round (not fixed)
+
+- **Two overlapping saves reaching the server out of order.** The server keeps whichever arrives last. If
+  an older save lands after a newer one, the server holds the older slip while the page believes the newer
+  one is stored. Pre-existing; not this slice. The client fix above stops the page from *causing* that by
+  re-sending; it does not detect it.
+- **The slip PDF's subtitle** (office name and visit date) is added at send time. It is not in the preview
+  and no digest covers it. Pre-existing.
+- **A held SRP edit** (already listed): Stage and Send act on the stored slip while the screen shows the
+  held change. Pre-existing.
+
+---
+
 # For the PR body
 
 ## What this does
@@ -734,8 +863,10 @@ the send:
 - If an answer it prints changed, or the treatment identified today changed, its card says **"Out of
   date"** and why, the staged words are struck through, and the Send is held until she stages it again.
 - A Send attempted anyway is refused (`PREVIEW_CHANGED`) with nothing written.
-- Stage and Send both store her last edit first, so a unit is never staged, confirmed or sent from words one
-  edit behind the screen.
+- Stage and Send both store her newest edit first, so a unit is never staged, confirmed or sent from words
+  one edit behind the screen. If that save fails, nothing is staged or sent and the page says so.
+- The page only ever stores the newest thing she has typed. A slow save that fails late is never sent again
+  over a newer one, and nothing typed before the screen was reloaded from the server is saved afterwards.
 
 ## The two new reasons
 
@@ -809,14 +940,26 @@ No other existing test changed.
 2. **The staff roster** behind the note's typed-name block is not re-checked after staging.
 3. **The suggested visit type** is on screen but not stored until her first edit, so staging before any edit
    composes the generic note. The next slip edit stores it and marks the note out of date, correctly.
-4. **A held SRP edit** (SRP picked, no quad yet) is not stored, so Stage stages the stored slip. Picking the
-   quad saves it and marks the note out of date, correctly.
+4. **A held SRP edit** (SRP picked, no quad yet) is not stored, so Stage and Send act on the stored slip
+   while the screen shows the held change. Picking the quad saves it and marks the note out of date,
+   correctly. Pre-existing.
 5. **Done-today order.** Un-ticking and re-ticking a chip moves it to the end and can mark a unit out of
    date although it prints the same words.
 6. **A fill-in pick that is not a current choice** (TE-3b) is not printed; changing it still marks the note
    out of date. A false "out of date", by design.
 7. **Record statuses.** The routing slip's digest holds every record status, not only those today's
    treatment needs. The form only offers statuses for needed records.
+8. **Two overlapping slip saves reaching the server out of order.** The server keeps whichever arrives last,
+   so an older save landing after a newer one leaves the server with the older slip. Pre-existing. The page
+   no longer causes it by re-sending an old slip, but does not detect it.
+9. **The routing slip PDF's subtitle** (office name and visit date) is added at send time; it is not in the
+   preview and no digest covers it. Pre-existing.
+
+## Verified
+
+On the merge with develop a5ebef0: backend `node --test` and the CI shard runner, 5,669 tests, 5,666 pass,
+0 fail, 3 skipped; dashboard `pnpm run check` clean and `pnpm run test`, 3,838 passed, 288 skipped, 0 failed.
+New tests: 64 backend, 39 dashboard. Not click-tested on staging — the walk below is for that.
 
 ## Release notes
 
