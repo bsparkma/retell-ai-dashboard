@@ -452,14 +452,14 @@ describe("the editor page: fill-ins and typed boxes", () => {
     expect(sample()).toContain("Return: ");
   });
 
-  it("smart blocks still cannot be removed or have their logic changed; dropdown choices are read-only text", async () => {
+  it("smart blocks still cannot be removed or have their logic changed; a fill-in's choices are shown as text", async () => {
     await openPage();
     recall().forEach((l, i) => {
       if (describeLine(l).kind === "smart") expect(screen.queryByTestId(`note-template-line-remove-${i}`)).toBeNull();
     });
-    // The only input on a fill-in row is its label: no input for a choice.
+    // TE-3b: a fill-in row's inputs are its label plus one per choice (Plaque has four).
     const row = screen.getByTestId(`note-template-line-${PLAQUE}`);
-    expect(within(row).getAllByRole("textbox")).toHaveLength(1);
+    expect(within(row).getAllByRole("textbox")).toHaveLength(1 + NOTE_CONTROLS.plaque.options.length);
     expect(within(row).getByTestId(`note-template-line-choices-${PLAQUE}`).textContent).toContain("Minimal, Moderate, Heavy, none");
   });
 

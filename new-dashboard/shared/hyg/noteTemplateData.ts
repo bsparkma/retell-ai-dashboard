@@ -19,6 +19,8 @@
  *                            Dental-safe rule, plainOneLineProblem). The server
  *                            also runs sanitizeForOd and refuses a change.
  *   templateProblems         what a saved template must still be: see below.
+ *   templateSaveProblems     TE-3b: label rules checked only when a template
+ *                            is SAVED (never on a stored row being loaded).
  *
  * ═════════════════════════════════════════════════════════════════════════════
  * SMART BLOCKS KEEP THEIR LOGIC
@@ -53,7 +55,9 @@ import { z } from "zod";
 import { plainOneLineProblem } from "./noteLines";
 import {
   DRAFT_VISIT_TYPES,
+  NOTE_CONTROLS,
   NOTE_TEMPLATES,
+  PROMPT_ONLY_CONTROLS,
   NoteControlIdSchema,
   NoteFreeFieldSchema,
   RETIRED_VISIT_TYPES,
@@ -87,6 +91,46 @@ const TemplateTextSchema = z
     "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes.",
   );
 
+/** TE-3b: the most choices an office may give one fill-in, and the longest one may be. */
+export const NOTE_CONTROL_OPTIONS_MAX = 12;
+export const NOTE_CONTROL_OPTION_TEXT_MAX = 60;
+
+/** How two choices are compared for "the same choice": case and surrounding spaces ignored. */
+export function choiceKey(choice: string): string {
+  return choice.trim().toLowerCase();
+}
+
+/**
+ * One choice of a fill-in: the same plain one-line wording rule as every other
+ * piece of template wording (a picked choice is printed into a chart), capped
+ * at 60 characters, with no surrounding spaces.
+ */
+const ControlOptionTextSchema = z
+  .string()
+  .max(NOTE_CONTROL_OPTION_TEXT_MAX, `Keep each choice to ${NOTE_CONTROL_OPTION_TEXT_MAX} characters or fewer.`)
+  .refine((t) => t.trim().length > 0, "A choice cannot be empty. Remove it instead.")
+  // Fix round 1 (F5): the server refuses surrounding spaces, as LABEL_SPACES
+  // does for a label. The editor trims as she leaves the field.
+  .refine((t) => t.trim().length === 0 || t === t.trim(), "A choice cannot start or end with a space.")
+  .refine(
+    (t) => plainOneLineProblem(t) === null,
+    "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes.",
+  );
+
+/**
+ * TE-3b: an office's own choices for one fill-in — 1 to 12, no two the same
+ * (case and surrounding spaces ignored). Whether the fill-in may carry them at
+ * all (not a typed one) is templateProblems' CONTROL_OPTIONS_NOT_ALLOWED.
+ */
+export const ControlOptionsSchema = z
+  .array(ControlOptionTextSchema)
+  .min(1, "A fill-in needs at least one choice. Use CareIN's choices instead.")
+  .max(NOTE_CONTROL_OPTIONS_MAX, `A fill-in can have at most ${NOTE_CONTROL_OPTIONS_MAX} choices.`)
+  .refine(
+    (list) => new Set(list.map(choiceKey)).size === list.length,
+    "Two choices are the same. Each choice must be different.",
+  );
+
 /** Done-today chip id prefixes, e.g. `laser-`. Locked to the shipped block; shape-checked here. */
 const DoneAreasPrefixSchema = z.string().regex(/^[a-z0-9-]{1,40}$/);
 
@@ -94,7 +138,14 @@ const DoneAreasPrefixSchema = z.string().regex(/^[a-z0-9-]{1,40}$/);
 export const NoteLineSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("text"), text: TemplateTextSchema }).strict(),
   z.object({ t: z.literal("blank") }).strict(),
-  z.object({ t: z.literal("control"), id: NoteControlIdSchema, label: TemplateTextSchema.optional() }).strict(),
+  z
+    .object({
+      t: z.literal("control"),
+      id: NoteControlIdSchema,
+      label: TemplateTextSchema.optional(),
+      options: ControlOptionsSchema.optional(),
+    })
+    .strict(),
   z.object({ t: z.literal("free"), field: NoteFreeFieldSchema, label: TemplateTextSchema }).strict(),
   z
     .object({
@@ -140,6 +191,9 @@ export function templateWording(lines: readonly NoteLine[]): string[] {
         break;
       case "control":
         if (l.label !== undefined) out.push(l.label);
+        // TE-3b: a picked choice is printed into the chart, so the save
+        // route's Open Dental-safe check covers every choice too.
+        if (l.options !== undefined) out.push(...l.options);
         break;
       case "free":
       case "doneAreas":
@@ -198,6 +252,12 @@ export const TemplateProblemCodeSchema = z.enum([
   "CONTROL_RESERVED",
   "CONTROL_DUPLICATED",
   "FREE_FIELD_DUPLICATED",
+  // TE-3b — on load AND save: own choices on a fill-in that has none to replace.
+  "CONTROL_OPTIONS_NOT_ALLOWED",
+  // TE-3b — SAVE ONLY (templateSaveProblems), never on a stored row.
+  "LABEL_SPACES",
+  "LABEL_TRAILING_COLON",
+  "LABEL_DUPLICATED",
 ]);
 export type TemplateProblemCode = z.infer<typeof TemplateProblemCodeSchema>;
 
@@ -205,6 +265,8 @@ export type TemplateProblemCode = z.infer<typeof TemplateProblemCodeSchema>;
 export interface TemplateProblem {
   code: TemplateProblemCode;
   message: string;
+  /** TE-3b: the indexes of the lines that cause it, when known (the editor shows it beside them). */
+  lines?: number[];
 }
 
 const SMART_BLOCK_SET: ReadonlySet<string> = new Set<string>(SMART_BLOCKS);
@@ -323,6 +385,21 @@ export function templateProblems(visitType: VisitType, lines: readonly NoteLine[
     });
   }
 
+  // TE-3b: own choices only replace built-in ones. A typed fill-in (and one
+  // with no built-in choices, e.g. the doctor) has none to replace.
+  const noChoices: number[] = [];
+  lines.forEach((l, i) => {
+    if (l.t !== "control" || l.options === undefined) return;
+    if (PROMPT_ONLY_CONTROLS.has(l.id) || NOTE_CONTROLS[l.id].options.length === 0) noChoices.push(i);
+  });
+  if (noChoices.length > 0) {
+    problems.push({
+      code: "CONTROL_OPTIONS_NOT_ALLOWED",
+      message: "A typed fill-in has no choices to change: she types what to print.",
+      lines: noChoices,
+    });
+  }
+
   const dupFree = duplicates(freeFieldPrintings(lines));
   if (dupFree.length > 0) {
     problems.push({
@@ -331,6 +408,86 @@ export function templateProblems(visitType: VisitType, lines: readonly NoteLine[
     });
   }
 
+  return problems;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TE-3b: the label rules checked at SAVE only
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The label a line prints before its colon, as a person typed it — or null for
+ * a line with no label a person types. A fill-in with no label of its own is
+ * not "typed" (it prints the built-in one), so only its effective label is
+ * compared for duplicates, below.
+ */
+function typedLabel(l: NoteLine): string | null {
+  if (l.t === "control") return l.label ?? null;
+  if (l.t === "free" || l.t === "doneAreas") return l.label;
+  return null;
+}
+
+/** The label a line PRINTS: the typed one, else a fill-in's built-in one. */
+function printedLabel(l: NoteLine): string | null {
+  if (l.t === "control") return l.label ?? NOTE_CONTROLS[l.id].label;
+  return typedLabel(l);
+}
+
+/** The editor's tidy-up as she leaves a label: no surrounding spaces, no trailing colon(s). */
+export function cleanLabel(label: string): string {
+  return label.trim().replace(/:+$/, "").trim();
+}
+
+/**
+ * Why these lines cannot be SAVED, beyond templateProblems — the label rules
+ * TE-3b added. Used by the editor and the save route, and deliberately NOT by
+ * the load path (noteTemplateStore checkLines), so a template stored before
+ * these rules existed still loads, composes and stages exactly as it did.
+ *
+ *   LABEL_SPACES          a typed label starts or ends with a space
+ *   LABEL_TRAILING_COLON  a typed label ends with a colon ("Plaque:" prints "Plaque::")
+ *   LABEL_DUPLICATED      two lines print the same label, ignoring case
+ *
+ * Takes already-schema-valid lines. The shipped templates return [].
+ */
+export function templateSaveProblems(_visitType: VisitType, lines: readonly NoteLine[]): TemplateProblem[] {
+  const problems: TemplateProblem[] = [];
+  const spaced: number[] = [];
+  const colon: number[] = [];
+  lines.forEach((l, i) => {
+    const typed = typedLabel(l);
+    if (typed === null) return;
+    if (typed !== typed.trim()) spaced.push(i);
+    if (/:\s*$/.test(typed)) colon.push(i);
+  });
+  if (spaced.length > 0) {
+    problems.push({ code: "LABEL_SPACES", message: "A label cannot start or end with a space.", lines: spaced });
+  }
+  if (colon.length > 0) {
+    problems.push({
+      code: "LABEL_TRAILING_COLON",
+      message: "Leave the colon off the end of a label: the note adds its own.",
+      lines: colon,
+    });
+  }
+
+  const byKey = new Map<string, number[]>();
+  lines.forEach((l, i) => {
+    const printed = printedLabel(l);
+    if (printed === null) return;
+    const key = choiceKey(printed);
+    byKey.set(key, [...(byKey.get(key) ?? []), i]);
+  });
+  for (const at of Array.from(byKey.values())) {
+    if (at.length < 2) continue;
+    const first = lines[at[0]];
+    const name = first ? (printedLabel(first) ?? "").trim() : "";
+    problems.push({
+      code: "LABEL_DUPLICATED",
+      message: `Two lines print the label "${name}". Give each line its own label.`,
+      lines: at,
+    });
+  }
   return problems;
 }
 

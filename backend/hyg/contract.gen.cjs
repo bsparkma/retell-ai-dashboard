@@ -14839,6 +14839,7 @@ __export(contract_entry_exports, {
   CheckoutSendSchema: () => CheckoutSendSchema,
   CollectAtCheckoutIdSchema: () => CollectAtCheckoutIdSchema,
   CollectAtCheckoutSchema: () => CollectAtCheckoutSchema,
+  ControlOptionsSchema: () => ControlOptionsSchema,
   DEFAULT_HYG_NOTE_LINE_PLACEMENT: () => DEFAULT_HYG_NOTE_LINE_PLACEMENT,
   DONE_TODAY_OPTIONS: () => DONE_TODAY_OPTIONS,
   DRAFT_VISIT_TYPES: () => DRAFT_VISIT_TYPES,
@@ -14932,6 +14933,9 @@ __export(contract_entry_exports, {
   MedicalHistorySchema: () => MedicalHistorySchema,
   MotivationCodeSchema: () => MotivationCodeSchema,
   NOTE_CONTROLS: () => NOTE_CONTROLS,
+  NOTE_CONTROL_OPTIONS_MAX: () => NOTE_CONTROL_OPTIONS_MAX,
+  NOTE_CONTROL_OPTION_TEXT_MAX: () => NOTE_CONTROL_OPTION_TEXT_MAX,
+  NOTE_FIELD_MAX_GRADES: () => NOTE_FIELD_MAX_GRADES,
   NOTE_LINE_SCHEMA_MATCHES_UNION: () => NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES: () => NOTE_TEMPLATES,
   NOTE_TEMPLATE_CHANGED: () => NOTE_TEMPLATE_CHANGED,
@@ -15099,6 +15103,8 @@ __export(contract_entry_exports, {
   additionalNotesLines: () => additionalNotesLines,
   bleedSupPlaqCalcBits: () => bleedSupPlaqCalcBits,
   chartingOrder: () => chartingOrder,
+  choiceKey: () => choiceKey,
+  cleanLabel: () => cleanLabel,
   collectAtCheckoutLabels: () => collectAtCheckoutLabels,
   comparePerioReadback: () => comparePerioReadback,
   controlLabel: () => controlLabel,
@@ -15112,7 +15118,9 @@ __export(contract_entry_exports, {
   doneTodayChoices: () => doneTodayChoices,
   doneTodayTrigger: () => doneTodayTrigger,
   doneTodayTriggers: () => doneTodayTriggers,
+  droppedGrades: () => droppedGrades,
   effectiveLines: () => effectiveLines,
+  effectiveOptions: () => effectiveOptions,
   emptyCollectAtCheckout: () => emptyCollectAtCheckout,
   emptyNoteField: () => emptyNoteField,
   emptyOrthoScreening: () => emptyOrthoScreening,
@@ -15175,6 +15183,7 @@ __export(contract_entry_exports, {
   plainOneLineProblem: () => plainOneLineProblem,
   planPerioSend: () => planPerioSend,
   primaryToNumber: () => primaryToNumber,
+  printedField: () => printedField,
   recordsNeededFor: () => recordsNeededFor,
   renderVisitNote: () => renderVisitNote,
   sameCursor: () => sameCursor,
@@ -15189,6 +15198,7 @@ __export(contract_entry_exports, {
   teethText: () => teethText,
   templateLines: () => templateLines,
   templateProblems: () => templateProblems,
+  templateSaveProblems: () => templateSaveProblems,
   templateWording: () => templateWording,
   toggleAfterOrtho: () => toggleAfterOrtho,
   toggleMany: () => toggleMany,
@@ -15619,9 +15629,10 @@ var CORRECTED_OPTION_SPELLINGS = {
   "Inflamamtion/bleeding Severe": "Inflammation/bleeding Severe",
   Advaced: "Advanced"
 };
+var NOTE_FIELD_MAX_GRADES = 8;
 var NoteFieldSchema = import_zod3.z.object({
   /** Picked options, verbatim. Empty means nobody answered. */
-  grades: import_zod3.z.array(import_zod3.z.string().min(1).max(80)).max(8),
+  grades: import_zod3.z.array(import_zod3.z.string().min(1).max(80)).max(NOTE_FIELD_MAX_GRADES),
   /** The free text after the grade. `Lower ant and U post`. */
   detail: import_zod3.z.string().max(200)
 }).strict();
@@ -15954,6 +15965,23 @@ function controlLabel(visitType, id, template) {
   }
   return NOTE_CONTROLS[id].label;
 }
+function effectiveOptions(visitType, id, template) {
+  for (const l of templateLines(visitType, template)) {
+    if (l.t === "control" && l.id === id) return l.options ?? NOTE_CONTROLS[id].options;
+  }
+  return NOTE_CONTROLS[id].options;
+}
+function droppedGrades(visitType, id, field, template) {
+  if (!field || PROMPT_ONLY_CONTROLS.has(id)) return [];
+  const current = effectiveOptions(visitType, id, template);
+  if (current.length === 0) return [];
+  return field.grades.filter((g) => !current.includes(g));
+}
+function printedField(visitType, id, field, template) {
+  const dropped = droppedGrades(visitType, id, field, template);
+  if (!field || dropped.length === 0) return field;
+  return { ...field, grades: field.grades.filter((g) => !dropped.includes(g)) };
+}
 function hasPerioChartLine(visitType, template) {
   return templateLines(visitType, template).some((l) => l.t === "perioChart");
 }
@@ -16098,8 +16126,9 @@ function renderVisitNote(input) {
         }
         break;
       case "assessment": {
-        const ste = labelled("STE", fieldText(field("ste")));
-        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", fieldText(field("hte")))];
+        const printed = (id) => fieldText(printedField(input.visitType, id, field(id), template));
+        const ste = labelled("STE", printed("ste"));
+        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", printed("hte"))];
         const fluoride = l.fluoride && input.doneToday.includes("fluoride");
         const procedure = l.procedure === void 0 ? PROPHY_PROCEDURE : l.procedure;
         if (procedure !== null) parts.push(`${procedure}${fluoride ? ", FL2TX" : ""}.`);
@@ -16125,7 +16154,7 @@ function renderVisitNote(input) {
         else out.push(labelled("Perio chart updated", ""));
         break;
       case "control":
-        out.push(labelled(l.label ?? NOTE_CONTROLS[l.id].label, fieldText(field(l.id))));
+        out.push(labelled(l.label ?? NOTE_CONTROLS[l.id].label, fieldText(printedField(input.visitType, l.id, field(l.id), template))));
         break;
       case "doneAreas": {
         const areas = input.doneToday.filter((id) => id.startsWith(l.prefix)).map((id) => id.slice(l.prefix.length).toUpperCase());
@@ -18952,11 +18981,29 @@ var TemplateTextSchema = import_zod11.z.string().max(NOTE_TEMPLATE_TEXT_MAX, `Ke
   (t) => plainOneLineProblem(t) === null,
   "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes."
 );
+var NOTE_CONTROL_OPTIONS_MAX = 12;
+var NOTE_CONTROL_OPTION_TEXT_MAX = 60;
+function choiceKey(choice) {
+  return choice.trim().toLowerCase();
+}
+var ControlOptionTextSchema = import_zod11.z.string().max(NOTE_CONTROL_OPTION_TEXT_MAX, `Keep each choice to ${NOTE_CONTROL_OPTION_TEXT_MAX} characters or fewer.`).refine((t) => t.trim().length > 0, "A choice cannot be empty. Remove it instead.").refine((t) => t.trim().length === 0 || t === t.trim(), "A choice cannot start or end with a space.").refine(
+  (t) => plainOneLineProblem(t) === null,
+  "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes."
+);
+var ControlOptionsSchema = import_zod11.z.array(ControlOptionTextSchema).min(1, "A fill-in needs at least one choice. Use CareIN's choices instead.").max(NOTE_CONTROL_OPTIONS_MAX, `A fill-in can have at most ${NOTE_CONTROL_OPTIONS_MAX} choices.`).refine(
+  (list) => new Set(list.map(choiceKey)).size === list.length,
+  "Two choices are the same. Each choice must be different."
+);
 var DoneAreasPrefixSchema = import_zod11.z.string().regex(/^[a-z0-9-]{1,40}$/);
 var NoteLineSchema = import_zod11.z.discriminatedUnion("t", [
   import_zod11.z.object({ t: import_zod11.z.literal("text"), text: TemplateTextSchema }).strict(),
   import_zod11.z.object({ t: import_zod11.z.literal("blank") }).strict(),
-  import_zod11.z.object({ t: import_zod11.z.literal("control"), id: NoteControlIdSchema, label: TemplateTextSchema.optional() }).strict(),
+  import_zod11.z.object({
+    t: import_zod11.z.literal("control"),
+    id: NoteControlIdSchema,
+    label: TemplateTextSchema.optional(),
+    options: ControlOptionsSchema.optional()
+  }).strict(),
   import_zod11.z.object({ t: import_zod11.z.literal("free"), field: NoteFreeFieldSchema, label: TemplateTextSchema }).strict(),
   import_zod11.z.object({
     t: import_zod11.z.literal("assessment"),
@@ -18985,6 +19032,7 @@ function templateWording(lines) {
         break;
       case "control":
         if (l.label !== void 0) out.push(l.label);
+        if (l.options !== void 0) out.push(...l.options);
         break;
       case "free":
       case "doneAreas":
@@ -19030,7 +19078,13 @@ var TemplateProblemCodeSchema = import_zod11.z.enum([
   "SMART_BLOCK_LOGIC_CHANGED",
   "CONTROL_RESERVED",
   "CONTROL_DUPLICATED",
-  "FREE_FIELD_DUPLICATED"
+  "FREE_FIELD_DUPLICATED",
+  // TE-3b — on load AND save: own choices on a fill-in that has none to replace.
+  "CONTROL_OPTIONS_NOT_ALLOWED",
+  // TE-3b — SAVE ONLY (templateSaveProblems), never on a stored row.
+  "LABEL_SPACES",
+  "LABEL_TRAILING_COLON",
+  "LABEL_DUPLICATED"
 ]);
 var SMART_BLOCK_SET = new Set(SMART_BLOCKS);
 function isSmart(l) {
@@ -19123,11 +19177,74 @@ function templateProblems(visitType, lines) {
       message: `Each row can appear once. More than once: ${dupControls.join(", ")}.`
     });
   }
+  const noChoices = [];
+  lines.forEach((l, i) => {
+    if (l.t !== "control" || l.options === void 0) return;
+    if (PROMPT_ONLY_CONTROLS.has(l.id) || NOTE_CONTROLS[l.id].options.length === 0) noChoices.push(i);
+  });
+  if (noChoices.length > 0) {
+    problems.push({
+      code: "CONTROL_OPTIONS_NOT_ALLOWED",
+      message: "A typed fill-in has no choices to change: she types what to print.",
+      lines: noChoices
+    });
+  }
   const dupFree = duplicates(freeFieldPrintings(lines));
   if (dupFree.length > 0) {
     problems.push({
       code: "FREE_FIELD_DUPLICATED",
       message: `Each free-text box prints once. More than once: ${dupFree.join(", ")}.`
+    });
+  }
+  return problems;
+}
+function typedLabel(l) {
+  if (l.t === "control") return l.label ?? null;
+  if (l.t === "free" || l.t === "doneAreas") return l.label;
+  return null;
+}
+function printedLabel(l) {
+  if (l.t === "control") return l.label ?? NOTE_CONTROLS[l.id].label;
+  return typedLabel(l);
+}
+function cleanLabel(label) {
+  return label.trim().replace(/:+$/, "").trim();
+}
+function templateSaveProblems(_visitType, lines) {
+  const problems = [];
+  const spaced = [];
+  const colon = [];
+  lines.forEach((l, i) => {
+    const typed = typedLabel(l);
+    if (typed === null) return;
+    if (typed !== typed.trim()) spaced.push(i);
+    if (/:\s*$/.test(typed)) colon.push(i);
+  });
+  if (spaced.length > 0) {
+    problems.push({ code: "LABEL_SPACES", message: "A label cannot start or end with a space.", lines: spaced });
+  }
+  if (colon.length > 0) {
+    problems.push({
+      code: "LABEL_TRAILING_COLON",
+      message: "Leave the colon off the end of a label: the note adds its own.",
+      lines: colon
+    });
+  }
+  const byKey = /* @__PURE__ */ new Map();
+  lines.forEach((l, i) => {
+    const printed = printedLabel(l);
+    if (printed === null) return;
+    const key = choiceKey(printed);
+    byKey.set(key, [...byKey.get(key) ?? [], i]);
+  });
+  for (const at of Array.from(byKey.values())) {
+    if (at.length < 2) continue;
+    const first = lines[at[0]];
+    const name = first ? (printedLabel(first) ?? "").trim() : "";
+    problems.push({
+      code: "LABEL_DUPLICATED",
+      message: `Two lines print the label "${name}". Give each line its own label.`,
+      lines: at
     });
   }
   return problems;
@@ -19224,6 +19341,7 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   CheckoutSendSchema,
   CollectAtCheckoutIdSchema,
   CollectAtCheckoutSchema,
+  ControlOptionsSchema,
   DEFAULT_HYG_NOTE_LINE_PLACEMENT,
   DONE_TODAY_OPTIONS,
   DRAFT_VISIT_TYPES,
@@ -19317,6 +19435,9 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   MedicalHistorySchema,
   MotivationCodeSchema,
   NOTE_CONTROLS,
+  NOTE_CONTROL_OPTIONS_MAX,
+  NOTE_CONTROL_OPTION_TEXT_MAX,
+  NOTE_FIELD_MAX_GRADES,
   NOTE_LINE_SCHEMA_MATCHES_UNION,
   NOTE_TEMPLATES,
   NOTE_TEMPLATE_CHANGED,
@@ -19484,6 +19605,8 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   additionalNotesLines,
   bleedSupPlaqCalcBits,
   chartingOrder,
+  choiceKey,
+  cleanLabel,
   collectAtCheckoutLabels,
   comparePerioReadback,
   controlLabel,
@@ -19497,7 +19620,9 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   doneTodayChoices,
   doneTodayTrigger,
   doneTodayTriggers,
+  droppedGrades,
   effectiveLines,
+  effectiveOptions,
   emptyCollectAtCheckout,
   emptyNoteField,
   emptyOrthoScreening,
@@ -19560,6 +19685,7 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   plainOneLineProblem,
   planPerioSend,
   primaryToNumber,
+  printedField,
   recordsNeededFor,
   renderVisitNote,
   sameCursor,
@@ -19574,6 +19700,7 @@ var TemplateEditResponseSchema = import_zod11.z.object({
   teethText,
   templateLines,
   templateProblems,
+  templateSaveProblems,
   templateWording,
   toggleAfterOrtho,
   toggleMany,

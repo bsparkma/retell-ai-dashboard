@@ -312,6 +312,14 @@ async function insertNext(
 async function save(pool, { office, visitType, lines, actor, baseVersion = undefined }) {
   const checked = checkLines(visitType, lines);
   if (!checked.ok) return { ok: false, code: 'NOTE_TEMPLATE_INVALID', message: checked.reasons.join(' '), reasons: checked.reasons, codes: checked.codes };
+  // TE-3b: the label rules apply to a NEW save only — never in checkLines,
+  // which also judges stored rows (load, restore, copy) and must not make a
+  // template stored before these rules unusable.
+  const saveProblems = contract.templateSaveProblems(visitType, checked.lines);
+  if (saveProblems.length > 0) {
+    const reasons = saveProblems.map((p) => p.message);
+    return { ok: false, code: 'NOTE_TEMPLATE_INVALID', message: reasons.join(' '), reasons, codes: saveProblems.map((p) => p.code) };
+  }
   return insertNext(pool, { office, visitType, action: 'save', lines: checked.lines, actor, baseVersion });
 }
 
