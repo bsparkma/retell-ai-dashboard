@@ -85,6 +85,20 @@ const server = vi.hoisted(() => ({
   saveGate: null as null | Promise<void>,
   /** Every send request, exactly as the page made it: [office, aptNum, date, confirm]. */
   sends: [] as unknown[][],
+  /**
+   * Per-call behaviour for saveSlip, consumed in call order: wait for `gate`,
+   * then fail if `fail`. Lets a test hold ONE save open while a later one lands.
+   */
+  saveScript: [] as Array<{ gate?: Promise<void>; fail?: boolean }>,
+  /** The slip every saveSlip call was ASKED to store, in call order — stored or not. */
+  saveAttempts: [] as HygSlip[],
+  /** When set, sendVisit waits for it; with `sendRefuse`, it then refuses the send (409). */
+  sendGate: null as null | Promise<void>,
+  sendRefuse: false,
+  /** When true the visit does not exist yet: fetchVisit answers `visit: null` until openVisit creates it. */
+  noVisit: false,
+  /** When > 0, that many openVisit calls fail. */
+  failOpens: 0,
 }));
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -153,7 +167,8 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
    * What the real server answers with: every staged unit annotated against the
    * slip AS STORED NOW — out of date when its words no longer say the findings.
    */
-  const annotated = (): HygVisitRow => {
+  const annotated = (): HygVisitRow | null => {
+    if (server.noVisit) return null;
     const visit = server.visit as HygVisitRow;
     return {
       ...visit,
@@ -167,7 +182,7 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
   };
   const payload = () => ({
     success: true as const,
-    visit: annotated(),
+    visit: annotated() as HygVisitRow,
     recordsNeeded: [],
     handoffCategory: "Other" as const,
     doctorOptions: ["Drew Example"],
@@ -192,10 +207,25 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     openVisit: vi.fn(async () => {
       server.calls.push("openVisit");
+      if (server.failOpens > 0) {
+        server.failOpens -= 1;
+        throw new real.HygApiError("CareIN could not start the visit", 503, "OPEN_FAILED");
+      }
+      server.noVisit = false;
+      return payload();
+    }),
+    unstageWrite: vi.fn(async (_o: string, _a: number, kind: StagedWrite["kind"]) => {
+      server.calls.push("unstageWrite");
+      const visit = server.visit as HygVisitRow;
+      server.visit = { ...visit, stagedWrites: visit.stagedWrites.filter((w) => w.kind !== kind) };
       return payload();
     }),
     saveSlip: vi.fn(async (_o: string, _a: number, slip: HygSlip) => {
       server.calls.push("saveSlip");
+      server.saveAttempts.push(slip);
+      const step = server.saveScript.shift();
+      if (step?.gate) await step.gate;
+      if (step?.fail) throw new real.HygApiError("CareIN did not answer in time", 0, "TIMEOUT");
       if (server.saveGate) await server.saveGate;
       if (server.failSaves > 0) {
         server.failSaves -= 1;
@@ -230,9 +260,10 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     sendVisit: vi.fn(async (office: string, aptNum: number, date: string, confirm: Array<{ kind: string }>) => {
       server.calls.push("sendVisit");
       server.sends.push([office, aptNum, date, confirm]);
+      if (server.sendGate) await server.sendGate;
       // As the real server: a confirmed unit that is out of date refuses the whole send.
-      const now = annotated();
-      if (now.stagedWrites.some((w) => w.existingTxStale && confirm.some((c) => c.kind === w.kind))) {
+      const now = annotated() as HygVisitRow;
+      if (server.sendRefuse || now.stagedWrites.some((w) => w.existingTxStale && confirm.some((c) => c.kind === w.kind))) {
         throw new real.HygApiError(
           "An answer it prints changed after the note was staged. Nothing was sent. Stage it again so it says what is on the visit now.",
           409,
@@ -271,6 +302,12 @@ beforeEach(() => {
   server.failSaves = 0;
   server.saveGate = null;
   server.sends = [];
+  server.saveScript = [];
+  server.saveAttempts = [];
+  server.sendGate = null;
+  server.sendRefuse = false;
+  server.noVisit = false;
+  server.failOpens = 0;
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -634,3 +671,221 @@ describe("Send, right after an edit", () => {
     expect((server.visit as HygVisitRow).stagedWrites[0].state).toBe("Staged");
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Never an older slip over a newer one
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The debounce does not wait for a save in flight, so two saves can be out at
+// once. THE INVARIANT: Stage and Send never send a slip older than the newest
+// one she has typed — so never older than one the page has already sent or the
+// server has already stored.
+
+/** A save that stays out until the test fails it — a request that times out late. */
+function slowSaveThatFails(): { fail: () => void; step: { gate: Promise<void>; fail: true } } {
+  let fail: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (fail = resolve));
+  return { fail, step: { gate, fail: true } };
+}
+
+describe("an older save that fails after a newer one was stored", () => {
+  it("(a) Stage: the old slip is NOT sent again — the server keeps the newer slip and the staged words are its words", async () => {
+    const a = slowSaveThatFails();
+    server.saveScript = [a.step, {}];
+    renderVisit();
+    // A: typed, its autosave goes out and is slow.
+    await typeFindings("A words");
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
+    // B: typed while A is out; its autosave is stored.
+    await typeFindings("B words");
+    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
+    // A fails AFTERWARDS (the client's timeout).
+    a.fail();
+    await settle();
+    expect(stored()).toBe("B words");
+    expect((screen.getByTestId("hyg-slip-findings") as HTMLTextAreaElement).value).toBe("B words");
+
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+
+    // No third save: A is older than what the server holds, and is never sent again.
+    expect(server.saveAttempts.map((slip) => slip.hygieneFindings)).toEqual(["A words", "B words"]);
+    expect(actions()).toEqual(["saveSlip", "saveSlip", "stageWrite"]);
+    expect(stored()).toBe("B words");
+    expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
+    expect(screen.queryByTestId("hyg-stale-note")).toBeNull();
+  });
+
+  it("(b) Send: no save of the old slip; the confirm opens for the rows as the newer slip left them", async () => {
+    const a = slowSaveThatFails();
+    server.visit = visitWithStagedNote();
+    server.saveScript = [a.step, {}];
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeConcerns("A concern");
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
+    await typeConcerns("B concern");
+    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("B concern"), { timeout: 3000 });
+    a.fail();
+    await settle();
+
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    const accept = await screen.findByTestId("hyg-confirm-send-accept");
+    await settle();
+    expect(server.saveAttempts.map((slip) => slip.patientConcerns)).toEqual(["A concern", "B concern"]);
+    expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("B concern");
+    expect(screen.getByTestId("hyg-confirm-send-body").textContent).toContain("Findings: Stored words");
+
+    fireEvent.click(accept);
+    await waitFor(() => expect(server.sends.length).toBe(1));
+    await settle();
+    expect(actions()).toEqual(["saveSlip", "saveSlip", "sendVisit"]);
+    expect(server.sends[0]).toEqual(UNTOUCHED_SEND);
+    expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("B concern");
+  });
+
+  it("(a2) the NEWER save failing too: Stage stores the newest slip, never the older one", async () => {
+    const a = slowSaveThatFails();
+    server.saveScript = [a.step, { fail: true }];
+    renderVisit();
+    await typeFindings("A words");
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
+    await typeFindings("B words");
+    await waitFor(() => expect(actions()).toEqual(["saveSlip", "saveSlip"]), { timeout: 3000 });
+    a.fail();
+    await settle();
+    expect(stored()).toBe("");
+
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+    expect(server.saveAttempts.map((slip) => slip.hygieneFindings)).toEqual(["A words", "B words", "B words"]);
+    expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
+  });
+
+  it("(e) a page action's own slip save failing late does not put the old slip back in line", async () => {
+    // The routing slip is staged, so there is something to take off the list.
+    const a = slowSaveThatFails();
+    const base = visitWithStagedNote("");
+    server.visit = { ...base, stagedWrites: [{ ...base.stagedWrites[0], id: "staged-router", kind: "router", preview: ["Findings: "] }] };
+    server.saveScript = [a.step, {}];
+    renderVisit();
+    await screen.findByTestId("hyg-unstage-router");
+    // A is typed and, inside the debounce, she takes the slip off the list: the
+    // action stores A first — slowly.
+    await typeFindings("A words");
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
+    // B is typed while that save is out, and its own autosave is stored.
+    await typeFindings("B words");
+    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
+    // The action's save of A fails afterwards; the action itself still runs.
+    a.fail();
+    await waitFor(() => expect(server.calls).toContain("unstageWrite"));
+    await settle();
+
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+    expect(server.saveAttempts.map((slip) => slip.hygieneFindings)).toEqual(["A words", "B words"]);
+    expect(stored()).toBe("B words");
+    expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
+  });
+});
+
+describe("when the screen is reloaded from the server", () => {
+  it("(d) a failed autosave, then a send refusal reloads the page, then Stage: nothing stale is saved over what the screen shows", async () => {
+    let answer: () => void = () => {};
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-send-all"));
+    // The send goes out and is slow; the server will refuse it.
+    server.sendGate = new Promise<void>((resolve) => (answer = resolve));
+    server.sendRefuse = true;
+    fireEvent.click(screen.getByTestId("hyg-confirm-send-accept"));
+    await waitFor(() => expect(server.calls).toContain("sendVisit"));
+
+    // Words arrive while the send is out, and their autosave FAILS.
+    server.failSaves = 1;
+    await typeFindings("Words whose save failed");
+    await waitFor(() => expect(actions()).toEqual(["sendVisit", "saveSlip"]), { timeout: 3000 });
+    await settle();
+    expect(stored()).toBe("Stored words");
+
+    // The refusal arrives: the page re-reads the visit and the screen is the server's again.
+    const reads = server.calls.filter((c) => c === "fetchVisit").length;
+    answer();
+    await waitFor(() => expect(server.calls.filter((c) => c === "fetchVisit").length).toBe(reads + 1));
+    await settle();
+    expect((await screen.findByTestId("hyg-send-refused")).textContent).toMatch(/Nothing was sent/);
+
+    // Stage the routing slip: what is staged is what the reloaded screen shows.
+    fireEvent.click(await screen.findByTestId("hyg-stage-router"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+    expect(actions()).toEqual(["sendVisit", "saveSlip", "stageWrite"]);
+    expect(stored()).toBe("Stored words");
+    const router = (server.visit as HygVisitRow).stagedWrites.find((w) => w.kind === "router");
+    expect(router?.preview).toEqual(["Findings: Stored words"]);
+  });
+});
+
+describe("a page whose edits are all stored", () => {
+  it("F2: after an autosave has finished, Send opens the confirm in the same tick, with no extra save", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeConcerns("A synthetic concern");
+    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("A synthetic concern"), {
+      timeout: 3000,
+    });
+    await settle();
+    expect(actions()).toEqual(["saveSlip"]);
+
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    // In the SAME tick — nothing is waiting, so nothing is waited for.
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("hyg-confirm-send-accept"));
+    await waitFor(() => expect(server.sends.length).toBe(1));
+    await settle();
+    expect(actions()).toEqual(["saveSlip", "sendVisit"]);
+    expect(server.sends[0]).toEqual(UNTOUCHED_SEND);
+  });
+
+  it("F2: after an autosave has finished, Stage saves nothing more", async () => {
+    renderVisit();
+    await typeFindings("Stored by the autosave");
+    await waitFor(() => expect(stored()).toBe("Stored by the autosave"), { timeout: 3000 });
+    await settle();
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+    expect(actions()).toEqual(["saveSlip", "stageWrite"]);
+  });
+});
+
+describe("a flush that is rejected", () => {
+  it("F3: the visit cannot be started — Stage is refused with the page's own error, nothing is staged, and the next Stage stores her edit", async () => {
+    server.noVisit = true;
+    server.failOpens = 1;
+    renderVisit();
+    await typeFindings("Typed before the visit existed");
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("openVisit"));
+    await settle();
+
+    expect(screen.getByTestId("hyg-visit-inline-error").textContent).toContain("CareIN could not start the visit");
+    expect(actions()).toEqual([]);
+    // Nothing is stuck: the button answers again, and her words are still on screen.
+    expect((screen.getByTestId("hyg-stage-note") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("hyg-slip-findings") as HTMLTextAreaElement).value).toBe("Typed before the visit existed");
+
+    fireEvent.click(screen.getByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite"));
+    await settle();
+    expect(actions()).toEqual(["saveSlip", "stageWrite"]);
+    expect(stagedNote()?.preview).toEqual(["Findings: Typed before the visit existed"]);
+  });
+});
+

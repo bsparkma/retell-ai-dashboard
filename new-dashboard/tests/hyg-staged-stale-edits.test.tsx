@@ -19,7 +19,7 @@
  */
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StagedWriteSchema, type StagedWrite, type StaleReason } from "@shared/hyg/contract";
 
@@ -236,3 +236,68 @@ describe("every stale reason the contract knows", () => {
     for (const text of [card, send]) expect(text).not.toMatch(/undefined/);
   });
 });
+
+describe("Send, pressed: the page is asked to store first (onBeforeSend)", () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  };
+
+  it("`true` opens the confirm in the same tick; no prop at all does the same", () => {
+    tray({ staged: [stagedWrite("note")], onBeforeSend: () => true });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+    cleanup();
+    tray({ staged: [stagedWrite("note")] });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+  });
+
+  it("`false` never opens it", async () => {
+    const onSend = vi.fn();
+    tray({ staged: [stagedWrite("note")], onBeforeSend: () => false, onSend });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await flush();
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("a promise of `true` opens it once the page has answered; of `false`, never", async () => {
+    tray({ staged: [stagedWrite("note")], onBeforeSend: () => Promise.resolve(true) });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    await flush();
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+    cleanup();
+
+    tray({ staged: [stagedWrite("note")], onBeforeSend: () => Promise.resolve(false) });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await flush();
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+  });
+
+  it("F3: a REJECTED promise is a refusal — no confirm, nothing sent, nothing left stuck, no unhandled rejection", async () => {
+    const onSend = vi.fn();
+    let attempts = 0;
+    const onBeforeSend = () => {
+      attempts += 1;
+      // The first press is rejected; the second is fine.
+      return attempts === 1 ? Promise.reject(new Error("the store blew up")) : Promise.resolve(true);
+    };
+    tray({ staged: [stagedWrite("note")], onBeforeSend, onSend });
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await flush();
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    // Nothing is stuck: the button still answers, and the next press goes through.
+    const sendAll = screen.getByTestId("hyg-send-all") as HTMLButtonElement;
+    expect(sendAll.disabled).toBe(false);
+    fireEvent.click(sendAll);
+    await flush();
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+  });
+});
+

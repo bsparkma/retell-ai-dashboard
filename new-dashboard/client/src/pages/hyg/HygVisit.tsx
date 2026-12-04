@@ -328,11 +328,47 @@ export default function HygVisit() {
   /** An edit held back (SRP with no quad yet): on screen, deliberately not stored. */
   const heldSlip = useRef<HygSlip | null>(null);
   /**
-   * The slip whose debounced save FAILED, until a later edit or save replaces
-   * it. Without this a failed autosave leaves nothing pending, and Stage could
-   * not tell that what is on screen never reached the server.
+   * THE NEWEST SLIP SHE HAS TYPED THAT NO SAVE HAS BEEN ACKNOWLEDGED FOR — or
+   * null when the server holds everything on her screen.
+   *
+   * ONE guarded ref, and the only thing storePendingSlip (Stage, Send) ever
+   * saves. It replaced a "remember the save that failed" ref, which was wrong:
+   * the debounce does not wait for a save in flight, so two saves can be out
+   * at once, and an OLDER one failing after a newer one was stored got
+   * remembered and then saved over the newer slip.
+   *
+   * HOW IT STAYS THE NEWEST, by construction rather than by a check:
+   *   set      only by onSlipChange, to the edit just typed — so it is never
+   *            anything but the latest edit. (A held SRP edit, which cannot be
+   *            stored, sets it to null: nothing older may stand in for it.)
+   *   cleared  when a save of THAT SAME slip object is acknowledged
+   *            (slipStored), or when the draft is replaced from the server
+   *            (forgetUnsavedEdits).
+   *   a save that FAILS never writes it. Failing changes nothing: if the slip
+   *            that failed is still the newest, it is still here; if she has
+   *            typed since, the newer one is.
+   *
+   * THE INVARIANT this gives: storePendingSlip never sends a slip older than
+   * the newest one the page has sent or the server has acknowledged — because
+   * it only ever sends the newest one she has typed, and every slip the page
+   * has sent or the server has acknowledged is that one or an older one.
    */
-  const unstoredSlip = useRef<HygSlip | null>(null);
+  const unsavedEdit = useRef<HygSlip | null>(null);
+  /** A save of this slip was acknowledged: if it is still the newest edit, nothing is unsaved. */
+  const slipStored = useCallback((slip: HygSlip) => {
+    if (unsavedEdit.current === slip) unsavedEdit.current = null;
+  }, []);
+  /**
+   * The draft was replaced with the SERVER's slip, so nothing typed before is
+   * on her screen any more: nothing is pending, nothing is unsaved, and no
+   * debounce is left to store an edit the screen no longer shows.
+   */
+  const forgetUnsavedEdits = useCallback(() => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    pendingSlip.current = null;
+    unsavedEdit.current = null;
+  }, []);
   const [tab, setTab] = useState<"visit" | "ortho">("visit");
   const [orthoSending, setOrthoSending] = useState(false);
   const [orthoError, setOrthoError] = useState<string | null>(null);
@@ -374,8 +410,10 @@ export default function HygVisit() {
       try {
         const next = await fetchVisit(office, aptNum, date, signal);
         setPage(next);
-        // A reload replaces the draft wholesale, so nothing is held any more.
+        // A reload replaces the draft wholesale, so nothing is held any more —
+        // and nothing typed before it is pending or waiting to be re-saved.
         heldSlip.current = null;
+        forgetUnsavedEdits();
         setDraft(
           withSuggestedType(next.visit ? next.visit.slip : emptySlip(), next.appointment),
         );
@@ -387,7 +425,7 @@ export default function HygVisit() {
         );
       }
     },
-    [office, aptNum, date],
+    [office, aptNum, date, forgetUnsavedEdits],
   );
 
   useEffect(() => {
@@ -755,11 +793,15 @@ export default function HygVisit() {
         if (unsaved) {
           try {
             adopt(await saveSlip(office, aptNum, unsaved));
+            slipStored(unsaved);
           } catch (err) {
             // The slip save is a courtesy to the action, not its precondition:
             // say so, keep the edit pending (the draft is not replaced below and
             // the next save or action carries it), and still do what she tapped.
-            pendingSlip.current = unsaved;
+            // ONLY IF IT IS STILL THE NEWEST EDIT: if she has typed since, the
+            // newer one is in line (or stored), and putting this one back would
+            // save an older slip over it.
+            if (unsavedEdit.current === unsaved) pendingSlip.current = unsaved;
             if (err instanceof HygApiError) setError(err);
           }
         }
@@ -772,6 +814,7 @@ export default function HygVisit() {
         if (slipEditSeq.current === seq && pendingSlip.current === null && heldSlip.current === null) {
           // Through the same helper: adding a treatment item before touching the
           // slip must not silently un-pick the visit type she can see.
+          forgetUnsavedEdits();
           setDraft(withSuggestedType(res.visit.slip, page.appointment));
         }
         return res;
@@ -782,7 +825,7 @@ export default function HygVisit() {
         setBusy(false);
       }
     },
-    [office, aptNum, date, page, adopt],
+    [office, aptNum, date, page, adopt, slipStored, forgetUnsavedEdits],
   );
 
   /**
@@ -811,8 +854,6 @@ export default function HygVisit() {
       setDraft(next);
       slipEditSeq.current += 1;
       heldSlip.current = null;
-      // Every save is the WHOLE slip, so this edit replaces one that failed to store.
-      unstoredSlip.current = null;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // SRP WITH NO QUAD YET IS HELD, NOT SENT. The server refuses that pair
       // (400) — rightly — and the moment between tapping SRP and tapping a quad
@@ -821,11 +862,18 @@ export default function HygVisit() {
       if (srpQuadsProblem(next.visitType, next.srpQuads)) {
         saveTimer.current = null;
         pendingSlip.current = null;
+        // The newest edit cannot be stored, and nothing older may stand in for it.
+        unsavedEdit.current = null;
         heldSlip.current = next;
         return;
       }
       pendingSlip.current = next;
+      // The newest edit, until a save of this very slip is acknowledged.
+      unsavedEdit.current = next;
       saveTimer.current = setTimeout(() => {
+        // The handle is spent the moment it fires: a page whose edits are all
+        // stored must not look as though a save is still waiting.
+        saveTimer.current = null;
         if (!isOfficeId(office)) return;
         pendingSlip.current = null;
         setSaving(true);
@@ -833,10 +881,12 @@ export default function HygVisit() {
           try {
             if (!page?.visit) await openVisit(office, aptNum, date);
             adopt(await saveSlip(office, aptNum, next));
+            slipStored(next);
           } catch (err) {
+            // Nothing to remember here: if `next` is still the newest edit it
+            // is still in unsavedEdit, and Stage or Send will store it; if she
+            // has typed since, it must NOT be saved again.
             if (err instanceof HygApiError) setError(err);
-            // Remembered for Stage, unless a newer edit is already waiting.
-            if (pendingSlip.current === null) unstoredSlip.current = next;
           } finally {
             setSaving(false);
           }
@@ -847,7 +897,7 @@ export default function HygVisit() {
         });
       }, SAVE_DEBOUNCE_MS);
     },
-    [office, aptNum, date, page, adopt],
+    [office, aptNum, date, page, adopt, slipStored],
   );
 
   /** A screening change is a slip change: it autosaves exactly like the rest. */
@@ -876,9 +926,13 @@ export default function HygVisit() {
       const unsaved = pendingSlip.current;
       pendingSlip.current = null;
       if (!page.visit) await openVisit(office, aptNum, date);
-      if (unsaved) adopt(await saveSlip(office, aptNum, unsaved));
+      if (unsaved) {
+        adopt(await saveSlip(office, aptNum, unsaved));
+        slipStored(unsaved);
+      }
       const res = await sendOrthoScreening(office, aptNum);
       adopt(res);
+      forgetUnsavedEdits();
       setDraft(withSuggestedType(res.visit.slip, page.appointment));
     } catch (err) {
       // TC down, a refusal, a timeout: said here, beside the button, in words.
@@ -891,7 +945,7 @@ export default function HygVisit() {
     } finally {
       setOrthoSending(false);
     }
-  }, [office, aptNum, date, page, adopt]);
+  }, [office, aptNum, date, page, adopt, slipStored, forgetUnsavedEdits]);
 
   /**
    * "Alert checkout", NOW (item 49).
@@ -912,7 +966,10 @@ export default function HygVisit() {
       const unsaved = pendingSlip.current;
       pendingSlip.current = null;
       if (!page.visit) await openVisit(office, aptNum, date);
-      if (unsaved) adopt(await saveSlip(office, aptNum, unsaved));
+      if (unsaved) {
+        adopt(await saveSlip(office, aptNum, unsaved));
+        slipStored(unsaved);
+      }
       adopt(await alertCheckout(office, aptNum));
     } catch (err) {
       setCheckoutError(
@@ -923,7 +980,7 @@ export default function HygVisit() {
     } finally {
       setCheckoutSending(false);
     }
-  }, [office, aptNum, date, page, adopt]);
+  }, [office, aptNum, date, page, adopt, slipStored]);
 
   /** Re-send ONLY the final checkout snapshot, after a Send whose update did not land. */
   const onCheckoutRetryFinal = useCallback(async () => {
@@ -944,52 +1001,67 @@ export default function HygVisit() {
     }
   }, [office, aptNum, adopt]);
 
-  /** Is there a slip edit the server does not hold yet — pending, in flight, or failed to store? */
+  /**
+   * Is there a slip edit the server does not hold yet — a debounce not fired, a
+   * save in flight, or an edit no save has been acknowledged for? False on a
+   * page whose edits are all stored, which is what lets Send answer at once.
+   */
   const slipWaiting = useCallback(
     () =>
       saveTimer.current !== null ||
       saveInFlight.current !== null ||
       pendingSlip.current !== null ||
-      unstoredSlip.current !== null,
+      unsavedEdit.current !== null,
     [],
   );
 
   /**
    * STORE HER LAST EDIT, NOW — the order run(), the ortho send and the checkout
-   * alert use, step for step: cancel the debounce, wait for a save in flight,
-   * store the pending slip. Shared by Stage and Send, the two actions that put
-   * the STORED slip's words in front of her (or in a chart).
+   * alert use: cancel the debounce, wait for a save in flight, store what is
+   * not stored. Shared by Stage and Send, the two actions that put the STORED
+   * slip's words in front of her (or in a chart).
    *
-   * Also an autosave that already failed: it left nothing pending, and what is
-   * on her screen never reached the server.
+   * WHAT IT SAVES IS unsavedEdit AND NOTHING ELSE — the newest slip she has
+   * typed that no save was acknowledged for (see that ref for why it is always
+   * the newest). Read AFTER the wait, so a save in flight that stored it leaves
+   * nothing to do, one that failed leaves it to be stored here, and an edit
+   * typed during the wait is the one that goes.
+   *
+   * INVARIANT: this never sends a slip older than the newest one the page has
+   * sent or the server has acknowledged. It does not look at what failed, or at
+   * pendingSlip, to decide what to send.
    *
    * UNLIKE run(), A SAVE THAT FAILS IS A REFUSAL (`failed`). run() carries on
    * because its actions do not read the slip; staging and sending do nothing
-   * else. The save's own error is shown (the page's banner), and the edit stays
-   * pending for the next save or action.
+   * else. So is anything else going wrong on the way (the visit could not be
+   * started): this NEVER rejects. The error is shown in the page's banner, and
+   * the edit stays unsaved for the next Stage, Send, save or action.
    *
-   * @returns `failed` when the save failed; otherwise whether anything was stored.
+   * @returns `failed` when it could not be stored; otherwise whether anything was.
    */
   const storePendingSlip = useCallback(async (): Promise<"nothing" | "stored" | "failed"> => {
     if (!isOfficeId(office) || !page) return "nothing";
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = null;
-    if (saveInFlight.current) await saveInFlight.current;
-    const unsaved = pendingSlip.current ?? unstoredSlip.current;
-    pendingSlip.current = null;
-    if (!page.visit) await openVisit(office, aptNum, date);
-    if (!unsaved) return "nothing";
+    let sending: HygSlip | null = null;
     try {
-      adopt(await saveSlip(office, aptNum, unsaved));
-      unstoredSlip.current = null;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+      if (saveInFlight.current) await saveInFlight.current;
+      if (!page.visit) await openVisit(office, aptNum, date);
+      sending = unsavedEdit.current;
+      // Whatever was in line is either this slip or older than it.
+      pendingSlip.current = null;
+      if (!sending) return "nothing";
+      adopt(await saveSlip(office, aptNum, sending));
+      slipStored(sending);
       return "stored";
     } catch (err) {
-      // Kept for the next save or action — unless she has typed since.
-      if (pendingSlip.current === null) pendingSlip.current = unsaved;
-      if (err instanceof HygApiError) setError(err);
+      // Back in line for run() and the other actions — only if it is still the
+      // newest edit. It is still in unsavedEdit either way, or a newer one is.
+      if (sending && unsavedEdit.current === sending) pendingSlip.current = sending;
+      setError(err instanceof HygApiError ? err : new HygApiError("Could not save the visit", 0, null));
       return "failed";
     }
-  }, [office, aptNum, date, page, adopt]);
+  }, [office, aptNum, date, page, adopt, slipStored]);
 
   /**
    * Stage one unit — AFTER her last edit is stored.
@@ -1029,16 +1101,21 @@ export default function HygVisit() {
    * card (the tray reads the server's flags and then does not open the confirm)
    * instead of a confirm for words that no longer match the visit.
    *
-   * With nothing waiting this answers `true` AT ONCE, not as a promise: an
-   * untouched page opens the confirm in the same tick it always did. A save
-   * that fails answers `false` — no confirm, the page's banner, nothing sent.
+   * With nothing waiting this answers `true` AT ONCE, not as a promise: a page
+   * whose edits are all stored — untouched, or autosaved a moment ago — opens
+   * the confirm in the same tick it always did. A save that fails answers
+   * `false` — no confirm, the page's banner, nothing sent. The promise never
+   * rejects: storePendingSlip does not, and anything else is a refusal too.
    */
   const onBeforeSend = useCallback((): boolean | Promise<boolean> => {
     if (!slipWaiting()) return true;
     setBusy(true);
     setRefusal(null);
     return storePendingSlip()
-      .then((stored) => stored !== "failed")
+      .then(
+        (stored) => stored !== "failed",
+        () => false,
+      )
       .finally(() => setBusy(false));
   }, [slipWaiting, storePendingSlip]);
 

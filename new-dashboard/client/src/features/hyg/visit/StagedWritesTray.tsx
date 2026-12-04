@@ -434,9 +434,14 @@ export function StagedWritesTray({
     const stored = onBeforeSend ? onBeforeSend() : true;
     if (stored === true) setConfirming(ready);
     else if (stored !== false) {
-      void stored.then((ok) => {
-        if (ok) setConfirmAfterStore(true);
-      });
+      // A REJECTION IS A REFUSAL: no confirm, nothing sent, nothing left
+      // waiting. Saying why is the page's job (its error banner).
+      stored.then(
+        (ok) => {
+          if (ok) setConfirmAfterStore(true);
+        },
+        () => undefined,
+      );
     }
   };
   useEffect(() => {
