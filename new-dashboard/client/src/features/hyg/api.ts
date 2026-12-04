@@ -48,6 +48,7 @@ import {
   type HygCheckoutQuestionBadge,
   type TcCheckoutQuestionThread,
 } from "@shared/tc/checkoutRouting";
+import { HygCheckoutMessagesResponse } from "@shared/tc/checkoutMessages";
 import {
   type HygDayScope,
   FlagSourceSchema,
@@ -97,6 +98,17 @@ import {
   type ExistingTxBatchResponse,
   type ExistingTxSaveView,
 } from "@shared/hyg/contract";
+import {
+  NoteTemplatesResponseSchema,
+  NoteTemplateVersionsResponseSchema,
+  NoteTemplateWriteResponseSchema,
+  type EffectiveNoteTemplate,
+  type NoteTemplateSaveRequest,
+  type NoteTemplateVersion,
+  type NoteTemplateWriteResponse,
+  type NoteTemplatesResponse,
+} from "@shared/hyg/noteTemplateData";
+import type { VisitType } from "@shared/hyg/noteTemplates";
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:5000/api";
 
@@ -1295,6 +1307,30 @@ export async function replyCheckoutQuestion(office: OfficeId, aptNum: number, bo
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// HM-1 — the hygienist's private "Message to checkout"
+// ─────────────────────────────────────────────────────────────────────────────
+
+function parseMessages(raw: unknown): HygCheckoutMessagesResponse {
+  const parsed = HygCheckoutMessagesResponse.safeParse(raw);
+  if (!parsed.success) throw new HygApiError("CareIN returned checkout messages this page could not read", 0, "CONTRACT_MISMATCH");
+  return parsed.data;
+}
+
+/** The visit's messages to checkout (newest first), whether checkout has a card yet, and what it has seen. */
+export async function fetchCheckoutMessages(office: OfficeId, aptNum: number, signal?: AbortSignal): Promise<HygCheckoutMessagesResponse> {
+  return get(`/visit/${aptNum}/checkout-messages`, { office }, parseMessages, signal);
+}
+
+/**
+ * Send one message. The words travel in the BODY only — never in the URL. The
+ * answer is the visit's list read back. Independent of the note, the Router
+ * and the slip draft: nothing here touches them.
+ */
+export async function sendCheckoutMessage(office: OfficeId, aptNum: number, body: string): Promise<HygCheckoutMessagesResponse> {
+  return mutate("POST", `/visit/${aptNum}/checkout-messages`, { office }, parseMessages, { body });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // HN-1: Administration → Hygiene note wording
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1314,4 +1350,106 @@ export async function fetchNoteLines(office: OfficeId): Promise<HygNoteLineState
 /** Save one item's wording and switch. Answers the row as read back. */
 export async function saveNoteLine(office: OfficeId, trigger: HygNoteLineTrigger, body: HygNoteLineSaveRequest): Promise<HygNoteLineState> {
   return (await mutate("PUT", `/admin/note-lines/${trigger}`, { office }, parseNoteLines(HygNoteLineSaveResponseSchema), body)).line;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TE-1 / TE-2: each office's note templates — read by the visit form, edited
+// on /hyg/note-templates
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Every visit type's EFFECTIVE note template for one office: shipped, the
+ * office's own saved version, or `ok: false` when the stored one is unusable
+ * (the server then refuses to stage that visit type's note).
+ */
+export async function fetchNoteTemplates(office: OfficeId, signal?: AbortSignal): Promise<NoteTemplatesResponse> {
+  const parse = (raw: unknown): NoteTemplatesResponse => {
+    const parsed = NoteTemplatesResponseSchema.safeParse(raw);
+    if (!parsed.success) throw new HygApiError("The note templates answer could not be read", 0, "CONTRACT_MISMATCH");
+    return parsed.data;
+  };
+  return get("/note-templates", { office }, parse, signal);
+}
+
+/** The effective templates keyed by visit type. */
+export type NoteTemplateMap = Partial<Record<VisitType, EffectiveNoteTemplate>>;
+
+/**
+ * The same, as a page uses it: keyed by visit type, or null when they could not
+ * be loaded. A null makes the page fall back to the SHIPPED wording for its own
+ * display only — the server composes every staged note from the real template
+ * (and refuses when it is unusable), so a failed read here can never change
+ * what is written.
+ */
+export async function loadNoteTemplateMap(office: OfficeId, signal?: AbortSignal): Promise<NoteTemplateMap | null> {
+  try {
+    const res = await fetchNoteTemplates(office, signal);
+    const map: NoteTemplateMap = {};
+    for (const t of res.templates) map[t.visitType] = t;
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * TE-2: the same read, keeping what a page needs to know beyond the map —
+ * whether it FAILED (so the visit page can say so instead of quietly showing
+ * CareIN's fields) and whether this person may edit (so a link to the editor
+ * is offered only to someone who can use it). `loading` is the caller's state
+ * before this settles; this never answers it.
+ */
+export type NoteTemplatesLoad =
+  | { status: "loaded"; map: NoteTemplateMap; canEdit: boolean }
+  | { status: "failed"; message: string };
+
+export async function loadNoteTemplates(office: OfficeId, signal?: AbortSignal): Promise<NoteTemplatesLoad> {
+  try {
+    const res = await fetchNoteTemplates(office, signal);
+    const map: NoteTemplateMap = {};
+    for (const t of res.templates) map[t.visitType] = t;
+    return { status: "loaded", map, canEdit: res.canEdit };
+  } catch (e) {
+    return { status: "failed", message: e instanceof Error ? e.message : "Could not load the note templates" };
+  }
+}
+
+function parseTemplateWrite(raw: unknown): NoteTemplateWriteResponse {
+  const parsed = NoteTemplateWriteResponseSchema.safeParse(raw);
+  if (!parsed.success) throw new HygApiError("The note template answer could not be read", 0, "CONTRACT_MISMATCH");
+  return parsed.data;
+}
+
+/** Who changed one visit type's template, and how — newest first. Never the wording. */
+export async function fetchNoteTemplateVersions(office: OfficeId, visitType: VisitType, signal?: AbortSignal): Promise<NoteTemplateVersion[]> {
+  const parse = (raw: unknown) => {
+    const parsed = NoteTemplateVersionsResponseSchema.safeParse(raw);
+    if (!parsed.success) throw new HygApiError("The template history could not be read", 0, "CONTRACT_MISMATCH");
+    return parsed.data.versions;
+  };
+  return get(`/note-templates/${visitType}/versions`, { office }, parse, signal);
+}
+
+/**
+ * Save new lines as the next version. `baseVersion` is the version the editor
+ * LOADED (null = CareIN's template): a save over someone else's newer version
+ * is refused 409 NOTE_TEMPLATE_CHANGED. The answer is the server's read-back.
+ */
+export async function saveNoteTemplate(office: OfficeId, visitType: VisitType, body: Required<NoteTemplateSaveRequest>): Promise<NoteTemplateWriteResponse> {
+  return mutate("POST", `/note-templates/${visitType}`, { office }, parseTemplateWrite, body);
+}
+
+/** Make an earlier version current again (as a new version). */
+export async function restoreNoteTemplate(office: OfficeId, visitType: VisitType, version: number): Promise<NoteTemplateWriteResponse> {
+  return mutate("POST", `/note-templates/${visitType}/restore`, { office }, parseTemplateWrite, { version });
+}
+
+/** Back to CareIN's template (as a new version). */
+export async function resetNoteTemplate(office: OfficeId, visitType: VisitType): Promise<NoteTemplateWriteResponse> {
+  return mutate("POST", `/note-templates/${visitType}/reset`, { office }, parseTemplateWrite, {});
+}
+
+/** Copy this office's own template into another of the practice's offices. */
+export async function copyNoteTemplate(office: OfficeId, visitType: VisitType, targetOffice: OfficeId): Promise<NoteTemplateWriteResponse> {
+  return mutate("POST", `/note-templates/${visitType}/copy`, { office }, parseTemplateWrite, { targetOffice });
 }

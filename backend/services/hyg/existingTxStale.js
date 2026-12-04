@@ -38,11 +38,21 @@
  *   additional_notes  (HN-2) the NOTE prints the Additional notes box; its
  *                    payload carries `additionalNotesDigest` of those lines,
  *                    the medical-history digest's twin.
+ *   note_template  (TE-1) the NOTE was composed from the office's note
+ *                    template; its payload carries `noteTemplateRef`
+ *                    (`<visitType>:v<N>`, absent for the shipped template).
+ *                    A template saved, restored, reset or copied in after the
+ *                    note was staged makes it out of date — the send refuses
+ *                    PREVIEW_CHANGED rather than send words composed from a
+ *                    template the office has since replaced. Checked only when
+ *                    the caller passes the CURRENT ref (both callers do).
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
  */
 
+const contract = require('../../hyg/contract.gen.cjs');
 const existingTxStore = require('./existingTxStore');
 const composer = require('./stagedWriteComposer');
+const noteTemplateStore = require('./noteTemplateStore');
 const visitStore = require('./visitStore');
 
 const CARRIER_KINDS = Object.freeze(['note', 'router', 'tc-handoff']);
@@ -52,12 +62,14 @@ const STALE_STATES = Object.freeze(['Staged', 'Failed']);
  * Why ONE staged write's stored words are out of date, or null when current.
  *
  * @param {{ kind: string, existingTxDigest: string|null, medicalHistoryDigest: string|null,
- *           additionalNotesDigest?: string|null, preview: string[] }} row  the stored row's digests and preview
- * @param {{ visit: Record<string, any>, existingTx: object }} ctx  the visit as stored
- *   now (slip and items) and existingTxStore.loadForSend's answer
- * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|null}
+ *           additionalNotesDigest?: string|null, noteTemplateRef?: string|null,
+ *           preview: string[] }} row  the stored row's digests and preview
+ * @param {{ visit: Record<string, any>, existingTx: object, noteTemplateRef?: string|null }} ctx
+ *   the visit as stored now (slip and items), existingTxStore.loadForSend's
+ *   answer, and (TE-1) the CURRENT note template ref — currentNoteTemplateRef
+ * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|null}
  */
-function staleReason(row, { visit, existingTx }) {
+function staleReason(row, { visit, existingTx, noteTemplateRef }) {
   if (row.kind === 'note' || row.kind === 'router') {
     if ((row.existingTxDigest || null) !== composer.existingTxDigest(row.kind, existingTx)) {
       return 'existing_tx';
@@ -69,6 +81,16 @@ function staleReason(row, { visit, existingTx }) {
     // box existed carries no digest and stays current while the box is empty.
     if (row.kind === 'note' && (row.additionalNotesDigest || null) !== composer.additionalNotesDigest(visit.slip)) {
       return 'additional_notes';
+    }
+    // TE-1: the office's note template. A row staged before TE-1, or on the
+    // shipped template, carries no ref and stays current while the office has
+    // no saved version for that visit type.
+    if (
+      row.kind === 'note' &&
+      noteTemplateRef !== undefined &&
+      (row.noteTemplateRef || null) !== (noteTemplateRef || null)
+    ) {
+      return 'note_template';
     }
     return null;
   }
@@ -90,6 +112,24 @@ function staleReason(row, { visit, existingTx }) {
 }
 
 /**
+ * TE-1: the ref of the note template this visit's note would be composed from
+ * NOW — null for the shipped template (or no visit type), `<visitType>:v<N>`
+ * for an office version, `<visitType>:invalid` for an unusable one (which never
+ * equals a stored ref, so a note staged before it went bad reads out of date
+ * and its send is refused).
+ *
+ * @param {{ query: Function }} pool
+ * @param {string} office the visit's own office
+ * @param {Record<string, any>} visit
+ * @returns {Promise<string|null>}
+ */
+async function currentNoteTemplateRef(pool, office, visit) {
+  const visitType = visit && visit.slip ? visit.slip.visitType : null;
+  if (!contract.VISIT_TYPES.includes(visitType)) return null;
+  return noteTemplateStore.templateRef(await noteTemplateStore.effectiveTemplate(pool, office, visitType));
+}
+
+/**
  * The out-of-date kinds for this visit, and why.
  *
  * @param {import('pg').Pool} pool
@@ -102,7 +142,8 @@ async function staleKinds(pool, visit) {
   const staged = await pool.query(
     `SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,
             payload->>'medicalHistoryDigest' AS medical_history_digest,
-            payload->>'additionalNotesDigest' AS additional_notes_digest
+            payload->>'additionalNotesDigest' AS additional_notes_digest,
+            payload->>'noteTemplateRef' AS note_template_ref
        FROM hyg_staged_write
       WHERE visit_id = $1 AND office = $2 AND kind = ANY($3::text[]) AND state = ANY($4::text[])`,
     [visit.visitId, visit.office, CARRIER_KINDS, STALE_STATES]
@@ -112,6 +153,10 @@ async function staleKinds(pool, visit) {
   const stale = new Map();
   if (carriers.length === 0) return stale;
   const existingTx = await existingTxStore.loadForSend(pool, { office: visit.office, visitId: visit.visitId });
+  // TE-1: read only when a note is among the carriers.
+  const noteTemplateRef = carriers.some((r) => r.kind === 'note')
+    ? await currentNoteTemplateRef(pool, visit.office, visit)
+    : undefined;
   const previews = new Map(
     (Array.isArray(visit.stagedWrites) ? visit.stagedWrites : []).map((w) => [w.kind, w.preview])
   );
@@ -122,9 +167,10 @@ async function staleKinds(pool, visit) {
         existingTxDigest: typeof row.existing_tx_digest === 'string' ? row.existing_tx_digest : null,
         medicalHistoryDigest: typeof row.medical_history_digest === 'string' ? row.medical_history_digest : null,
         additionalNotesDigest: typeof row.additional_notes_digest === 'string' ? row.additional_notes_digest : null,
+        noteTemplateRef: typeof row.note_template_ref === 'string' ? row.note_template_ref : null,
         preview: previews.get(row.kind) || [],
       },
-      { visit, existingTx }
+      { visit, existingTx, noteTemplateRef }
     );
     if (reason) stale.set(row.kind, reason);
   }
@@ -154,4 +200,4 @@ async function annotate(pool, visit) {
   };
 }
 
-module.exports = { staleKinds, staleReason, annotate, CARRIER_KINDS, STALE_STATES };
+module.exports = { staleKinds, staleReason, annotate, currentNoteTemplateRef, CARRIER_KINDS, STALE_STATES };

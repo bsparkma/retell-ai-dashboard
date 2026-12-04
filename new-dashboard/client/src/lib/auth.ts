@@ -82,10 +82,10 @@ export interface AuthUser {
    */
   voiceLab: boolean;
   /**
-   * Whether perio voice entry (queue item 35) answers on this server: the same
-   * predicate the token route checks (HYG_VOICE exactly '1'). Absent (older
-   * backend) reads as false, so the perio sheet never offers an Arm button that
-   * would 404.
+   * Whether hyg voice — perio voice entry (queue item 35) and the notes box's
+   * dictation (VD-1) — answers on this server: the same predicate the token
+   * route checks (HYG_VOICE exactly '1'). Absent (older backend) reads as false,
+   * so neither page offers a microphone that would 404.
    */
   hygVoice: boolean;
 }

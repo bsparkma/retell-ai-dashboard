@@ -33,7 +33,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ALL_OFFICES, useOffice } from "@/contexts/OfficeContext";
-import { HygApiError, fetchNoteLines, saveNoteLine } from "@/features/hyg/api";
+import { HygApiError, fetchNoteLines, loadNoteTemplateMap, saveNoteLine, type NoteTemplateMap } from "@/features/hyg/api";
+import { effectiveLines } from "@shared/hyg/noteTemplateData";
+import { sampleNote } from "@/features/hyg/sampleNote";
 import { asOfficeKey, servedOfficeKeys } from "@/lib/officeKeys";
 import {
   HYG_NOTE_LINE_MAX,
@@ -44,17 +46,15 @@ import {
   HYG_NOTE_LINE_TRIGGER_LABELS,
   HygNoteLinePlacementSchema,
   noteLineTextProblem,
-  onNoteLines,
   placementOf,
-  sampleDoneTodayFor,
   type HygNoteLineState,
 } from "@shared/hyg/noteLines";
 import {
   VISIT_TYPE_LABELS,
   VisitTypeSchema,
   noteLinePlacementFallsBack,
-  renderVisitNote,
   visitTypeChoices,
+  type NoteLine,
   type VisitType,
 } from "@shared/hyg/noteTemplates";
 import type { OfficeId } from "@shared/tc/contract";
@@ -68,38 +68,16 @@ function errorText(e: unknown): string {
 const SAMPLE_VISIT_TYPES: readonly VisitType[] = visitTypeChoices(null);
 
 /** The live visit types with no assessment line: every placement prints at one position there. */
-const FALLBACK_VISIT_TYPES: readonly VisitType[] = SAMPLE_VISIT_TYPES.filter(noteLinePlacementFallsBack);
+const FALLBACK_VISIT_TYPES: readonly VisitType[] = SAMPLE_VISIT_TYPES.filter((t) => noteLinePlacementFallsBack(t));
 const FALLBACK_NAMES = FALLBACK_VISIT_TYPES.map((t) => VISIT_TYPE_LABELS[t]).join(", ");
 
 /**
  * The sample note: the real renderer, made-up data, every On line's item
- * ticked. The same fake data for every visit type, plus only what a type's
- * note cannot render without (the SRP note's quad, the Laser note's quadrant).
+ * ticked — features/hyg/sampleNote.ts's "filled" sample, which the note
+ * template editor (TE-2) draws from too, so the two pages agree.
  */
-function sampleNote(lines: readonly HygNoteLineState[], visitType: VisitType): string {
-  const on = onNoteLines(lines);
-  const extra = visitType === "laser" ? ["laser-ur"] : [];
-  const doneToday = ["prophy", ...extra, ...sampleDoneTodayFor(on).filter((id) => id !== "prophy" && !extra.includes(id))];
-  return renderVisitNote({
-    visitType,
-    fields: {
-      ste: { grades: ["WNL"], detail: "" },
-      hte: { grades: ["WNL"], detail: "" },
-      plaque: { grades: ["Minimal"], detail: "" },
-      calculus: { grades: ["Slight"], detail: "" },
-      bleeding: { grades: ["Minimal"], detail: "" },
-    },
-    chiefComplaint: "None",
-    findings: "",
-    rtc: "",
-    doneToday,
-    xrayTypes: [],
-    productsDispensed: [],
-    recallMonths: 6,
-    perioChartUpdated: null,
-    srpQuads: visitType === "srp" ? [1] : [],
-    officeNoteLines: on,
-  }).join("\n");
+function sampleNoteFor(lines: readonly HygNoteLineState[], visitType: VisitType, template?: readonly NoteLine[]): string {
+  return sampleNote("filled", visitType, lines, template);
 }
 
 function LineRow({
@@ -261,9 +239,22 @@ function OfficeNoteLines({ office }: { office: OfficeId }) {
     void load();
   }, [load]);
 
+  // TE-1: the sample uses THIS office's effective template. A failed read (null)
+  // shows CareIN's shipped template — this page is a preview, never a write.
+  const [templates, setTemplates] = useState<NoteTemplateMap | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setTemplates(null);
+    void loadNoteTemplateMap(office, controller.signal).then((map) => {
+      if (!controller.signal.aborted) setTemplates(map);
+    });
+    return () => controller.abort();
+  }, [office]);
+
   const [visitType, setVisitType] = useState<VisitType>("adult_prophy_recall");
-  const preview = useMemo(() => sampleNote(drafts, visitType), [drafts, visitType]);
-  const fallsBack = noteLinePlacementFallsBack(visitType);
+  const template = effectiveLines(templates?.[visitType]);
+  const preview = useMemo(() => sampleNoteFor(drafts, visitType, template), [drafts, visitType, template]);
+  const fallsBack = noteLinePlacementFallsBack(visitType, template);
 
   if (error) {
     return (

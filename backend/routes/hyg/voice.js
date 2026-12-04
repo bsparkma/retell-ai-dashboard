@@ -1,8 +1,10 @@
 'use strict';
 
 /**
- * /api/hyg/voice — perio voice entry's ONLY backend surface: one token route
- * (queue item 35).
+ * /api/hyg/voice — the hyg voice feature's ONLY backend surface: one token
+ * route. Two callers share it: perio voice entry (queue item 35) and the visit
+ * page's Additional notes dictation (VD-1). Same route, same budget, same
+ * rules; nothing here knows or asks which one is calling.
  *
  *   POST /api/hyg/voice/token?office=roland|valley → { success: true, token, region }
  *
@@ -19,9 +21,11 @@
  * ═════════════════════════════════════════════════════════════════════════════
  * WHAT THIS ROUTE IS NOT ALLOWED TO BECOME
  * ═════════════════════════════════════════════════════════════════════════════
- * Audio goes browser → Azure directly. Recognised text stays in the browser and
- * becomes readings in the perio chart the hygienist is already editing; those
- * readings reach CareIN through the chart's EXISTING save, and Open Dental only
+ * Audio goes browser → Azure directly. Recognised text stays in the browser.
+ * On the perio sheet it becomes readings in the chart the hygienist is already
+ * editing, which reach CareIN through the chart's EXISTING save; in the notes
+ * box (VD-1) it becomes words in the Additional notes box, which reach CareIN
+ * through the slip's EXISTING autosave. Open Dental hears of either only
  * through the EXISTING stage → confirm → send. So there is no transcript route,
  * no upload route, and no "apply what I said" route. A request that carries a
  * body is refused outright (400) so the token route cannot quietly grow into

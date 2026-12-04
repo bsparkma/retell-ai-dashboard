@@ -387,7 +387,7 @@ test('exactly ONE file registers non-GET hyg routes, and it is the named one', (
   // registers `PUT /:trigger`, an office's Done-today note wording. It writes
   // the practice's own settings row (hyg_note_lines), never the visit store and
   // never Open Dental; the test BELOW the voice one holds it to exactly that.
-  const ALLOWED = ['visit.js', 'voice.js', 'noteLines.js'];
+  const ALLOWED = ['visit.js', 'voice.js', 'noteLines.js', 'noteTemplates.js'];
   const offenders = [];
   for (const file of hygSources()) {
     if (file.endsWith('.test.js') || file.endsWith('hygTestUtils.js')) continue;

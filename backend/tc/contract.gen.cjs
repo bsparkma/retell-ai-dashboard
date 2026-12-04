@@ -14813,10 +14813,10 @@ var require_zod = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.z = void 0;
-    var z21 = __importStar(require_external());
-    exports2.z = z21;
+    var z22 = __importStar(require_external());
+    exports2.z = z22;
     __exportStar(require_external(), exports2);
-    exports2.default = z21;
+    exports2.default = z22;
   }
 });
 
@@ -14884,8 +14884,15 @@ __export(contract_entry_exports, {
   FollowupSource: () => FollowupSource,
   FollowupStatus: () => FollowupStatus,
   FooterBlock: () => FooterBlock,
+  HYG_CHECKOUT_ACK_MAX: () => HYG_CHECKOUT_ACK_MAX,
+  HYG_CHECKOUT_MESSAGE_EMPTY: () => HYG_CHECKOUT_MESSAGE_EMPTY,
+  HYG_CHECKOUT_MESSAGE_MAX: () => HYG_CHECKOUT_MESSAGE_MAX,
+  HYG_CHECKOUT_MESSAGE_TOO_LONG: () => HYG_CHECKOUT_MESSAGE_TOO_LONG,
   HeaderBlock: () => HeaderBlock,
   HighlightBlock: () => HighlightBlock,
+  HygCheckoutMessage: () => HygCheckoutMessage,
+  HygCheckoutMessagePost: () => HygCheckoutMessagePost,
+  HygCheckoutMessagesResponse: () => HygCheckoutMessagesResponse,
   HygCheckoutQuestionBadge: () => HygCheckoutQuestionBadge,
   HygCheckoutQuestionBadgesResponse: () => HygCheckoutQuestionBadgesResponse,
   HygCheckoutThreadResponse: () => HygCheckoutThreadResponse,
@@ -15112,6 +15119,7 @@ __export(contract_entry_exports, {
   TcCheckoutCaseTreatment: () => TcCheckoutCaseTreatment,
   TcCheckoutDismissRequest: () => TcCheckoutDismissRequest,
   TcCheckoutHandoff: () => TcCheckoutHandoff,
+  TcCheckoutHygieneMarker: () => TcCheckoutHygieneMarker,
   TcCheckoutItemPriority: () => TcCheckoutItemPriority,
   TcCheckoutManualAddRequest: () => TcCheckoutManualAddRequest,
   TcCheckoutNextVisit: () => TcCheckoutNextVisit,
@@ -15158,6 +15166,11 @@ __export(contract_entry_exports, {
   TcFollowup: () => TcFollowup,
   TcGalleryCase: () => TcGalleryCase,
   TcHygieneIntake: () => TcHygieneIntake,
+  TcHygieneMessageCountMap: () => TcHygieneMessageCountMap,
+  TcHygieneMessageCounts: () => TcHygieneMessageCounts,
+  TcHygieneMessagesAckRequest: () => TcHygieneMessagesAckRequest,
+  TcHygieneMessagesAckResponse: () => TcHygieneMessagesAckResponse,
+  TcHygieneMessagesResponse: () => TcHygieneMessagesResponse,
   TcIntakeKind: () => TcIntakeKind,
   TcIntakeSourceKey: () => TcIntakeSourceKey,
   TcLegacyUserMapEntry: () => TcLegacyUserMapEntry,
@@ -15246,7 +15259,7 @@ __export(contract_entry_exports, {
   Urgency: () => Urgency,
   Uuid: () => Uuid,
   VoiceHandoffDetail: () => VoiceHandoffDetail,
-  ZodError: () => import_zod20.ZodError,
+  ZodError: () => import_zod21.ZodError,
   addBusinessDays: () => addBusinessDays,
   allPresetViolations: () => allPresetViolations,
   appointmentWhenLabel: () => appointmentWhenLabel,
@@ -15281,6 +15294,8 @@ __export(contract_entry_exports, {
   galleryToRow: () => galleryToRow,
   holdingLast: () => holdingLast,
   htmlToPlainText: () => htmlToPlainText,
+  hygieneMessagePill: () => hygieneMessagePill,
+  hygieneMessagePillLabel: () => hygieneMessagePillLabel,
   intensityFor: () => intensityFor,
   isContactAttemptDetail: () => isContactAttemptDetail,
   isDefaultStyling: () => isDefaultStyling,
@@ -15376,7 +15391,7 @@ __export(contract_entry_exports, {
   verbalDoctorLabel: () => verbalDoctorLabel,
   wrapToChars: () => wrapToChars,
   wrapToWidth: () => wrapToWidth,
-  z: () => import_zod20.z
+  z: () => import_zod21.z
 });
 module.exports = __toCommonJS(contract_entry_exports);
 
@@ -18581,6 +18596,13 @@ var TcCheckoutOutcomeRequest = import_zod10.z.object({
   aptNum: import_zod10.z.number().int().positive().nullable().optional()
 }).strict();
 var TcCheckoutDismissRequest = import_zod10.z.object({ reason: import_zod10.z.string().trim().min(1).max(500) }).strict();
+var TcCheckoutHygieneMarker = import_zod10.z.object({
+  unacknowledged: import_zod10.z.number().int().min(0),
+  total: import_zod10.z.number().int().min(1),
+  /** The newest message's created time (ISO), acknowledged or not. */
+  newestAt: import_zod10.z.string(),
+  patientName: import_zod10.z.string()
+});
 var TcCheckoutSummary = import_zod10.z.object({
   success: import_zod10.z.literal(true),
   office: OfficeKeySchema,
@@ -18589,7 +18611,14 @@ var TcCheckoutSummary = import_zod10.z.object({
   today: import_zod10.z.string().nullable(),
   waiting: import_zod10.z.number().int().nonnegative(),
   /** The newest waiting handoff — what an arrival toast names. Null when none. */
-  newest: import_zod10.z.object({ handoffId: import_zod10.z.string().uuid(), patientName: import_zod10.z.string(), createdAt: import_zod10.z.string() }).nullable()
+  newest: import_zod10.z.object({ handoffId: import_zod10.z.string().uuid(), patientName: import_zod10.z.string(), createdAt: import_zod10.z.string() }).nullable(),
+  /**
+   * CO-8: handoffId → that waiting card's hygiene-message marker (cards with
+   * no message are absent). Counts and the newest message's time — never the
+   * words or the author — plus the card's own patient name for the in-app
+   * banner line (as `newest` carries it). Absent on a switched-off office.
+   */
+  hygieneMessages: import_zod10.z.record(import_zod10.z.string(), TcCheckoutHygieneMarker).default({})
 });
 var TcCheckoutSubmitResponse = import_zod10.z.object({
   success: import_zod10.z.literal(true),
@@ -18748,46 +18777,102 @@ function openQuestionCount(messages) {
   return messages.filter((m) => m.authorRole === "tc" && m.resolvedAt === null).length;
 }
 
-// shared/tc/notifications.ts
+// shared/tc/checkoutMessages.ts
 var import_zod12 = __toESM(require_zod(), 1);
-var TcNotificationEvent = import_zod12.z.enum(["checkout_handoff", "referral_signoff"]);
+var HYG_CHECKOUT_MESSAGE_MAX = 1e3;
+var HYG_CHECKOUT_MESSAGE_EMPTY = "Write a message for checkout first";
+var HYG_CHECKOUT_MESSAGE_TOO_LONG = `A message to checkout is at most ${HYG_CHECKOUT_MESSAGE_MAX} characters`;
+var HygCheckoutMessagePost = import_zod12.z.object({
+  body: import_zod12.z.string().trim().min(1, HYG_CHECKOUT_MESSAGE_EMPTY).max(HYG_CHECKOUT_MESSAGE_MAX, HYG_CHECKOUT_MESSAGE_TOO_LONG)
+}).strict();
+var HygCheckoutMessage = import_zod12.z.object({
+  messageId: import_zod12.z.string().uuid(),
+  body: import_zod12.z.string(),
+  createdAt: import_zod12.z.string(),
+  /** The SSO identity that sent it. */
+  authorEmail: import_zod12.z.string(),
+  /** The office's hygiene roster name for that identity, else the email. */
+  authorName: import_zod12.z.string(),
+  acknowledgedAt: import_zod12.z.string().nullable(),
+  acknowledgedBy: import_zod12.z.string().nullable()
+});
+var HygCheckoutMessagesResponse = import_zod12.z.object({
+  success: import_zod12.z.literal(true),
+  office: OfficeKeySchema,
+  aptNum: import_zod12.z.number().int().positive(),
+  /** False until the patient's checkout card appears (by any origin). */
+  cardExists: import_zod12.z.boolean(),
+  messages: import_zod12.z.array(HygCheckoutMessage)
+});
+var TcHygieneMessageCounts = import_zod12.z.object({
+  unacknowledged: import_zod12.z.number().int().min(0),
+  total: import_zod12.z.number().int().min(1)
+});
+var TcHygieneMessageCountMap = import_zod12.z.record(import_zod12.z.string(), TcHygieneMessageCounts);
+var TcHygieneMessagesResponse = import_zod12.z.object({
+  success: import_zod12.z.literal(true),
+  messages: import_zod12.z.array(HygCheckoutMessage)
+});
+var TcHygieneMessagesAckResponse = import_zod12.z.object({
+  success: import_zod12.z.literal(true),
+  acknowledged: import_zod12.z.number().int().min(0),
+  messages: import_zod12.z.array(HygCheckoutMessage)
+});
+var HYG_CHECKOUT_ACK_MAX = 50;
+var TcHygieneMessagesAckRequest = import_zod12.z.object({
+  messageIds: import_zod12.z.array(import_zod12.z.string().uuid({ message: "Each message id must be a UUID" })).min(1, { message: "Name at least one message" }).max(HYG_CHECKOUT_ACK_MAX, { message: `Name at most ${HYG_CHECKOUT_ACK_MAX} messages` }).refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
+    message: "A message id may appear only once"
+  })
+}).strict();
+function hygieneMessagePillLabel(count) {
+  return count > 1 ? `Message from hygiene (${count})` : "Message from hygiene";
+}
+function hygieneMessagePill(counts) {
+  if (!counts || counts.total <= 0) return null;
+  if (counts.unacknowledged > 0) return { label: hygieneMessagePillLabel(counts.unacknowledged), unacknowledged: true };
+  return { label: hygieneMessagePillLabel(counts.total), unacknowledged: false };
+}
+
+// shared/tc/notifications.ts
+var import_zod13 = __toESM(require_zod(), 1);
+var TcNotificationEvent = import_zod13.z.enum(["checkout_handoff", "referral_signoff"]);
 var TC_NOTIFICATION_EVENT_LABELS = {
   checkout_handoff: "A patient is headed to checkout",
   referral_signoff: "A referral is waiting for the doctor's sign-off"
 };
-var TcNotificationLevel = import_zod12.z.enum(["silent", "banner", "sound_banner"]);
+var TcNotificationLevel = import_zod13.z.enum(["silent", "banner", "sound_banner"]);
 var TC_NOTIFICATION_LEVEL_LABELS = {
   silent: "Badge only",
   banner: "Banner",
   sound_banner: "Sound + banner"
 };
 var DEFAULT_NOTIFICATION_LEVEL = "banner";
-var TcNotificationSource = import_zod12.z.enum(["user", "office", "default"]);
+var TcNotificationSource = import_zod13.z.enum(["user", "office", "default"]);
 function resolveNotificationLevel(mine, officeDefault) {
   if (mine) return { level: mine, source: "user" };
   if (officeDefault) return { level: officeDefault, source: "office" };
   return { level: DEFAULT_NOTIFICATION_LEVEL, source: "default" };
 }
-var TcNotificationPrefRow = import_zod12.z.object({
+var TcNotificationPrefRow = import_zod13.z.object({
   event: TcNotificationEvent,
   level: TcNotificationLevel,
   source: TcNotificationSource,
   mine: TcNotificationLevel.nullable(),
   officeDefault: TcNotificationLevel.nullable()
 });
-var TcNotificationPrefsResponse = import_zod12.z.object({
-  success: import_zod12.z.literal(true),
+var TcNotificationPrefsResponse = import_zod13.z.object({
+  success: import_zod13.z.literal(true),
   office: OfficeKeySchema,
   /** Whether the caller may change the office default (admin). */
-  canEditOffice: import_zod12.z.boolean(),
-  events: import_zod12.z.array(TcNotificationPrefRow)
+  canEditOffice: import_zod13.z.boolean(),
+  events: import_zod13.z.array(TcNotificationPrefRow)
 });
-var TcNotificationMineRequest = import_zod12.z.object({ level: TcNotificationLevel.nullable() }).strict();
-var TcNotificationOfficeRequest = import_zod12.z.object({ level: TcNotificationLevel.nullable() }).strict();
+var TcNotificationMineRequest = import_zod13.z.object({ level: TcNotificationLevel.nullable() }).strict();
+var TcNotificationOfficeRequest = import_zod13.z.object({ level: TcNotificationLevel.nullable() }).strict();
 
 // shared/tc/referrals.ts
-var import_zod13 = __toESM(require_zod(), 1);
-var TcReferralStatus = import_zod13.z.enum([
+var import_zod14 = __toESM(require_zod(), 1);
+var TcReferralStatus = import_zod14.z.enum([
   "draft",
   "pending_signoff",
   "approved",
@@ -18809,7 +18894,7 @@ var TC_REFERRAL_STATUS_LABELS = {
   declined: "Declined",
   cancelled: "Cancelled"
 };
-var TcReferralUrgency = import_zod13.z.enum(["routine", "soon", "urgent"]);
+var TcReferralUrgency = import_zod14.z.enum(["routine", "soon", "urgent"]);
 var TC_REFERRAL_URGENCY_LABELS = {
   routine: "Routine",
   soon: "Soon",
@@ -18825,7 +18910,7 @@ var TC_REFERRAL_ATTACHMENT_TYPES = [
 var TC_REFERRAL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 var TC_REFERRAL_ATTACHMENT_MAX_FILES = 5;
 var TC_REFERRAL_ATTACHMENT_SOURCES = ["staff", "specialist_page"];
-var TcReferralAttachmentSource = import_zod13.z.enum(TC_REFERRAL_ATTACHMENT_SOURCES);
+var TcReferralAttachmentSource = import_zod14.z.enum(TC_REFERRAL_ATTACHMENT_SOURCES);
 var TC_REFERRAL_FINDINGS_FILE_TYPES = ["application/pdf", "image/png", "image/jpeg"];
 var TC_REFERRAL_FINDINGS_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
 var TC_REFERRAL_FINDINGS_MAX_FILES = 5;
@@ -18834,19 +18919,19 @@ var TC_REFERRAL_FINDINGS_STATUSES = ["sent", "acknowledged", "patient_seen"];
 var REFERRAL_SPECIALIST_FILES_HEADING = "From the specialist's office";
 var REFERRAL_EXTERNAL_FILE_TAG = "External file";
 var TC_REFERRAL_DIRECTORY_FORM_TYPES = ["application/pdf", "image/png", "image/jpeg"];
-var TcReferralDirectoryFormType = import_zod13.z.enum(TC_REFERRAL_DIRECTORY_FORM_TYPES);
+var TcReferralDirectoryFormType = import_zod14.z.enum(TC_REFERRAL_DIRECTORY_FORM_TYPES);
 var TC_REFERRAL_DIRECTORY_FORM_MAX_BYTES = TC_REFERRAL_ATTACHMENT_MAX_BYTES;
-var TcReferralDirectoryForm = import_zod13.z.object({
-  formId: import_zod13.z.string().uuid(),
-  version: import_zod13.z.number().int().positive(),
-  fileName: import_zod13.z.string(),
+var TcReferralDirectoryForm = import_zod14.z.object({
+  formId: import_zod14.z.string().uuid(),
+  version: import_zod14.z.number().int().positive(),
+  fileName: import_zod14.z.string(),
   contentType: TcReferralDirectoryFormType,
-  sizeBytes: import_zod13.z.number().int().positive(),
-  uploadedBy: import_zod13.z.string(),
-  uploadedAt: import_zod13.z.string()
+  sizeBytes: import_zod14.z.number().int().positive(),
+  uploadedBy: import_zod14.z.string(),
+  uploadedAt: import_zod14.z.string()
 });
-var TcReferralDirectoryFormResponse = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
+var TcReferralDirectoryFormResponse = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
   form: TcReferralDirectoryForm
 });
 var TC_REFERRAL_REQUESTED_ITEMS = [
@@ -18861,7 +18946,7 @@ var TC_REFERRAL_REQUESTED_ITEMS = [
   "medication_list",
   "treatment_plan"
 ];
-var TcReferralRequestedItem = import_zod13.z.enum(TC_REFERRAL_REQUESTED_ITEMS);
+var TcReferralRequestedItem = import_zod14.z.enum(TC_REFERRAL_REQUESTED_ITEMS);
 var TC_REFERRAL_REQUESTED_ITEM_LABELS = {
   pa_xrays: "PA X-rays",
   bitewings: "Bitewings",
@@ -18875,7 +18960,7 @@ var TC_REFERRAL_REQUESTED_ITEM_LABELS = {
   treatment_plan: "Treatment plan"
 };
 var REFERRAL_REQUESTED_ITEMS_AUTO_LINE = "Added to every emailed letter automatically from Open Dental: patient phone and email, date of birth, insurance on file.";
-var TcReferralRequestedItems = import_zod13.z.array(TcReferralRequestedItem).max(TC_REFERRAL_REQUESTED_ITEMS.length).refine((v) => new Set(v).size === v.length, "Each item may be listed only once");
+var TcReferralRequestedItems = import_zod14.z.array(TcReferralRequestedItem).max(TC_REFERRAL_REQUESTED_ITEMS.length).refine((v) => new Set(v).size === v.length, "Each item may be listed only once");
 function orderRequestedItems(keys) {
   const set = new Set(keys);
   return TC_REFERRAL_REQUESTED_ITEMS.filter((k) => set.has(k));
@@ -18892,9 +18977,9 @@ function uncheckedConfirmText(unchecked) {
   return `Not ticked: ${unchecked.map((k) => TC_REFERRAL_REQUESTED_ITEM_LABELS[k]).join(", ")}. Send anyway?`;
 }
 var DIRECTORY_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-var Field = (max) => import_zod13.z.string().trim().max(max);
-var TcReferralDirectoryInput = import_zod13.z.object({
-  practiceName: import_zod13.z.string().trim().min(1, "Practice name is required").max(200),
+var Field = (max) => import_zod14.z.string().trim().max(max);
+var TcReferralDirectoryInput = import_zod14.z.object({
+  practiceName: import_zod14.z.string().trim().min(1, "Practice name is required").max(200),
   specialistName: Field(200).default(""),
   specialty: Field(120).default(""),
   contactPerson: Field(200).default(""),
@@ -18903,29 +18988,29 @@ var TcReferralDirectoryInput = import_zod13.z.object({
   fax: Field(40).default(""),
   notes: Field(2e3).default(""),
   preferredFormatNotes: Field(2e3).default(""),
-  active: import_zod13.z.boolean().default(true),
+  active: import_zod14.z.boolean().default(true),
   /** RF-2: what this specialist asks for with a referral. */
   requestedItems: TcReferralRequestedItems.default([])
 }).strict();
-var TcReferralDirectoryEntry = import_zod13.z.object({
-  entryId: import_zod13.z.string().uuid(),
+var TcReferralDirectoryEntry = import_zod14.z.object({
+  entryId: import_zod14.z.string().uuid(),
   officeId: OfficeKeySchema,
-  practiceName: import_zod13.z.string(),
-  specialistName: import_zod13.z.string(),
-  specialty: import_zod13.z.string(),
-  contactPerson: import_zod13.z.string(),
-  email: import_zod13.z.string(),
-  phone: import_zod13.z.string(),
-  fax: import_zod13.z.string(),
-  notes: import_zod13.z.string(),
-  preferredFormatNotes: import_zod13.z.string(),
-  active: import_zod13.z.boolean(),
+  practiceName: import_zod14.z.string(),
+  specialistName: import_zod14.z.string(),
+  specialty: import_zod14.z.string(),
+  contactPerson: import_zod14.z.string(),
+  email: import_zod14.z.string(),
+  phone: import_zod14.z.string(),
+  fax: import_zod14.z.string(),
+  notes: import_zod14.z.string(),
+  preferredFormatNotes: import_zod14.z.string(),
+  active: import_zod14.z.boolean(),
   /** RF-2: what they ask for, in the fixed order. Defaults to [] for an older server. */
-  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
-  createdBy: import_zod13.z.string(),
-  createdAt: import_zod13.z.string(),
-  updatedBy: import_zod13.z.string(),
-  updatedAt: import_zod13.z.string(),
+  requestedItems: import_zod14.z.array(TcReferralRequestedItem).default([]),
+  createdBy: import_zod14.z.string(),
+  createdAt: import_zod14.z.string(),
+  updatedBy: import_zod14.z.string(),
+  updatedAt: import_zod14.z.string(),
   /**
    * RF-1: the specialist's own blank referral form, current version. Present
    * only when one is on file (absent = none) — on the TC and hygiene directory
@@ -18933,50 +19018,50 @@ var TcReferralDirectoryEntry = import_zod13.z.object({
    */
   form: TcReferralDirectoryForm.optional()
 });
-var TcReferralPolicy = import_zod13.z.object({
-  value: import_zod13.z.boolean(),
-  source: import_zod13.z.enum(["env", "office", "default"])
+var TcReferralPolicy = import_zod14.z.object({
+  value: import_zod14.z.boolean(),
+  source: import_zod14.z.enum(["env", "office", "default"])
 });
 var TC_REFERRAL_SIGNOFF_MODES = ["doctor", "verbal", "off"];
-var TcReferralSignoffMode = import_zod13.z.enum(TC_REFERRAL_SIGNOFF_MODES);
+var TcReferralSignoffMode = import_zod14.z.enum(TC_REFERRAL_SIGNOFF_MODES);
 function signoffModeRequiresSignoff(mode) {
   return mode !== "off";
 }
-var TcReferralSignoffModePolicy = import_zod13.z.object({
+var TcReferralSignoffModePolicy = import_zod14.z.object({
   value: TcReferralSignoffMode,
-  source: import_zod13.z.enum(["env", "office", "default"])
+  source: import_zod14.z.enum(["env", "office", "default"])
 });
-var TcReferralSettingsResponse = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
+var TcReferralSettingsResponse = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
   office: OfficeKeySchema,
   signoffRequired: TcReferralPolicy,
   /** The mode signoffRequired is derived from. Optional only for an older server. */
   signoffMode: TcReferralSignoffModePolicy.optional(),
   autosendOnApproval: TcReferralPolicy,
   /** Admin-only for now: may this user change the two policies? */
-  canEdit: import_zod13.z.boolean(),
-  updatedBy: import_zod13.z.string().nullable(),
-  updatedAt: import_zod13.z.string().nullable()
+  canEdit: import_zod14.z.boolean(),
+  updatedBy: import_zod14.z.string().nullable(),
+  updatedAt: import_zod14.z.string().nullable()
 });
-var TcReferralSettingsRequest = import_zod13.z.object({
+var TcReferralSettingsRequest = import_zod14.z.object({
   /** Legacy: true = 'doctor', false = 'off'. Never together with signoffMode. */
-  signoffRequired: import_zod13.z.boolean().optional(),
+  signoffRequired: import_zod14.z.boolean().optional(),
   signoffMode: TcReferralSignoffMode.optional(),
-  autosendOnApproval: import_zod13.z.boolean().optional()
+  autosendOnApproval: import_zod14.z.boolean().optional()
 }).strict().refine(
   (v) => v.signoffRequired !== void 0 || v.signoffMode !== void 0 || v.autosendOnApproval !== void 0,
   "Nothing to change"
 ).refine((v) => v.signoffRequired === void 0 || v.signoffMode === void 0, "Send signoffMode or signoffRequired, not both");
-var TcReferralEmailUnavailable = import_zod13.z.enum([
+var TcReferralEmailUnavailable = import_zod14.z.enum([
   "switched_off",
   "not_configured",
   "office_not_configured"
 ]);
-var TcReferralEmailMissing = import_zod13.z.enum(["sending_address", "reply_to"]);
-var TcReferralsStatus = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
+var TcReferralEmailMissing = import_zod14.z.enum(["sending_address", "reply_to"]);
+var TcReferralsStatus = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
   office: OfficeKeySchema,
-  enabled: import_zod13.z.boolean(),
+  enabled: import_zod14.z.boolean(),
   /**
    * R5: referral email. `enabled` is the per-office dark-launch switch
    * (tc_referral_email_enabled) — off means no send UI at all. `unavailable`
@@ -18984,26 +19069,26 @@ var TcReferralsStatus = import_zod13.z.object({
    * = off. `missing` (R5c) rides only with `office_not_configured` and names
    * which detail; absent = the generic sentence.
    */
-  emailSend: import_zod13.z.object({
-    enabled: import_zod13.z.boolean(),
+  emailSend: import_zod14.z.object({
+    enabled: import_zod14.z.boolean(),
     unavailable: TcReferralEmailUnavailable.nullable(),
-    missing: import_zod13.z.array(TcReferralEmailMissing).optional()
+    missing: import_zod14.z.array(TcReferralEmailMissing).optional()
   }).optional()
 });
 var TC_REFERRAL_SOURCE_KINDS_R2 = ["case", "checkout", "hyg_visit", "call"];
-var TcReferralSourceKind = import_zod13.z.enum([...TC_REFERRAL_SOURCE_KINDS_R2, "manual"]);
-var TcReferralTeeth = import_zod13.z.union([
-  import_zod13.z.array(import_zod13.z.number().int().min(1).max(32)).max(32),
-  import_zod13.z.literal("mouth")
+var TcReferralSourceKind = import_zod14.z.enum([...TC_REFERRAL_SOURCE_KINDS_R2, "manual"]);
+var TcReferralTeeth = import_zod14.z.union([
+  import_zod14.z.array(import_zod14.z.number().int().min(1).max(32)).max(32),
+  import_zod14.z.literal("mouth")
 ]);
-var TcReferralInput = import_zod13.z.object({
-  directoryEntryId: import_zod13.z.string().uuid().nullable().default(null),
-  referringProvider: import_zod13.z.string().trim().max(200).default(""),
-  specialty: import_zod13.z.string().trim().max(120).default(""),
-  reason: import_zod13.z.string().trim().min(1, "Say why you are referring").max(2e3),
+var TcReferralInput = import_zod14.z.object({
+  directoryEntryId: import_zod14.z.string().uuid().nullable().default(null),
+  referringProvider: import_zod14.z.string().trim().max(200).default(""),
+  specialty: import_zod14.z.string().trim().max(120).default(""),
+  reason: import_zod14.z.string().trim().min(1, "Say why you are referring").max(2e3),
   teeth: TcReferralTeeth.default([]),
   urgency: TcReferralUrgency.default("routine"),
-  narrative: import_zod13.z.string().trim().max(8e3).default(""),
+  narrative: import_zod14.z.string().trim().max(8e3).default(""),
   /**
    * RF-2: which of the chosen specialist's asked-for items are confirmed.
    * The server keeps this only when every key is in that specialist's list
@@ -19012,15 +19097,15 @@ var TcReferralInput = import_zod13.z.object({
    */
   requestedItemsConfirmed: TcReferralRequestedItems.optional()
 }).strict();
-var TcReferralCreateRequest = import_zod13.z.object({
-  source: import_zod13.z.union([
-    import_zod13.z.object({ caseId: import_zod13.z.string().uuid() }).strict(),
-    import_zod13.z.object({ handoffId: import_zod13.z.string().uuid() }).strict(),
-    import_zod13.z.object({ patNum: import_zod13.z.number().int().positive() }).strict()
+var TcReferralCreateRequest = import_zod14.z.object({
+  source: import_zod14.z.union([
+    import_zod14.z.object({ caseId: import_zod14.z.string().uuid() }).strict(),
+    import_zod14.z.object({ handoffId: import_zod14.z.string().uuid() }).strict(),
+    import_zod14.z.object({ patNum: import_zod14.z.number().int().positive() }).strict()
   ]),
   referral: TcReferralInput
 }).strict();
-var TcReferralDeclineRequest = import_zod13.z.object({ reason: import_zod13.z.string().trim().min(1, "Say why").max(500) }).strict();
+var TcReferralDeclineRequest = import_zod14.z.object({ reason: import_zod14.z.string().trim().min(1, "Say why").max(500) }).strict();
 var TC_REFERRAL_EVENT_VERBS = [
   "create",
   "edit",
@@ -19057,7 +19142,7 @@ var TC_REFERRAL_R610_EVENT_VERBS = [...TC_REFERRAL_R69_EVENT_VERBS, ...TC_REFERR
 var TC_REFERRAL_PAGE_EVENT_VERBS = ["page_viewed"];
 var TC_REFERRAL_ALL_EVENT_VERBS = [...TC_REFERRAL_R610_EVENT_VERBS, ...TC_REFERRAL_PAGE_EVENT_VERBS];
 var REFERRAL_PAGE_ACTOR = "system:specialist-page";
-var TcReferralEventVerb = import_zod13.z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
+var TcReferralEventVerb = import_zod14.z.enum(TC_REFERRAL_ALL_EVENT_VERBS);
 var TC_REFERRAL_CORRESPONDENCE_DIRECTIONS = ["to", "from"];
 var TC_REFERRAL_CORRESPONDENCE_PARTIES = ["specialist", "patient"];
 var TC_REFERRAL_CORRESPONDENCE_CHANNELS = ["phone", "email", "fax", "other"];
@@ -19066,10 +19151,10 @@ var TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS = [
   ...TC_REFERRAL_CORRESPONDENCE_CHANNELS,
   TC_REFERRAL_SECURE_PAGE_CHANNEL
 ];
-var TcReferralCorrespondenceDirection = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_DIRECTIONS);
-var TcReferralCorrespondenceParty = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_PARTIES);
-var TcReferralCorrespondenceChannel = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS);
-var TcReferralCorrespondenceStaffChannel = import_zod13.z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
+var TcReferralCorrespondenceDirection = import_zod14.z.enum(TC_REFERRAL_CORRESPONDENCE_DIRECTIONS);
+var TcReferralCorrespondenceParty = import_zod14.z.enum(TC_REFERRAL_CORRESPONDENCE_PARTIES);
+var TcReferralCorrespondenceChannel = import_zod14.z.enum(TC_REFERRAL_CORRESPONDENCE_RECORDED_CHANNELS);
+var TcReferralCorrespondenceStaffChannel = import_zod14.z.enum(TC_REFERRAL_CORRESPONDENCE_CHANNELS);
 var TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS = {
   phone: "Phone",
   email: "Email",
@@ -19078,7 +19163,7 @@ var TC_REFERRAL_CORRESPONDENCE_CHANNEL_LABELS = {
   secure_page: "Secure page"
 };
 var TC_REFERRAL_CORRESPONDENCE_NOTE_MAX = 2e3;
-var TcReferralCorrespondenceKind = import_zod13.z.object({
+var TcReferralCorrespondenceKind = import_zod14.z.object({
   direction: TcReferralCorrespondenceDirection,
   party: TcReferralCorrespondenceParty,
   channel: TcReferralCorrespondenceChannel
@@ -19086,15 +19171,15 @@ var TcReferralCorrespondenceKind = import_zod13.z.object({
 var TcReferralCorrespondenceRequest = TcReferralCorrespondenceKind.extend({
   // SP-1b: the staff list only — a request naming 'secure_page' is a 400.
   channel: TcReferralCorrespondenceStaffChannel,
-  note: import_zod13.z.string().trim().min(1, "Say what was said").max(TC_REFERRAL_CORRESPONDENCE_NOTE_MAX)
+  note: import_zod14.z.string().trim().min(1, "Say what was said").max(TC_REFERRAL_CORRESPONDENCE_NOTE_MAX)
 }).strict();
 var TcReferralLastCorrespondence = TcReferralCorrespondenceKind.extend({
-  note: import_zod13.z.string(),
-  actor: import_zod13.z.string(),
-  at: import_zod13.z.string()
+  note: import_zod14.z.string(),
+  actor: import_zod14.z.string(),
+  at: import_zod14.z.string()
 });
 var TC_REFERRAL_SENT_METHODS = ["their_website", "fax", "phone", "hand_delivered", "other"];
-var TcReferralSentMethod = import_zod13.z.enum(TC_REFERRAL_SENT_METHODS);
+var TcReferralSentMethod = import_zod14.z.enum(TC_REFERRAL_SENT_METHODS);
 var TC_REFERRAL_SENT_METHOD_LABELS = {
   their_website: "Their website",
   fax: "Fax",
@@ -19103,7 +19188,7 @@ var TC_REFERRAL_SENT_METHOD_LABELS = {
   other: "Other"
 };
 var TC_REFERRAL_CHART_MILESTONES = ["sent", "received", "scheduled", "seen", "declined", "closed"];
-var TcReferralChartMilestone = import_zod13.z.enum(TC_REFERRAL_CHART_MILESTONES);
+var TcReferralChartMilestone = import_zod14.z.enum(TC_REFERRAL_CHART_MILESTONES);
 var TC_REFERRAL_CHART_MILESTONE_LABELS = {
   sent: "Referral sent",
   received: "Specialist confirmed receipt",
@@ -19113,27 +19198,27 @@ var TC_REFERRAL_CHART_MILESTONE_LABELS = {
   closed: "Referral closed"
 };
 var TC_REFERRAL_CHART_NOTE_MAX = 2e3;
-var TcReferralChartNoteRequest = import_zod13.z.object({
+var TcReferralChartNoteRequest = import_zod14.z.object({
   milestone: TcReferralChartMilestone,
-  note: import_zod13.z.string().trim().min(1, "Write the note").max(TC_REFERRAL_CHART_NOTE_MAX)
+  note: import_zod14.z.string().trim().min(1, "Write the note").max(TC_REFERRAL_CHART_NOTE_MAX)
 }).strict();
-var TcReferralChartNoteRecord = import_zod13.z.object({
+var TcReferralChartNoteRecord = import_zod14.z.object({
   milestone: TcReferralChartMilestone,
-  commLogNum: import_zod13.z.number().int().positive(),
-  commType: import_zod13.z.number().int().positive()
+  commLogNum: import_zod14.z.number().int().positive(),
+  commType: import_zod14.z.number().int().positive()
 });
-var TcReferralChartNoteAvailability = import_zod13.z.object({
-  available: import_zod13.z.boolean(),
-  code: import_zod13.z.string().nullable(),
-  reason: import_zod13.z.string().nullable()
+var TcReferralChartNoteAvailability = import_zod14.z.object({
+  available: import_zod14.z.boolean(),
+  code: import_zod14.z.string().nullable(),
+  reason: import_zod14.z.string().nullable()
 });
-var TcReferralEvent = import_zod13.z.object({
-  eventId: import_zod13.z.string().uuid(),
+var TcReferralEvent = import_zod14.z.object({
+  eventId: import_zod14.z.string().uuid(),
   fromStatus: TcReferralStatus.nullable(),
   toStatus: TcReferralStatus,
-  actor: import_zod13.z.string(),
-  at: import_zod13.z.string(),
-  note: import_zod13.z.string(),
+  actor: import_zod14.z.string(),
+  at: import_zod14.z.string(),
+  note: import_zod14.z.string(),
   /** R6: what happened. null on rows written before R6. */
   verb: TcReferralEventVerb.nullable().optional(),
   /** R6.9: on a `correspondence` row, which way, with whom, how. null otherwise. */
@@ -19145,79 +19230,79 @@ var TcReferralEvent = import_zod13.z.object({
    * for a doctor, the doctor (provider directory id + the name as it read
    * then). `actor` is the recorder. Absent on every other row.
    */
-  verbal: import_zod13.z.object({ providerId: import_zod13.z.string().uuid(), providerName: import_zod13.z.string() }).optional(),
+  verbal: import_zod14.z.object({ providerId: import_zod14.z.string().uuid(), providerName: import_zod14.z.string() }).optional(),
   /** RF-1b: on a `mark_sent` row where staff said how it went. Absent on every other row. */
   sentMethod: TcReferralSentMethod.optional()
 });
-var TcReferralReceived = import_zod13.z.object({
-  at: import_zod13.z.string(),
-  via: import_zod13.z.enum(["link", "staff"])
+var TcReferralReceived = import_zod14.z.object({
+  at: import_zod14.z.string(),
+  via: import_zod14.z.enum(["link", "staff"])
 });
-var TcReferralPatientEmailRecord = import_zod13.z.object({
-  status: import_zod13.z.enum(["sent", "skipped", "failed"]),
+var TcReferralPatientEmailRecord = import_zod14.z.object({
+  status: import_zod14.z.enum(["sent", "skipped", "failed"]),
   /** The history row's own words ("Patient not emailed: ..."). No address, no PHI. */
-  note: import_zod13.z.string(),
-  at: import_zod13.z.string()
+  note: import_zod14.z.string(),
+  at: import_zod14.z.string()
 });
-var TcReferralViewed = import_zod13.z.object({ at: import_zod13.z.string() });
-var TcReferralFindingsReceived = import_zod13.z.object({ at: import_zod13.z.string() });
-var TcReferral = import_zod13.z.object({
-  referralId: import_zod13.z.string().uuid(),
+var TcReferralViewed = import_zod14.z.object({ at: import_zod14.z.string() });
+var TcReferralFindingsReceived = import_zod14.z.object({ at: import_zod14.z.string() });
+var TcReferral = import_zod14.z.object({
+  referralId: import_zod14.z.string().uuid(),
   officeId: OfficeKeySchema,
-  odPatientId: import_zod13.z.number().int().positive(),
-  patientName: import_zod13.z.string(),
-  tcCaseId: import_zod13.z.string().uuid().nullable(),
+  odPatientId: import_zod14.z.number().int().positive(),
+  patientName: import_zod14.z.string(),
+  tcCaseId: import_zod14.z.string().uuid().nullable(),
   sourceKind: TcReferralSourceKind,
-  sourceRef: import_zod13.z.string(),
-  referringProvider: import_zod13.z.string(),
-  directoryEntryId: import_zod13.z.string().uuid().nullable(),
+  sourceRef: import_zod14.z.string(),
+  referringProvider: import_zod14.z.string(),
+  directoryEntryId: import_zod14.z.string().uuid().nullable(),
   /** The directory entry's current name, for display; null when none is chosen. */
-  practiceName: import_zod13.z.string().nullable(),
-  specialty: import_zod13.z.string(),
-  reason: import_zod13.z.string(),
+  practiceName: import_zod14.z.string().nullable(),
+  specialty: import_zod14.z.string(),
+  reason: import_zod14.z.string(),
   teeth: TcReferralTeeth,
   urgency: TcReferralUrgency,
-  narrative: import_zod13.z.string(),
+  narrative: import_zod14.z.string(),
   status: TcReferralStatus,
-  statusChangedAt: import_zod13.z.string(),
-  statusChangedBy: import_zod13.z.string(),
-  createdBy: import_zod13.z.string(),
-  createdAt: import_zod13.z.string(),
-  updatedAt: import_zod13.z.string(),
+  statusChangedAt: import_zod14.z.string(),
+  statusChangedBy: import_zod14.z.string(),
+  createdBy: import_zod14.z.string(),
+  createdAt: import_zod14.z.string(),
+  updatedAt: import_zod14.z.string(),
   /** Only on the detail read. */
-  events: import_zod13.z.array(TcReferralEvent).optional(),
+  events: import_zod14.z.array(TcReferralEvent).optional(),
   /** R6: the doctor's own note, written at sign-off. null when none. */
-  doctorNote: import_zod13.z.string().nullable().optional(),
+  doctorNote: import_zod14.z.string().nullable().optional(),
   /**
    * The reason in plain words, for the PATIENT's email only (see
    * TC_REFERRAL_PATIENT_REASON_MAX). null when none was written.
    */
-  patientReason: import_zod13.z.string().nullable().optional(),
+  patientReason: import_zod14.z.string().nullable().optional(),
   /** R6: only on the hub list — how many files are attached. */
-  attachmentCount: import_zod13.z.number().int().nonnegative().optional(),
+  attachmentCount: import_zod14.z.number().int().nonnegative().optional(),
   /**
    * R6: set while a draft's latest STATUS MOVE is the doctor's `return` — the
    * question the submitter must answer. null otherwise. On list and detail reads.
    */
-  returned: import_zod13.z.object({ note: import_zod13.z.string(), actor: import_zod13.z.string(), at: import_zod13.z.string() }).nullable().optional(),
+  returned: import_zod14.z.object({ note: import_zod14.z.string(), actor: import_zod14.z.string(), at: import_zod14.z.string() }).nullable().optional(),
   /**
    * R5: the chosen specialist's email as the directory holds it NOW, when it is
    * a usable address; null when there is none. On list and detail reads. The
    * send always re-reads the directory row; this is only for the button.
    */
-  specialistEmail: import_zod13.z.string().nullable().optional(),
+  specialistEmail: import_zod14.z.string().nullable().optional(),
   /**
    * R5: while it is approved, the last email attempt that did not end in
    * `sent` — a failure (retry allowed) or a conflict (the email went out but
    * the referral was not marked sent; no retry). null otherwise.
    */
-  sendProblem: import_zod13.z.object({ kind: import_zod13.z.enum(["failed", "conflict"]), note: import_zod13.z.string(), actor: import_zod13.z.string(), at: import_zod13.z.string() }).nullable().optional(),
+  sendProblem: import_zod14.z.object({ kind: import_zod14.z.enum(["failed", "conflict"]), note: import_zod14.z.string(), actor: import_zod14.z.string(), at: import_zod14.z.string() }).nullable().optional(),
   /**
    * R5b: the appointment date the specialist's office or the patient gave from
    * the link in their email ("YYYY-MM-DD"), the latest one given. null when
    * nobody gave a date. The history row says who and when.
    */
-  scheduledDate: import_zod13.z.string().nullable().optional(),
+  scheduledDate: import_zod14.z.string().nullable().optional(),
   /**
    * The specialist confirmed receipt since the referral was last sent: the
    * `mark_acknowledged` move, from their email link (`via: "link"`) or marked
@@ -19251,7 +19336,7 @@ var TcReferral = import_zod13.z.object({
    * R6.10: the chosen directory entry's specialist name, for the drafted chart
    * notes. null when none is chosen or the entry names nobody. Detail read only.
    */
-  specialistName: import_zod13.z.string().nullable().optional(),
+  specialistName: import_zod14.z.string().nullable().optional(),
   /** R6.10: can this office's charts take a referral note right now? Detail read only. */
   chartNotes: TcReferralChartNoteAvailability.optional(),
   /**
@@ -19259,15 +19344,15 @@ var TcReferral = import_zod13.z.object({
    * (see referralQuiet). Derived on every list read; nothing stores it and
    * nothing is sent because of it. Absent = not quiet.
    */
-  quiet: import_zod13.z.object({ since: import_zod13.z.string(), days: import_zod13.z.number().int().nonnegative() }).optional(),
+  quiet: import_zod14.z.object({ since: import_zod14.z.string(), days: import_zod14.z.number().int().nonnegative() }).optional(),
   /**
    * RF-2: what the chosen specialist asks for, read LIVE from their directory
    * entry ([] when none is chosen), and which of those were confirmed when the
    * referral was last saved (from the row). On list, detail, sign-off and
    * hygiene-visit reads. Default [] for an older server.
    */
-  requestedItems: import_zod13.z.array(TcReferralRequestedItem).default([]),
-  requestedItemsConfirmed: import_zod13.z.array(TcReferralRequestedItem).default([])
+  requestedItems: import_zod14.z.array(TcReferralRequestedItem).default([]),
+  requestedItemsConfirmed: import_zod14.z.array(TcReferralRequestedItem).default([])
 });
 var REFERRAL_QUIET_DAYS = 7;
 var REFERRAL_QUIET_CHIP = "No reply 7+ days";
@@ -19292,12 +19377,12 @@ function referralQuiet(r, events, now) {
   const days = Math.floor((now.getTime() - since) / 864e5);
   return days >= REFERRAL_QUIET_DAYS ? { since: new Date(since).toISOString(), days } : null;
 }
-var TcReferralWaitingResponse = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
+var TcReferralWaitingResponse = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
   office: OfficeKeySchema,
-  referrals: import_zod13.z.array(TcReferral)
+  referrals: import_zod14.z.array(TcReferral)
 });
-var TcReferralVerb = import_zod13.z.enum([
+var TcReferralVerb = import_zod14.z.enum([
   "submit",
   "withdraw",
   "cancel",
@@ -19310,7 +19395,7 @@ var TcReferralVerb = import_zod13.z.enum([
   "mark_patient_seen",
   "close"
 ]);
-var TcReferralSendVerb = import_zod13.z.literal("send");
+var TcReferralSendVerb = import_zod14.z.literal("send");
 var REFERRAL_CANCELLABLE_STATUSES = [
   "draft",
   "pending_signoff",
@@ -19339,14 +19424,14 @@ function referralDeleteBlocker(status, events) {
   if ((events ?? []).some((e) => e.verb != null && blocking.includes(e.verb))) return "has_history";
   return null;
 }
-var TcReferralMoveRequest = import_zod13.z.object({ note: import_zod13.z.string().trim().max(300).optional() }).strict();
-var TcReferralDeleteResponse = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
-  referralId: import_zod13.z.string().uuid(),
+var TcReferralMoveRequest = import_zod14.z.object({ note: import_zod14.z.string().trim().max(300).optional() }).strict();
+var TcReferralDeleteResponse = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
+  referralId: import_zod14.z.string().uuid(),
   /** Attachment files removed from storage. */
-  filesRemoved: import_zod13.z.number().int().nonnegative(),
+  filesRemoved: import_zod14.z.number().int().nonnegative(),
   /** Files storage did not confirm removing (left behind; no row points at them). */
-  filesLeft: import_zod13.z.number().int().nonnegative()
+  filesLeft: import_zod14.z.number().int().nonnegative()
 });
 function referralNextStatus(from, verb, opts) {
   switch (verb) {
@@ -19389,24 +19474,24 @@ var REFERRAL_DOCTOR_EDITABLE_STATUSES = ["pending_signoff"];
 var TC_REFERRAL_DOCTOR_NOTE_MAX = 4e3;
 var TC_REFERRAL_PATIENT_REASON_MAX = 200;
 var fieldShape = {
-  directoryEntryId: import_zod13.z.string().uuid().nullable().optional(),
+  directoryEntryId: import_zod14.z.string().uuid().nullable().optional(),
   /** Provider directory: a pick from the office's list, or "Other" free text. */
-  referringProvider: import_zod13.z.string().trim().max(200).optional(),
+  referringProvider: import_zod14.z.string().trim().max(200).optional(),
   urgency: TcReferralUrgency.optional(),
-  reason: import_zod13.z.string().trim().min(1, "Say why you are referring").max(2e3).optional(),
+  reason: import_zod14.z.string().trim().min(1, "Say why you are referring").max(2e3).optional(),
   teeth: TcReferralTeeth.optional(),
-  patientReason: import_zod13.z.string().trim().max(TC_REFERRAL_PATIENT_REASON_MAX, `Keep the reason in plain words under ${TC_REFERRAL_PATIENT_REASON_MAX} characters`).nullable().optional()
+  patientReason: import_zod14.z.string().trim().max(TC_REFERRAL_PATIENT_REASON_MAX, `Keep the reason in plain words under ${TC_REFERRAL_PATIENT_REASON_MAX} characters`).nullable().optional()
 };
 var hasAnyField = (v) => Object.values(v).some((x) => x !== void 0);
-var TcReferralFieldsEdit = import_zod13.z.object(fieldShape).strict().refine(hasAnyField, "Nothing to change");
-var TcReferralDoctorEdit = import_zod13.z.object({
+var TcReferralFieldsEdit = import_zod14.z.object(fieldShape).strict().refine(hasAnyField, "Nothing to change");
+var TcReferralDoctorEdit = import_zod14.z.object({
   ...fieldShape,
-  doctorNote: import_zod13.z.string().trim().max(TC_REFERRAL_DOCTOR_NOTE_MAX).nullable().optional()
+  doctorNote: import_zod14.z.string().trim().max(TC_REFERRAL_DOCTOR_NOTE_MAX).nullable().optional()
 }).strict().refine(hasAnyField, "Nothing to change");
-var TcReferralReopenRequest = import_zod13.z.object({ fields: TcReferralFieldsEdit.optional() }).strict();
-var TcReferralReturnRequest = import_zod13.z.object({ comment: import_zod13.z.string().trim().min(1, "Say what you need").max(1e3) }).strict();
-var VerbalProvider = { providerId: import_zod13.z.string().uuid("Pick the doctor who gave the OK") };
-var TcReferralVerbalApproveRequest = import_zod13.z.object({ ...VerbalProvider, note: import_zod13.z.string().trim().max(500).optional() }).strict();
+var TcReferralReopenRequest = import_zod14.z.object({ fields: TcReferralFieldsEdit.optional() }).strict();
+var TcReferralReturnRequest = import_zod14.z.object({ comment: import_zod14.z.string().trim().min(1, "Say what you need").max(1e3) }).strict();
+var VerbalProvider = { providerId: import_zod14.z.string().uuid("Pick the doctor who gave the OK") };
+var TcReferralVerbalApproveRequest = import_zod14.z.object({ ...VerbalProvider, note: import_zod14.z.string().trim().max(500).optional() }).strict();
 var TcReferralVerbalDeclineRequest = TcReferralDeclineRequest.extend(VerbalProvider).strict();
 var TcReferralVerbalReturnRequest = TcReferralReturnRequest.extend(VerbalProvider).strict();
 var TC_REFERRAL_VERBAL_VERBS = ["approve", "decline", "return"];
@@ -19415,9 +19500,9 @@ function verbalDoctorLabel(providerName) {
   return /^dr\.?\s/i.test(n) ? n : `Dr. ${n}`;
 }
 var TC_REFERRAL_MARK_SENT_NOTE_MAX = 300;
-var TcReferralMarkSentRequest = import_zod13.z.object({
+var TcReferralMarkSentRequest = import_zod14.z.object({
   method: TcReferralSentMethod.optional(),
-  how: import_zod13.z.string().trim().max(TC_REFERRAL_MARK_SENT_NOTE_MAX).optional()
+  how: import_zod14.z.string().trim().max(TC_REFERRAL_MARK_SENT_NOTE_MAX).optional()
 }).strict().refine((v) => v.method !== void 0 || (v.how ?? "") !== "", { message: "Say how it was sent", path: ["how"] });
 function referralMarkSentNote(body) {
   const how = (body.how ?? "").trim();
@@ -19425,7 +19510,7 @@ function referralMarkSentNote(body) {
   const label = TC_REFERRAL_SENT_METHOD_LABELS[body.method];
   return how ? `Sent outside the app (${label}): ${how}` : `Sent outside the app (${label})`;
 }
-var TcReferralMarkRequest = import_zod13.z.object({ note: import_zod13.z.string().trim().max(300).optional() }).strict();
+var TcReferralMarkRequest = import_zod14.z.object({ note: import_zod14.z.string().trim().max(300).optional() }).strict();
 var TC_REFERRAL_HUB_GROUPS = [
   { key: "drafts", label: "Drafts", statuses: ["draft"] },
   { key: "signoff", label: "Awaiting sign-off", statuses: ["pending_signoff"] },
@@ -19438,12 +19523,12 @@ function referralHubGroup(status) {
   const g = TC_REFERRAL_HUB_GROUPS.find((x) => x.statuses.includes(status));
   return g ? g.key : "done";
 }
-var TcReferralHubQuery = import_zod13.z.object({
+var TcReferralHubQuery = import_zod14.z.object({
   status: TcReferralStatus.optional(),
-  directoryEntryId: import_zod13.z.string().uuid().optional(),
+  directoryEntryId: import_zod14.z.string().uuid().optional(),
   sourceKind: TcReferralSourceKind.optional(),
   /** Only referrals that have sat in their status at least this many days. */
-  minAgeDays: import_zod13.z.coerce.number().int().min(0).max(3650).optional()
+  minAgeDays: import_zod14.z.coerce.number().int().min(0).max(3650).optional()
 }).strict();
 function referralStatusAge(status, statusChangedAt, now) {
   const ms = now.getTime() - new Date(statusChangedAt).getTime();
@@ -19741,16 +19826,16 @@ function referralChipFor(referrals) {
   return referralChipTop(referrals)?.chip ?? "none";
 }
 var REFERRAL_READY_TO_SEND_COPY = "Ready to send \u2014 sending ships in a later update.";
-var TcReferralSendRequest = import_zod13.z.object({}).strict();
-var TcReferralPatientEmailOutcome = import_zod13.z.object({
-  status: import_zod13.z.enum(["sent", "skipped", "failed"]),
-  message: import_zod13.z.string()
+var TcReferralSendRequest = import_zod14.z.object({}).strict();
+var TcReferralPatientEmailOutcome = import_zod14.z.object({
+  status: import_zod14.z.enum(["sent", "skipped", "failed"]),
+  message: import_zod14.z.string()
 });
-var TcReferralSendOutcome = import_zod13.z.object({
-  status: import_zod13.z.enum(["sent", "failed", "conflict", "skipped"]),
+var TcReferralSendOutcome = import_zod14.z.object({
+  status: import_zod14.z.enum(["sent", "failed", "conflict", "skipped"]),
   /** The honest sentence: why it failed, or where it went. */
-  message: import_zod13.z.string(),
-  code: import_zod13.z.string().nullable(),
+  message: import_zod14.z.string(),
+  code: import_zod14.z.string().nullable(),
   /** R5b: only on a `sent` outcome. Absent from an older server. */
   patientEmail: TcReferralPatientEmailOutcome.optional()
 });
@@ -19782,21 +19867,21 @@ function referralSendBlocker(r, email) {
   if (!r.specialistEmail) return REFERRAL_NO_EMAIL_COPY;
   return null;
 }
-var TcReferralSignoffSummary = import_zod13.z.object({
-  success: import_zod13.z.literal(true),
+var TcReferralSignoffSummary = import_zod14.z.object({
+  success: import_zod14.z.literal(true),
   office: OfficeKeySchema,
-  enabled: import_zod13.z.boolean(),
-  waiting: import_zod13.z.number().int().nonnegative(),
-  newest: import_zod13.z.object({ referralId: import_zod13.z.string().uuid(), patientName: import_zod13.z.string(), at: import_zod13.z.string() }).nullable()
+  enabled: import_zod14.z.boolean(),
+  waiting: import_zod14.z.number().int().nonnegative(),
+  newest: import_zod14.z.object({ referralId: import_zod14.z.string().uuid(), patientName: import_zod14.z.string(), at: import_zod14.z.string() }).nullable()
 });
-var TcReferralAttachment = import_zod13.z.object({
-  attachmentId: import_zod13.z.string().uuid(),
-  referralId: import_zod13.z.string().uuid(),
-  fileName: import_zod13.z.string(),
-  contentType: import_zod13.z.enum(TC_REFERRAL_ATTACHMENT_TYPES),
-  sizeBytes: import_zod13.z.number().int().positive(),
-  uploadedBy: import_zod13.z.string(),
-  uploadedAt: import_zod13.z.string(),
+var TcReferralAttachment = import_zod14.z.object({
+  attachmentId: import_zod14.z.string().uuid(),
+  referralId: import_zod14.z.string().uuid(),
+  fileName: import_zod14.z.string(),
+  contentType: import_zod14.z.enum(TC_REFERRAL_ATTACHMENT_TYPES),
+  sizeBytes: import_zod14.z.number().int().positive(),
+  uploadedBy: import_zod14.z.string(),
+  uploadedAt: import_zod14.z.string(),
   /**
    * SP-1b: 'specialist_page' = sent by the specialist from the secure page —
    * an EXTERNAL file, only ever downloaded (never opened inline). Absent on
@@ -19826,7 +19911,7 @@ function attachmentProblem(file, alreadyChosen) {
 }
 
 // shared/tc/emailIdentity.ts
-var import_zod14 = __toESM(require_zod(), 1);
+var import_zod15 = __toESM(require_zod(), 1);
 var EMAIL_IDENTITY_LIMITS = {
   replyTo: 254,
   practiceName: 120,
@@ -19836,8 +19921,8 @@ var EMAIL_IDENTITY_LIMITS = {
 };
 var TC_EMAIL_IDENTITY_ADDRESS = "practiceAddress";
 var TC_EMAIL_IDENTITY_ADDRESS_LABEL = "Practice address";
-var TcEmailIdentityField = import_zod14.z.enum(["replyTo", "practiceName", "practicePhone"]);
-var TcEmailIdentityStoredField = import_zod14.z.enum([
+var TcEmailIdentityField = import_zod15.z.enum(["replyTo", "practiceName", "practicePhone"]);
+var TcEmailIdentityStoredField = import_zod15.z.enum([
   ...TcEmailIdentityField.options,
   TC_EMAIL_IDENTITY_ADDRESS,
   "referralBcc"
@@ -19847,22 +19932,22 @@ var TC_EMAIL_IDENTITY_FIELD_LABELS = {
   practiceName: "Practice name",
   practicePhone: "Practice phone"
 };
-var TcEmailIdentitySource = import_zod14.z.enum(["stored", "env", "none"]);
-var TcEmailIdentityFieldState = import_zod14.z.object({
+var TcEmailIdentitySource = import_zod15.z.enum(["stored", "env", "none"]);
+var TcEmailIdentityFieldState = import_zod15.z.object({
   /** What an email sent right now would use, or null. */
-  value: import_zod14.z.string().nullable(),
+  value: import_zod15.z.string().nullable(),
   source: TcEmailIdentitySource,
   /** The value saved in the app for this office, or null when none is. */
-  stored: import_zod14.z.string().nullable(),
+  stored: import_zod15.z.string().nullable(),
   /** The app setting's value (the fallback), or null when unset or unusable. */
-  fallback: import_zod14.z.string().nullable(),
+  fallback: import_zod15.z.string().nullable(),
   /** The NAME of that app setting, e.g. ACS_EMAIL_REPLY_TO_ROLAND. */
-  fallbackSetting: import_zod14.z.string()
+  fallbackSetting: import_zod15.z.string()
 });
-var TcEmailIdentityResponse = import_zod14.z.object({
-  success: import_zod14.z.literal(true),
+var TcEmailIdentityResponse = import_zod15.z.object({
+  success: import_zod15.z.literal(true),
   office: OfficeKeySchema,
-  fields: import_zod14.z.object({
+  fields: import_zod15.z.object({
     replyTo: TcEmailIdentityFieldState,
     practiceName: TcEmailIdentityFieldState,
     practicePhone: TcEmailIdentityFieldState,
@@ -19874,85 +19959,85 @@ var TcEmailIdentityResponse = import_zod14.z.object({
    * to, or null for no copy. Saved here only (no app-setting fallback). Absent
    * from an older server = no copy.
    */
-  referralBcc: import_zod14.z.string().nullable().optional(),
+  referralBcc: import_zod15.z.string().nullable().optional(),
   /** Read-only: managed by the platform, bound to the verified sending domain. */
-  from: import_zod14.z.object({
+  from: import_zod15.z.object({
     /** The sender a patient email uses (this office's own, else the shared one). */
-    patientEmail: import_zod14.z.string().nullable(),
+    patientEmail: import_zod15.z.string().nullable(),
     /** The sender a referral letter uses (this office's own only). */
-    referral: import_zod14.z.string().nullable()
+    referral: import_zod15.z.string().nullable()
   }),
   /** False when the saved values could not be read since boot (env answers). */
-  policyKnown: import_zod14.z.boolean(),
-  updatedAt: import_zod14.z.string().nullable(),
-  updatedBy: import_zod14.z.string().nullable()
+  policyKnown: import_zod15.z.boolean(),
+  updatedAt: import_zod15.z.string().nullable(),
+  updatedBy: import_zod15.z.string().nullable()
 });
 var SINGLE_LINE = /^[^\u0000-\u001f\u007f]*$/;
 function line(max) {
-  return import_zod14.z.string().trim().min(1).max(max).regex(SINGLE_LINE, "must be a single line of plain text");
+  return import_zod15.z.string().trim().min(1).max(max).regex(SINGLE_LINE, "must be a single line of plain text");
 }
 var MULTI_LINE = /^[^\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]*$/;
 var ONE_ADDRESS = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
-var TcEmailIdentityRequest = import_zod14.z.object({
+var TcEmailIdentityRequest = import_zod15.z.object({
   replyTo: line(EMAIL_IDENTITY_LIMITS.replyTo).regex(ONE_ADDRESS, "must be one plain email address").nullable(),
   practiceName: line(EMAIL_IDENTITY_LIMITS.practiceName).nullable(),
   practicePhone: line(EMAIL_IDENTITY_LIMITS.practicePhone).nullable(),
   referralBcc: line(EMAIL_IDENTITY_LIMITS.referralBcc).regex(ONE_ADDRESS, "must be one plain email address").nullable().optional(),
   // Setup polish: optional; absent = unchanged, null = back to the app setting.
-  practiceAddress: import_zod14.z.string().trim().min(1).max(EMAIL_IDENTITY_LIMITS.practiceAddress).regex(MULTI_LINE, "must be plain text").nullable().optional()
+  practiceAddress: import_zod15.z.string().trim().min(1).max(EMAIL_IDENTITY_LIMITS.practiceAddress).regex(MULTI_LINE, "must be plain text").nullable().optional()
 }).strict();
 
 // shared/tc/providers.ts
-var import_zod15 = __toESM(require_zod(), 1);
+var import_zod16 = __toESM(require_zod(), 1);
 var TC_PROVIDER_NAME_MAX = 200;
 var TC_PROVIDER_SUFFIX_MAX = 40;
-var TcProviderInput = import_zod15.z.object({
-  name: import_zod15.z.string().trim().min(1, "Name is required").max(TC_PROVIDER_NAME_MAX),
+var TcProviderInput = import_zod16.z.object({
+  name: import_zod16.z.string().trim().min(1, "Name is required").max(TC_PROVIDER_NAME_MAX),
   /** "DDS", "DMD", "RDH" — printed after the name. Optional. */
-  credentialSuffix: import_zod15.z.string().trim().max(TC_PROVIDER_SUFFIX_MAX).default(""),
-  active: import_zod15.z.boolean().default(true)
+  credentialSuffix: import_zod16.z.string().trim().max(TC_PROVIDER_SUFFIX_MAX).default(""),
+  active: import_zod16.z.boolean().default(true)
 }).strict();
-var TcProviderEntry = import_zod15.z.object({
-  providerId: import_zod15.z.string().uuid(),
+var TcProviderEntry = import_zod16.z.object({
+  providerId: import_zod16.z.string().uuid(),
   officeId: OfficeKeySchema,
-  name: import_zod15.z.string(),
-  credentialSuffix: import_zod15.z.string(),
-  active: import_zod15.z.boolean(),
+  name: import_zod16.z.string(),
+  credentialSuffix: import_zod16.z.string(),
+  active: import_zod16.z.boolean(),
   /** Open Dental's ProvNum when the row came from an import; null when added by hand. */
-  odProvNum: import_zod15.z.number().int().positive().nullable(),
-  createdBy: import_zod15.z.string(),
-  createdAt: import_zod15.z.string(),
-  updatedBy: import_zod15.z.string(),
-  updatedAt: import_zod15.z.string()
+  odProvNum: import_zod16.z.number().int().positive().nullable(),
+  createdBy: import_zod16.z.string(),
+  createdAt: import_zod16.z.string(),
+  updatedBy: import_zod16.z.string(),
+  updatedAt: import_zod16.z.string()
 });
-var TcProviderListResponse = import_zod15.z.object({
-  success: import_zod15.z.literal(true),
-  entries: import_zod15.z.array(TcProviderEntry),
-  canEdit: import_zod15.z.boolean().optional()
+var TcProviderListResponse = import_zod16.z.object({
+  success: import_zod16.z.literal(true),
+  entries: import_zod16.z.array(TcProviderEntry),
+  canEdit: import_zod16.z.boolean().optional()
 });
-var TcProviderImportRequest = import_zod15.z.object({}).strict();
-var TcProviderImportResponse = import_zod15.z.object({
-  success: import_zod15.z.literal(true),
-  added: import_zod15.z.number().int().nonnegative(),
-  updated: import_zod15.z.number().int().nonnegative(),
-  unchanged: import_zod15.z.number().int().nonnegative(),
-  skippedHidden: import_zod15.z.number().int().nonnegative(),
-  skippedHygienists: import_zod15.z.number().int().nonnegative(),
-  skippedNoName: import_zod15.z.number().int().nonnegative(),
-  entries: import_zod15.z.array(TcProviderEntry)
+var TcProviderImportRequest = import_zod16.z.object({}).strict();
+var TcProviderImportResponse = import_zod16.z.object({
+  success: import_zod16.z.literal(true),
+  added: import_zod16.z.number().int().nonnegative(),
+  updated: import_zod16.z.number().int().nonnegative(),
+  unchanged: import_zod16.z.number().int().nonnegative(),
+  skippedHidden: import_zod16.z.number().int().nonnegative(),
+  skippedHygienists: import_zod16.z.number().int().nonnegative(),
+  skippedNoName: import_zod16.z.number().int().nonnegative(),
+  entries: import_zod16.z.array(TcProviderEntry)
 });
 function providerDisplayName(p) {
   const name = p.name.trim();
   const suffix = p.credentialSuffix.trim();
   return suffix ? `${name}, ${suffix}` : name;
 }
-var TcPreauthStartCaseRequest = import_zod15.z.object({}).strict();
+var TcPreauthStartCaseRequest = import_zod16.z.object({}).strict();
 
 // shared/tc/printTemplates.ts
-var import_zod17 = __toESM(require_zod(), 1);
+var import_zod18 = __toESM(require_zod(), 1);
 
 // shared/tc/printStyling.ts
-var import_zod16 = __toESM(require_zod(), 1);
+var import_zod17 = __toESM(require_zod(), 1);
 var PRINT_FONT_FACES = {
   helvetica: {
     file: null,
@@ -20898,12 +20983,12 @@ var PRINT_LAYOUTS = {
 var PRINT_LOGO_PLACEMENTS = { left: "Left", center: "Center", right: "Right" };
 var PRINT_LOGO_SIZES = { small: { label: "Small", box: 48 }, medium: { label: "Medium", box: 72 } };
 var keysOf = (o) => Object.keys(o);
-var PrintStyling = import_zod16.z.object({
-  accentColor: import_zod16.z.string().regex(/^#[0-9a-f]{6}$/),
-  fontPair: import_zod16.z.enum(keysOf(PRINT_FONT_PAIRS)),
-  logoPlacement: import_zod16.z.enum(keysOf(PRINT_LOGO_PLACEMENTS)),
-  logoSize: import_zod16.z.enum(keysOf(PRINT_LOGO_SIZES)),
-  layout: import_zod16.z.enum(keysOf(PRINT_LAYOUTS))
+var PrintStyling = import_zod17.z.object({
+  accentColor: import_zod17.z.string().regex(/^#[0-9a-f]{6}$/),
+  fontPair: import_zod17.z.enum(keysOf(PRINT_FONT_PAIRS)),
+  logoPlacement: import_zod17.z.enum(keysOf(PRINT_LOGO_PLACEMENTS)),
+  logoSize: import_zod17.z.enum(keysOf(PRINT_LOGO_SIZES)),
+  layout: import_zod17.z.enum(keysOf(PRINT_LAYOUTS))
 }).strict();
 var PRINT_STYLING_DEFAULTS = Object.freeze({
   accentColor: "#000000",
@@ -21239,7 +21324,7 @@ function layoutPrintDocument(doc, styling, logo) {
   }
   return { styling, faces, pages };
 }
-var PrintStylingSaveRequest = import_zod16.z.object({ styling: import_zod16.z.unknown() }).strict();
+var PrintStylingSaveRequest = import_zod17.z.object({ styling: import_zod17.z.unknown() }).strict();
 
 // shared/tc/printTemplates.ts
 var PRINT_PLACEHOLDERS = [
@@ -21298,17 +21383,17 @@ var PRINT_TEMPLATE_TYPES = {
   }
 };
 var PRINT_TEMPLATE_TYPE_KEYS = Object.keys(PRINT_TEMPLATE_TYPES);
-var PrintTemplateTypeSchema = import_zod17.z.enum(PRINT_TEMPLATE_TYPE_KEYS);
+var PrintTemplateTypeSchema = import_zod18.z.enum(PRINT_TEMPLATE_TYPE_KEYS);
 function isPrintTemplateType(value) {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(PRINT_TEMPLATE_TYPES, value);
 }
-var PrintTemplateFields = import_zod17.z.object({
-  heading: import_zod17.z.string().trim().max(120),
-  letterheadName: import_zod17.z.string().trim().max(120),
-  letterheadAddress: import_zod17.z.string().trim().max(300),
-  letterheadPhone: import_zod17.z.string().trim().max(40),
-  body: import_zod17.z.string().max(4e3),
-  signatureLine: import_zod17.z.string().trim().max(200)
+var PrintTemplateFields = import_zod18.z.object({
+  heading: import_zod18.z.string().trim().max(120),
+  letterheadName: import_zod18.z.string().trim().max(120),
+  letterheadAddress: import_zod18.z.string().trim().max(300),
+  letterheadPhone: import_zod18.z.string().trim().max(40),
+  body: import_zod18.z.string().max(4e3),
+  signatureLine: import_zod18.z.string().trim().max(200)
 }).strict();
 function defaultPrintTemplate(type, prefill) {
   const d = PRINT_TEMPLATE_TYPES[type];
@@ -21401,42 +21486,42 @@ function samplePrintValues(t) {
     provider_name: "Dr. Sample Provider"
   };
 }
-var PrintTemplateState = import_zod17.z.object({
+var PrintTemplateState = import_zod18.z.object({
   type: PrintTemplateTypeSchema,
-  label: import_zod17.z.string(),
+  label: import_zod18.z.string(),
   /** False: nobody has saved one; this is the shipped default. */
-  stored: import_zod17.z.boolean(),
+  stored: import_zod18.z.boolean(),
   fields: PrintTemplateFields,
-  logo: import_zod17.z.object({ present: import_zod17.z.boolean(), contentType: import_zod17.z.string().nullable() }),
+  logo: import_zod18.z.object({ present: import_zod18.z.boolean(), contentType: import_zod18.z.string().nullable() }),
   /** CO-3b: how it prints — the saved styling, or the defaults (today's printout). */
   styling: PrintStyling.default({ ...PRINT_STYLING_DEFAULTS }),
   /** CO-3b: false — no styling saved; it prints exactly as before CO-3b. */
-  styled: import_zod17.z.boolean().default(false),
-  updatedBy: import_zod17.z.string().nullable(),
-  updatedAt: import_zod17.z.string().nullable()
+  styled: import_zod18.z.boolean().default(false),
+  updatedBy: import_zod18.z.string().nullable(),
+  updatedAt: import_zod18.z.string().nullable()
 });
-var PrintTemplatesResponse = import_zod17.z.object({
-  success: import_zod17.z.literal(true),
+var PrintTemplatesResponse = import_zod18.z.object({
+  success: import_zod18.z.literal(true),
   office: OfficeKeySchema,
-  prefill: import_zod17.z.object({ name: import_zod17.z.string(), address: import_zod17.z.string(), phone: import_zod17.z.string() }),
-  templates: import_zod17.z.array(PrintTemplateState),
+  prefill: import_zod18.z.object({ name: import_zod18.z.string(), address: import_zod18.z.string(), phone: import_zod18.z.string() }),
+  templates: import_zod18.z.array(PrintTemplateState),
   /** False: logo upload is refused here until the storage container exists. */
-  logoStorageConfigured: import_zod17.z.boolean()
+  logoStorageConfigured: import_zod18.z.boolean()
 });
-var PrintTemplateSaveResponse = import_zod17.z.object({ success: import_zod17.z.literal(true), template: PrintTemplateState });
-var PrintEditableValues = import_zod17.z.object({
-  timeSeenRange: import_zod17.z.string().trim().max(80).default(""),
-  nextAppointmentDate: import_zod17.z.string().trim().max(80).default(""),
-  nextAppointmentTime: import_zod17.z.string().trim().max(40).default("")
+var PrintTemplateSaveResponse = import_zod18.z.object({ success: import_zod18.z.literal(true), template: PrintTemplateState });
+var PrintEditableValues = import_zod18.z.object({
+  timeSeenRange: import_zod18.z.string().trim().max(80).default(""),
+  nextAppointmentDate: import_zod18.z.string().trim().max(80).default(""),
+  nextAppointmentTime: import_zod18.z.string().trim().max(40).default("")
 }).strict();
 var TcCheckoutPrintRequest = PrintEditableValues.extend({ templateType: PrintTemplateTypeSchema }).strict();
-var TcCheckoutPrintDefaults = import_zod17.z.object({
-  success: import_zod17.z.literal(true),
-  templates: import_zod17.z.array(import_zod17.z.object({ type: PrintTemplateTypeSchema, label: import_zod17.z.string() })),
+var TcCheckoutPrintDefaults = import_zod18.z.object({
+  success: import_zod18.z.literal(true),
+  templates: import_zod18.z.array(import_zod18.z.object({ type: PrintTemplateTypeSchema, label: import_zod18.z.string() })),
   /** Server-derived, shown read-only: the card's own patient, day and provider, and the office. */
-  fixed: import_zod17.z.object({ patientFullName: import_zod17.z.string(), dateSeen: import_zod17.z.string(), providerName: import_zod17.z.string(), officeName: import_zod17.z.string() }),
+  fixed: import_zod18.z.object({ patientFullName: import_zod18.z.string(), dateSeen: import_zod18.z.string(), providerName: import_zod18.z.string(), officeName: import_zod18.z.string() }),
   /** Pre-filled where known, editable before generating. */
-  editable: import_zod17.z.object({ timeSeenRange: import_zod17.z.string(), nextAppointmentDate: import_zod17.z.string(), nextAppointmentTime: import_zod17.z.string() })
+  editable: import_zod18.z.object({ timeSeenRange: import_zod18.z.string(), nextAppointmentDate: import_zod18.z.string(), nextAppointmentTime: import_zod18.z.string() })
 });
 function printNameParts(stored) {
   const s = stored.trim();
@@ -21466,7 +21551,7 @@ function printTimeLabel(dateTime) {
 }
 
 // shared/tc/referralTemplates.ts
-var import_zod18 = __toESM(require_zod(), 1);
+var import_zod19 = __toESM(require_zod(), 1);
 var REFERRAL_TEMPLATE_PLACEHOLDERS = [
   "specialist_name",
   "specialty",
@@ -21484,7 +21569,7 @@ var REFERRAL_TEMPLATE_PLACEHOLDER_LABELS = {
 var REFERRAL_TEMPLATE_BLANK = "____";
 var REFERRAL_TEMPLATE_BODY_MAX = 2e3;
 var REFERRAL_TEMPLATE_KINDS = ["specialist_message", "correspondence_note"];
-var ReferralTemplateKind = import_zod18.z.enum(REFERRAL_TEMPLATE_KINDS);
+var ReferralTemplateKind = import_zod19.z.enum(REFERRAL_TEMPLATE_KINDS);
 var REFERRAL_TEMPLATE_KIND_LABELS = {
   specialist_message: {
     title: "Message to the specialist",
@@ -21533,29 +21618,29 @@ var REFERRAL_TEMPLATE_SAMPLE_VALUES = {
   teeth: "#3, #14",
   reason: "Evaluate for root canal therapy"
 };
-var ReferralTemplateState = import_zod18.z.object({
+var ReferralTemplateState = import_zod19.z.object({
   kind: ReferralTemplateKind,
-  body: import_zod18.z.string(),
-  updatedBy: import_zod18.z.string().nullable(),
-  updatedAt: import_zod18.z.string().nullable()
+  body: import_zod19.z.string(),
+  updatedBy: import_zod19.z.string().nullable(),
+  updatedAt: import_zod19.z.string().nullable()
 });
-var ReferralTemplatesResponse = import_zod18.z.object({
-  success: import_zod18.z.literal(true),
+var ReferralTemplatesResponse = import_zod19.z.object({
+  success: import_zod19.z.literal(true),
   office: OfficeKeySchema,
   /** May this user change them? (Settings only; the same rule as the referral policies.) */
-  canEdit: import_zod18.z.boolean(),
-  templates: import_zod18.z.array(ReferralTemplateState)
+  canEdit: import_zod19.z.boolean(),
+  templates: import_zod19.z.array(ReferralTemplateState)
 });
-var ReferralTemplateSaveRequest = import_zod18.z.object({
-  body: import_zod18.z.string().max(REFERRAL_TEMPLATE_BODY_MAX, `Keep a template under ${REFERRAL_TEMPLATE_BODY_MAX} characters`)
+var ReferralTemplateSaveRequest = import_zod19.z.object({
+  body: import_zod19.z.string().max(REFERRAL_TEMPLATE_BODY_MAX, `Keep a template under ${REFERRAL_TEMPLATE_BODY_MAX} characters`)
 }).strict();
-var ReferralTemplateSaveResponse = import_zod18.z.object({ success: import_zod18.z.literal(true), template: ReferralTemplateState });
+var ReferralTemplateSaveResponse = import_zod19.z.object({ success: import_zod19.z.literal(true), template: ReferralTemplateState });
 function templateBody(templates, kind) {
   return templates?.find((t) => t.kind === kind)?.body ?? "";
 }
 
 // shared/tc/nextTouch.ts
-var import_zod19 = __toESM(require_zod(), 1);
+var import_zod20 = __toESM(require_zod(), 1);
 var OPEN = new Set(OPEN_CASE_STATUSES);
 function isOpenCaseStatus(status) {
   return OPEN.has(status);
@@ -21620,16 +21705,16 @@ function ownerInitials(owner) {
   const last = parts[parts.length - 1] ?? "";
   return `${first.charAt(0)}${last.charAt(0)}`.toUpperCase();
 }
-var NextTouchInput = import_zod19.z.object({
-  dueDate: import_zod19.z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Must be YYYY-MM-DD"),
-  owner: import_zod19.z.string().trim().min(1, "An owner is required").max(200),
+var NextTouchInput = import_zod20.z.object({
+  dueDate: import_zod20.z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Must be YYYY-MM-DD"),
+  owner: import_zod20.z.string().trim().min(1, "An owner is required").max(200),
   channel: FollowupChannel.default("phone_call"),
-  talkingPoint: import_zod19.z.string().max(8e3).default("")
+  talkingPoint: import_zod20.z.string().max(8e3).default("")
 }).strict();
 var NEXT_TOUCH_REQUIRED = "NEXT_TOUCH_REQUIRED";
 
 // ../backend/tc/contract.entry.ts
-var import_zod20 = __toESM(require_zod());
+var import_zod21 = __toESM(require_zod());
 
 // shared/hyg/teeth.ts
 var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
@@ -21723,8 +21808,15 @@ function odToothText(tooth) {
   FollowupSource,
   FollowupStatus,
   FooterBlock,
+  HYG_CHECKOUT_ACK_MAX,
+  HYG_CHECKOUT_MESSAGE_EMPTY,
+  HYG_CHECKOUT_MESSAGE_MAX,
+  HYG_CHECKOUT_MESSAGE_TOO_LONG,
   HeaderBlock,
   HighlightBlock,
+  HygCheckoutMessage,
+  HygCheckoutMessagePost,
+  HygCheckoutMessagesResponse,
   HygCheckoutQuestionBadge,
   HygCheckoutQuestionBadgesResponse,
   HygCheckoutThreadResponse,
@@ -21951,6 +22043,7 @@ function odToothText(tooth) {
   TcCheckoutCaseTreatment,
   TcCheckoutDismissRequest,
   TcCheckoutHandoff,
+  TcCheckoutHygieneMarker,
   TcCheckoutItemPriority,
   TcCheckoutManualAddRequest,
   TcCheckoutNextVisit,
@@ -21997,6 +22090,11 @@ function odToothText(tooth) {
   TcFollowup,
   TcGalleryCase,
   TcHygieneIntake,
+  TcHygieneMessageCountMap,
+  TcHygieneMessageCounts,
+  TcHygieneMessagesAckRequest,
+  TcHygieneMessagesAckResponse,
+  TcHygieneMessagesResponse,
   TcIntakeKind,
   TcIntakeSourceKey,
   TcLegacyUserMapEntry,
@@ -22120,6 +22218,8 @@ function odToothText(tooth) {
   galleryToRow,
   holdingLast,
   htmlToPlainText,
+  hygieneMessagePill,
+  hygieneMessagePillLabel,
   intensityFor,
   isContactAttemptDetail,
   isDefaultStyling,

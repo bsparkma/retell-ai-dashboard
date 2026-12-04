@@ -29,7 +29,7 @@
  * own signature block is the only thing allowed to claim a signature. The
  * prototype's notes summary said "Signed by" — a defect, not copy to lift.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import {
   AlertTriangle,
@@ -89,6 +89,7 @@ const STALE_LABELS: Record<StaleReason, string> = {
   medical_history: "medical history changed",
   handoff: "what TC will receive changed",
   additional_notes: "additional notes changed",
+  note_template: "note template changed",
 };
 
 /** The same, as the Send button's reason says it. */
@@ -97,6 +98,7 @@ const STALE_SENTENCES: Record<StaleReason, string> = {
   medical_history: "the medical-history answer changed",
   handoff: "what the treatment coordinator will receive changed",
   additional_notes: "the Additional notes changed",
+  note_template: "this office's note template changed",
 };
 
 const KIND_LABELS: Record<StagedWriteKind, string> = {
@@ -337,6 +339,7 @@ export function StagedWritesTray({
   collectCount = 0,
   checkoutEnabled = false,
   medicalHistoryRecorded = true,
+  checkoutMessage = null,
 }: {
   staged: StagedWrite[];
   handoffCategory: HandoffCategory;
@@ -359,6 +362,13 @@ export function StagedWritesTray({
   checkoutEnabled?: boolean;
   /** Checkout v2: whether the slip answers the medical-history question. */
   medicalHistoryRecorded?: boolean;
+  /**
+   * HM-1: the "Message to checkout" row, beside the note and the Router. It is
+   * its OWN immediate action — not a staged write, not part of the confirm
+   * below, never blocked by a staged or sent note — so the tray only gives it
+   * a place and knows nothing about it.
+   */
+  checkoutMessage?: ReactNode;
   /**
    * Slice 2a: existing Open Dental items nobody discussed at this visit. The
    * confirm mentions them; it never refuses on them.
@@ -751,6 +761,7 @@ export function StagedWritesTray({
             </div>
           );
         })}
+        {checkoutMessage}
       </div>
 
       <div className="rounded-xl border border-dashed border-border p-3">

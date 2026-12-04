@@ -103,6 +103,10 @@ router.use('/library', tcFull, require('./library'));
 router.use('/reports', tcFull, require('./reports'));
 router.use('/opportunities', tcFull, require('./opportunities'));
 router.use('/nurture', tcFull, require('./nurture'));
+// CO-9: the live "Checkout changed" stream. ABOVE /checkout because it takes a
+// LIST of offices (one connection per tab), through the same registry office
+// gate in its multi-office form; the same tc.full as /checkout/summary.
+router.use('/checkout/events', tcFull, require('./checkoutEvents'));
 router.use('/checkout', tcFull, require('./checkout'));
 // CO-4b: the Pipeline's Open Dental sync (status, Sync now, Undo). Its own
 // per-office switch (config/tcOdSync.js) gates the sweep; Undo is not behind it.

@@ -85,6 +85,8 @@ const VOICE_FILES = Object.freeze([
   'new-dashboard/client/src/lib/speech/speechSession.ts',
   'new-dashboard/client/src/features/hyg/perio/voiceGrammar.ts',
   'new-dashboard/client/src/features/hyg/perio/PerioVoiceEntry.tsx',
+  'new-dashboard/client/src/features/hyg/visit/NoteDictation.tsx',
+  'new-dashboard/client/src/features/hyg/visit/dictationPhrases.ts',
 ]);
 const LAB_PERSISTENCE = Object.freeze([
   ['fs module', /require\(\s*['"](node:)?fs(\/promises)?['"]\s*\)|from\s+['"](node:)?fs/],

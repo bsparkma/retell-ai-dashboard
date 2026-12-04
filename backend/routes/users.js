@@ -8,6 +8,8 @@
  *   PATCH  /:email            change role and/or status
  *   GET    /:email/signature  what a hygiene note prints for them
  *   PUT    /:email/signature  set, change or clear it (services/userSignature.js)
+ *   GET    /:email/template-edit  may they edit hygiene note templates (TE-1)
+ *   PUT    /:email/template-edit  grant or revoke it (services/userTemplateEdit.js)
  *
  * Every route is gated `admin.all` at the mount in server.js, so a super_admin
  * passes automatically and nobody below tenant 'admin' gets here at all.
@@ -33,6 +35,7 @@ const express = require('express');
 
 const tenantUsers = require('../services/tenantUsers');
 const userSignature = require('../services/userSignature');
+const userTemplateEdit = require('../services/userTemplateEdit');
 const tenantDb = require('../platform/tenantDb');
 const { audit, AuditError } = require('../platform/audit');
 
@@ -159,6 +162,49 @@ router.put('/:email/signature', async (req, res) => {
     console.error('[users] signature save failed:', err && err.message ? err.message : err);
     if (err instanceof AuditError) return fail(res, 500, 'Audit trail write failed', 'AUDIT_FAILED');
     return fail(res, 500, 'Could not save the signature', 'SIGNATURE_SAVE_FAILED');
+  }
+});
+
+// ── /:email/template-edit ───────────────────────────────────────────────────
+//
+// TE-1: "Can edit hygiene note templates". The person is the app_user row in
+// the path, read server-side; the body is { granted } and nothing else.
+
+/** Write a template-edit Outcome as the response. */
+function sendTemplateEdit(res, outcome) {
+  if (!outcome.ok) return fail(res, outcome.status, outcome.error, outcome.code, outcome.extra);
+  return res.status(outcome.status).json({ success: true, templateEdit: outcome.templateEdit });
+}
+
+router.get('/:email/template-edit', async (req, res) => {
+  try {
+    const outcome = await tenantDb.withTenantDb(req, (pool) =>
+      userTemplateEdit.getTemplateEdit({ tenantId: req.tenant.id, pool, email: req.params.email })
+    );
+    return sendTemplateEdit(res, outcome);
+  } catch (err) {
+    console.error('[users] template-edit read failed:', err && err.message ? err.message : err);
+    return fail(res, 503, 'Could not load the note template permission', 'TEMPLATE_EDIT_UNAVAILABLE');
+  }
+});
+
+router.put('/:email/template-edit', async (req, res) => {
+  try {
+    const outcome = await tenantDb.withTenantDb(req, (pool) =>
+      userTemplateEdit.saveTemplateEdit({
+        tenantId: req.tenant.id,
+        actor: actorOf(req),
+        audit: (entry) => audit(req, entry),
+        pool,
+        email: req.params.email,
+        body: req.body,
+      })
+    );
+    return sendTemplateEdit(res, outcome);
+  } catch (err) {
+    console.error('[users] template-edit save failed:', err && err.message ? err.message : err);
+    if (err instanceof AuditError) return fail(res, 500, 'Audit trail write failed', 'AUDIT_FAILED');
+    return fail(res, 500, 'Could not save the note template permission', 'TEMPLATE_EDIT_SAVE_FAILED');
   }
 });
 

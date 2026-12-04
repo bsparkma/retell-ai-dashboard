@@ -21,7 +21,10 @@ import { Button } from "@/components/ui/button";
 import { TcOfficeGate } from "@/features/tc/components/TcShell";
 import { TcApiError, tcErrorMessage } from "@/features/tc/api";
 import { officeScopeKey, useTcOfficeScope } from "@/features/tc/officeScope";
-import { getCheckoutHandoff } from "@/features/tc/checkout/checkoutApi";
+import { getCheckoutHandoff, getCheckoutHygieneMessages } from "@/features/tc/checkout/checkoutApi";
+import { FromHygieneBlock } from "@/features/tc/checkout/CheckoutHygieneMessages";
+import { markerKey, useCheckoutMarkers } from "@/features/tc/checkout/checkoutMarkers";
+import type { HygCheckoutMessage, TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 import { CheckoutWorkup } from "@/features/tc/checkout/CheckoutWorkup";
 import { CheckoutPatientRail } from "@/features/tc/checkout/CheckoutPatientRail";
 import { checkoutWorkupHref } from "@/features/tc/checkout/CheckoutSidebar";
@@ -43,6 +46,7 @@ export function CheckoutWorkupScreen({
   showOfficeBadge,
   onChanged,
   onBusyChange,
+  onHygieneMessagesSeen,
 }: {
   office: OfficeIdT;
   handoffId: string;
@@ -50,8 +54,15 @@ export function CheckoutWorkupScreen({
   /** Every read-back of this checkout, so the rail's card keeps up. */
   onChanged?: (next: TcCheckoutHandoff) => void;
   onBusyChange?: (busy: boolean) => void;
+  /**
+   * HM-1: "Got it" landed — the card's counts from the read-back, so the
+   * rail's pill goes muted without a reload, or stays prominent when a
+   * message arrived that nobody was shown yet.
+   */
+  onHygieneMessagesSeen?: (handoffId: string, counts: TcHygieneMessageCounts) => void;
 }) {
   const [handoff, setHandoff] = useState<TcCheckoutHandoff | null>(null);
+  const [hygieneMessages, setHygieneMessages] = useState<HygCheckoutMessage[]>([]);
   // A ref, not a dependency: the rail's callback changes with its tab, and that
   // must not refetch the workup on screen.
   const changed = useRef(onChanged);
@@ -71,10 +82,65 @@ export function CheckoutWorkupScreen({
     }
   }, [office, handoffId, adopt]);
 
+  /**
+   * HM-1: the card's messages from hygiene, read beside the card (not inside
+   * its load, so the card's own read is unchanged). Best-effort: a failed read
+   * leaves the block as it was rather than blocking the workup.
+   */
+  // Never adopt an answer for a card no longer on screen (a late response
+  // must not put one patient's words, and their "Got it", under another).
+  const shownFor = useRef(`${office}:${handoffId}`);
+  shownFor.current = `${office}:${handoffId}`;
+  const loadHygieneMessages = useCallback(async () => {
+    const askedFor = `${office}:${handoffId}`;
+    try {
+      const messages = await getCheckoutHygieneMessages(office, handoffId);
+      if (shownFor.current === askedFor) setHygieneMessages(messages);
+    } catch {
+      // The workup still works; the block stays as last read.
+    }
+  }, [office, handoffId]);
+  useEffect(
+    () => () => {
+      shownFor.current = "";
+    },
+    [],
+  );
+
   useEffect(() => {
     setHandoff(null);
+    setHygieneMessages([]);
     void load();
-  }, [load]);
+    void loadHygieneMessages();
+  }, [load, loadHygieneMessages]);
+
+  /**
+   * CO-8: re-read the words ONLY when the watch saw this card's marker change
+   * and what is on screen no longer matches it (a new message, or one seen
+   * elsewhere). Never on a timer; the marker present when the page opened is
+   * the page's own load, so it is only recorded.
+   */
+  const marker = useCheckoutMarkers()[handoffId];
+  const markerNow = markerKey(marker);
+  const lastMarker = useRef<{ card: string; key: string } | null>(null);
+  useEffect(() => {
+    const card = `${office}:${handoffId}`;
+    const prior = lastMarker.current;
+    lastMarker.current = { card, key: markerNow };
+    if (!prior || prior.card !== card || prior.key === markerNow || !marker) return;
+    const shown = hygieneMessages;
+    const newestShown = shown.reduce((acc, m) => (m.createdAt > acc ? m.createdAt : acc), "");
+    const matches =
+      shown.length === marker.total &&
+      shown.filter((m) => m.acknowledgedAt === null).length === marker.unacknowledged &&
+      newestShown === marker.newestAt;
+    if (!matches) void loadHygieneMessages();
+    // Keyed on the marker string; the messages are read, not watched.
+  }, [markerNow, office, handoffId]);
+
+  const reload = useCallback(async () => {
+    await Promise.all([load(), loadHygieneMessages()]);
+  }, [load, loadHygieneMessages]);
 
   return (
     <div className="min-w-0 flex-1 max-w-5xl space-y-4">
@@ -98,7 +164,23 @@ export function CheckoutWorkupScreen({
           <Loader2 className="w-5 h-5 animate-spin" />
         </div>
       ) : (
-        <CheckoutWorkup office={office} handoff={handoff} showOfficeBadge={showOfficeBadge} onChange={adopt} onReload={load} onBusyChange={onBusyChange} />
+        <>
+          {/* HM-1: ABOVE every other panel, "No hygiene visit data" included. */}
+          <FromHygieneBlock
+            key={handoff.handoffId}
+            office={office}
+            handoffId={handoff.handoffId}
+            messages={hygieneMessages}
+            onAcknowledged={(next) => {
+              setHygieneMessages(next);
+              onHygieneMessagesSeen?.(handoff.handoffId, {
+                unacknowledged: next.filter((m) => m.acknowledgedAt === null).length,
+                total: next.length,
+              });
+            }}
+          />
+          <CheckoutWorkup office={office} handoff={handoff} showOfficeBadge={showOfficeBadge} onChange={adopt} onReload={reload} onBusyChange={onBusyChange} />
+        </>
       )}
     </div>
   );
@@ -175,6 +257,7 @@ export function CheckoutWorkupLayout({
         showOfficeBadge={showOfficeBadges}
         onChanged={list.replace}
         onBusyChange={onBusyChange}
+        onHygieneMessagesSeen={list.adoptHygieneMessageCounts}
       />
     </div>
   );

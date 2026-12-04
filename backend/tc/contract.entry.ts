@@ -42,6 +42,8 @@ export * from "../../new-dashboard/shared/tc/nurture";
 export * from "../../new-dashboard/shared/tc/checkout";
 // CO-6 / CO-7: "Route to…" from a checkout card, and the ask-hygiene thread.
 export * from "../../new-dashboard/shared/tc/checkoutRouting";
+// HM-1: the private "Message to checkout" from the hygienist.
+export * from "../../new-dashboard/shared/tc/checkoutMessages";
 // In-app alert preferences (item 51).
 export * from "../../new-dashboard/shared/tc/notifications";
 // Referrals (items 52-55): status/urgency vocabulary, directory, settings.

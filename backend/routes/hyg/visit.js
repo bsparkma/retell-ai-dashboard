@@ -77,6 +77,7 @@ const odDay = require('../../services/hyg/odDay');
 const visitStore = require('../../services/hyg/visitStore');
 const composer = require('../../services/hyg/stagedWriteComposer');
 const noteLineStore = require('../../services/hyg/noteLineStore');
+const noteTemplateStore = require('../../services/hyg/noteTemplateStore');
 const sendVisitService = require('../../services/hyg/sendVisit');
 const odPerio = require('../../services/hyg/odPerio');
 const odToothInitials = require('../../services/hyg/odToothInitials');
@@ -104,6 +105,9 @@ const referralDirectoryForms = require('../tc/referralDirectoryForms');
 const transitions = require('../tc/referralTransitions');
 const checkoutQuestionStore = require('../tc/checkoutQuestionStore');
 const checkoutQuestions = require('../../services/hyg/checkoutQuestions');
+const checkoutMessageStore = require('../../services/hyg/checkoutMessageStore');
+const checkoutSignal = require('../../services/tc/checkoutSignal');
+const { withTenantTx } = require('../tc/tx');
 const addendumService = require('../../services/hyg/addendum');
 const hygWarm = require('../../config/hygWarm');
 
@@ -242,9 +246,12 @@ function visitPayload(visit, { now = new Date() } = {}) {
  * @param {string} office
  * @param {Record<string, any>|null|undefined} visit
  * @param {Awaited<ReturnType<typeof staffStore.signatureRoster>>} roster
+ * @param {ReadonlyArray<Record<string, unknown>>} [template] TE-1: the office
+ *   template the note is composed from (undefined = shipped) — the SAME lines
+ *   the body renders, so "has an exam" is asked of the note that prints.
  * @returns {string[]}
  */
-function signatureFor(req, office, visit, roster) {
+function signatureFor(req, office, visit, roster, template) {
   const name = req.user && typeof req.user.name === 'string' ? req.user.name.trim() : '';
   const email = req.user && typeof req.user.email === 'string' ? req.user.email.trim() : '';
   // The examining doctor is the one the SLIP names, from the stored visit —
@@ -257,7 +264,7 @@ function signatureFor(req, office, visit, roster) {
   // did not examine would be a false line in a chart (review round 1, H1).
   const slip = (visit && visit.slip) || {};
   const hasExam =
-    contract.VISIT_TYPES.includes(slip.visitType) && contract.controlsFor(slip.visitType).includes('drs');
+    contract.VISIT_TYPES.includes(slip.visitType) && contract.controlsFor(slip.visitType, template).includes('drs');
   const drs = hasExam && slip.noteFields ? slip.noteFields.drs : null;
   const examiningDoctors = drs && Array.isArray(drs.grades) ? drs.grades : [];
   return hygStaff.signatureBlock({
@@ -1306,6 +1313,18 @@ router.post(
       // field. Only the note prints them. Read at STAGE time: a note already
       // staged or sent is never re-rendered when a setting changes later.
       const officeNoteLines = body.kind === 'note' ? await noteLineStore.onLinesFor(pool, office) : [];
+      // TE-1: this office's EFFECTIVE template for the visit's own type — the
+      // same office as above, never a body field. Read at STAGE time, like the
+      // office lines: a note already staged or sent is never re-rendered when a
+      // template is saved later (the send refuses PREVIEW_CHANGED instead). An
+      // unusable stored template is refused by the composer (fail closed).
+      const noteVisitType = visit.slip && visit.slip.visitType;
+      const noteTemplate =
+        body.kind === 'note' && contract.VISIT_TYPES.includes(noteVisitType)
+          ? await noteTemplateStore.effectiveTemplate(pool, office, noteVisitType)
+          : null;
+      const noteTemplateLinesUsed =
+        noteTemplate && noteTemplate.ok && noteTemplate.source === 'office' ? noteTemplate.lines : undefined;
       const staged = await visitStore.stageWrite(pool, {
         office,
         visit,
@@ -1317,9 +1336,10 @@ router.post(
         compose: (kind, ctx) =>
           composer.compose(kind, {
             ...ctx,
-            signature: signatureFor(req, office, ctx.visit, roster),
+            signature: signatureFor(req, office, ctx.visit, roster, noteTemplateLinesUsed),
             existingTx,
             officeNoteLines,
+            noteTemplate,
           }),
       });
       if (!staged.ok) return staged;
@@ -3414,6 +3434,111 @@ router.post(
       });
     }
     return res.status(201).json({ success: true, office, aptNum, thread: now.thread });
+  })
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HM-1 — the private "Message to checkout". The hygienist's words to the front
+// desk, shown at the top of the patient's checkout page and as a pill on the
+// card. CareIN's own table only (services/hyg/checkoutMessageStore.js): ZERO
+// Open Dental calls, and nothing here touches the slip, the items, the staged
+// writes or the handoff — a message is its own immediate action, never part of
+// the note/Router confirm. Works before any checkout card exists.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The visit's messages and whether its card has appeared, read now. */
+async function checkoutMessagesFor(q, office, aptNum) {
+  const visit = await checkoutMessageStore.findVisit(q, office, aptNum);
+  const rows = visit ? await checkoutMessageStore.listForVisits(q, office, [visit.visitId]) : [];
+  const cards = await checkoutQuestions.cardsForAptNums(q, office, [aptNum], null);
+  return { cardExists: cards.has(aptNum), messages: rows.map((r) => checkoutMessageStore.toMessage(r)) };
+}
+
+/** 403 when the office's checkout is off: nobody would ever read the message. */
+async function checkoutMessagesGate(req, res, office) {
+  if (await tcCheckout.isEnabled(sessionTenantSlug(req), office)) return true;
+  res.status(403).json({
+    success: false,
+    error: 'The checkout handoff is not switched on for this office',
+    code: 'CHECKOUT_DISABLED',
+    office,
+  });
+  return false;
+}
+
+/** GET /api/hyg/visit/:aptNum/checkout-messages — this visit's messages (free text about a patient: audited). */
+router.get(
+  '/:aptNum/checkout-messages',
+  h(async (req, res) => {
+    const office = req.hygOffice;
+    const aptNum = aptNumFrom(req);
+    if (aptNum === null) return badAptNum(res, office);
+    if (!(await checkoutMessagesGate(req, res, office))) return undefined;
+    const found = await tenantDb.withTenantDb(req, (pool) => checkoutMessagesFor(pool, office, aptNum));
+    await auditHygRead(req, 'hyg_checkout_message', { office, resourceId: null });
+    return res.json({ success: true, office, aptNum, ...found });
+  })
+);
+
+/**
+ * POST /api/hyg/visit/:aptNum/checkout-messages — { body } only. The office,
+ * the visit and the appointment are the STORED visit's; the author is the SSO
+ * identity. The row and its audit (ids, office, actor, time — never the words)
+ * commit together or not at all. The answer is the visit's messages READ BACK.
+ * No visit yet → 404 VISIT_NOT_FOUND (the page opens the visit first, as for
+ * every other visit mutation).
+ */
+router.post(
+  '/:aptNum/checkout-messages',
+  h(async (req, res) => {
+    const office = req.hygOffice;
+    const aptNum = aptNumFrom(req);
+    if (aptNum === null) return badAptNum(res, office);
+    const body = parseBody(res, tcContract.HygCheckoutMessagePost, req.body ?? {});
+    if (body === null) return undefined;
+    if (!(await checkoutMessagesGate(req, res, office))) return undefined;
+    const visit = await tenantDb.withTenantDb(req, (pool) => checkoutMessageStore.findVisit(pool, office, aptNum));
+    if (!visit) {
+      return res.status(404).json({
+        success: false,
+        error: 'No visit has been started for this appointment yet',
+        code: 'VISIT_NOT_FOUND',
+        office,
+      });
+    }
+    const messageId = await withTenantTx(req, async (client) => {
+      const id = await checkoutMessageStore.insertMessage(client, {
+        office,
+        visitId: visit.visitId,
+        aptNum: visit.aptNum,
+        authorEmail: actorEmail(req),
+        body: body.body,
+        at: hygNow(req).toISOString(),
+      });
+      // Inside the transaction: no trail, no message.
+      await audit(req, {
+        action: 'CREATE',
+        resourceType: 'hyg_checkout_message',
+        resourceId: id,
+        result: 'SUCCESS',
+        office,
+        sourceRef: `hyg_visit:${aptNum}`,
+      });
+      return id;
+    });
+    // CO-9: the message and its audit row committed together; tell the
+    // office's open Checkout windows to look now. Never throws, never waits.
+    checkoutSignal.signal(sessionTenantSlug(req), office);
+    const now = await tenantDb.withTenantDb(req, (pool) => checkoutMessagesFor(pool, office, aptNum));
+    if (!now.messages.some((m) => m.messageId === messageId)) {
+      return res.status(500).json({
+        success: false,
+        error: 'The message could not be read back. Reload before trusting it.',
+        code: 'MESSAGE_NOT_PERSISTED',
+        office,
+      });
+    }
+    return res.status(201).json({ success: true, office, aptNum, ...now });
   })
 );
 

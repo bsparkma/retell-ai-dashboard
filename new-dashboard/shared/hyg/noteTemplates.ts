@@ -545,7 +545,8 @@ function assessment(
   return { t: "assessment", exam, fluoride, findings };
 }
 
-const PROPHY_PROCEDURE = "Polished, flossed, scaled as needed";
+/** The A: line's procedure sentence when a template leaves `procedure` absent. Exported for the editor (TE-2). */
+export const PROPHY_PROCEDURE = "Polished, flossed, scaled as needed";
 
 const SRP_UPPER_SITES =
   "Anesthetic sites: PSA, MSA, ASA, 30 short. Topical anesthetic gel benzocaine 20%.";
@@ -886,14 +887,30 @@ export const NOTE_TEMPLATES: Record<VisitType, NoteTemplate> = {
 };
 
 /**
+ * TE-1: the lines a visit type's note is made from — the office's saved
+ * template when the caller passes one, else the shipped NOTE_TEMPLATES lines.
+ *
+ * EVERY helper below takes the same optional `template`, and the server and
+ * the form pass the SAME effective lines to all of them and to renderVisitNote,
+ * so a row she can fill in is a row the note prints whichever template is in
+ * force. Absent, each helper reads NOTE_TEMPLATES exactly as it always did.
+ */
+export function templateLines(visitType: VisitType, template?: readonly NoteLine[]): readonly NoteLine[] {
+  // Array.isArray, not `??`: these helpers are handed to Array methods as
+  // callbacks (`VISIT_TYPES.filter(noteLinePlacementFallsBack)`), which pass
+  // the element's INDEX as the second argument. A number is "no template".
+  return Array.isArray(template) ? template : NOTE_TEMPLATES[visitType].lines;
+}
+
+/**
  * The rows a visit type's form shows, in the note's own order.
  *
  * THE FORM IS GENERATED FROM THE TEMPLATE. A hand-kept second list would drift,
  * and the drift would be a chip she filled in that no note prints.
  */
-export function controlsFor(visitType: VisitType): NoteControlId[] {
+export function controlsFor(visitType: VisitType, template?: readonly NoteLine[]): NoteControlId[] {
   const ids: NoteControlId[] = [];
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "control") ids.push(l.id);
     if (l.t === "assessment") {
       ids.push("ste", "hte");
@@ -904,22 +921,22 @@ export function controlsFor(visitType: VisitType): NoteControlId[] {
 }
 
 /** The label the NOTE prints for a row of this visit type. */
-export function controlLabel(visitType: VisitType, id: NoteControlId): string {
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+export function controlLabel(visitType: VisitType, id: NoteControlId, template?: readonly NoteLine[]): string {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "control" && l.id === id) return l.label ?? NOTE_CONTROLS[id].label;
   }
   return NOTE_CONTROLS[id].label;
 }
 
 /** Whether this visit type's note has a `Perio chart updated` line. */
-export function hasPerioChartLine(visitType: VisitType): boolean {
-  return NOTE_TEMPLATES[visitType].lines.some((l) => l.t === "perioChart");
+export function hasPerioChartLine(visitType: VisitType, template?: readonly NoteLine[]): boolean {
+  return templateLines(visitType, template).some((l) => l.t === "perioChart");
 }
 
 /** The free-text boxes this visit type's note prints, in its own order. */
-export function freeFieldsFor(visitType: VisitType): NoteFreeField[] {
+export function freeFieldsFor(visitType: VisitType, template?: readonly NoteLine[]): NoteFreeField[] {
   const out: NoteFreeField[] = [];
-  for (const l of NOTE_TEMPLATES[visitType].lines) {
+  for (const l of templateLines(visitType, template)) {
     if (l.t === "subjective") out.push("chiefComplaint");
     if (l.t === "assessment" && l.findings) out.push("findings");
     if (l.t === "free" && !out.includes(l.field)) out.push(l.field);
@@ -1027,6 +1044,15 @@ export interface RenderNoteInput {
    * so every caller written before it renders exactly what it did.
    */
   additionalNotes?: string;
+  /**
+   * TE-1: the office's EFFECTIVE template lines for this visit type
+   * (services/hyg/noteTemplateStore.js effectiveTemplate), already validated.
+   * Absent = NOTE_TEMPLATES[visitType].lines, so every caller written before
+   * it renders byte-identically. The office lines (HN-1/HN-1b) are placed on
+   * top of whichever lines these are, and the Additional notes block (HN-2) is
+   * still appended after them — it is not a template line.
+   */
+  template?: readonly NoteLine[];
 }
 
 /** How the note indents a continuation line (radiographs, products, office lines). */
@@ -1089,13 +1115,12 @@ function officeLinesFor(input: RenderNoteInput, rendered: readonly string[]): Pl
 }
 
 /** The template line index of the A: line, or -1 (Sealant, Laser, Fl2). */
-function assessmentIndex(template: NoteTemplate): number {
-  return template.lines.findIndex((l) => l.t === "assessment");
+function assessmentIndex(lines: readonly NoteLine[]): number {
+  return lines.findIndex((l) => l.t === "assessment");
 }
 
 /** The template line index of the plan line, else the RTC line, else -1. */
-function stopIndex(template: NoteTemplate): number {
-  const lines = template.lines;
+function stopIndex(lines: readonly NoteLine[]): number {
   const plan = lines.findIndex((l) => l.t === "plan");
   if (plan >= 0) return plan;
   return lines.findIndex((l) => l.t === "free" && l.field === "rtc");
@@ -1106,9 +1131,8 @@ function stopIndex(template: NoteTemplate): number {
  * after the last non-blank line before the plan line (or, with no plan, the
  * RTC line). Every placement prints here in such a template.
  */
-function endOfBodyAt(template: NoteTemplate, lineEnds: readonly number[]): number {
-  const lines = template.lines;
-  const stop = stopIndex(template);
+function endOfBodyAt(lines: readonly NoteLine[], lineEnds: readonly number[]): number {
+  const stop = stopIndex(lines);
   if (stop < 0) return lineEnds[lines.length - 1] ?? 0;
   let i = stop - 1;
   while (i >= 0 && lines[i].t === "blank") i -= 1;
@@ -1120,8 +1144,8 @@ function endOfBodyAt(template: NoteTemplate, lineEnds: readonly number[]): numbe
  * prints at the end of the body (HN-1's position) rather than where its label
  * says. The settings page states it for these visit types.
  */
-export function noteLinePlacementFallsBack(visitType: VisitType): boolean {
-  return assessmentIndex(NOTE_TEMPLATES[visitType]) < 0;
+export function noteLinePlacementFallsBack(visitType: VisitType, template?: readonly NoteLine[]): boolean {
+  return assessmentIndex(templateLines(visitType, template)) < 0;
 }
 
 /**
@@ -1140,7 +1164,7 @@ export function noteLinePlacementFallsBack(visitType: VisitType): boolean {
  */
 function placeOfficeLines(
   out: string[],
-  template: NoteTemplate,
+  template: readonly NoteLine[],
   lineEnds: readonly number[],
   office: readonly PlacedOfficeLine[],
 ): void {
@@ -1198,13 +1222,13 @@ const FREE_FIELD_READERS: Record<NoteFreeField, (i: RenderNoteInput) => string> 
  * knows who is signed in and what was proposed today.
  */
 export function renderVisitNote(input: RenderNoteInput): string[] {
-  const template = NOTE_TEMPLATES[input.visitType];
+  const template = templateLines(input.visitType, input.template);
   const out: string[] = [];
   const field = (id: NoteControlId) => input.fields[id];
   /** out.length after each template line — where an office line can be spliced in. */
   const lineEnds: number[] = [];
 
-  for (const l of template.lines) {
+  for (const l of template) {
     renderLine(l);
     lineEnds.push(out.length);
   }

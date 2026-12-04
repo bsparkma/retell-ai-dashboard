@@ -14,6 +14,11 @@ import {
   type UserSignatureInput,
   type UserSignatureResponse,
 } from "@shared/hyg/staff";
+import {
+  TemplateEditResponseSchema,
+  type TemplateEditGrantInput,
+  type TemplateEditResponse,
+} from "@shared/hyg/noteTemplateData";
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:5000/api";
 const DASHBOARD_TOKEN = (import.meta.env.VITE_DASHBOARD_API_TOKEN ?? "").trim();
@@ -90,6 +95,15 @@ export function handleUnauthorized(): void {
 
 /** Test seam — lets a test observe a second 401 after asserting the first. */
 export function _resetUnauthorizedLatch(): void {
+  unauthorizedFired = false;
+}
+
+/**
+ * CO-8: re-arm the latch after a session that 401'd has recovered (a hidden
+ * window held its sign-in redirect and a later request succeeded), so the
+ * NEXT expiry is still noticed. Only desktopAlerts.cancelDeferredSignIn calls it.
+ */
+export function resetUnauthorizedLatch(): void {
   unauthorizedFired = false;
 }
 
@@ -2081,6 +2095,23 @@ export const api = {
     return UserSignatureResponseSchema.parse(raw);
   },
 
+  // --- "Can edit hygiene note templates", /api/users/:email/template-edit ----
+  // TE-1. The person is the app_user in the path; the body is { granted } and
+  // nothing else. An admin always edits (409 ADMIN_ALWAYS_EDITS on a PUT).
+
+  async getUserTemplateEdit(email: string): Promise<TemplateEditResponse> {
+    const raw = await request<unknown>(`/users/${encodeURIComponent(email)}/template-edit`);
+    return TemplateEditResponseSchema.parse(raw);
+  },
+
+  async saveUserTemplateEdit(email: string, input: TemplateEditGrantInput): Promise<TemplateEditResponse> {
+    const raw = await request<unknown>(`/users/${encodeURIComponent(email)}/template-edit`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    return TemplateEditResponseSchema.parse(raw);
+  },
+
   // --- platform console (PR C, /api/platform) -------------------------------
   // Every one of these 403s for anyone who is not a platform super_admin. The
   // page hides them from everyone else, but that is courtesy: the refusal is
@@ -2165,6 +2196,27 @@ export const api = {
       { method: "PUT", body: JSON.stringify(input) },
     );
     return UserSignatureResponseSchema.parse(raw);
+  },
+
+  /** One user's "Can edit hygiene note templates", in ANY practice (TE-1). */
+  async getPracticeUserTemplateEdit(tenantId: string, email: string): Promise<TemplateEditResponse> {
+    const raw = await request<unknown>(
+      `/platform/practices/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(email)}/template-edit`,
+    );
+    return TemplateEditResponseSchema.parse(raw);
+  },
+
+  /** Grant or revoke it, in ANY practice. */
+  async savePracticeUserTemplateEdit(
+    tenantId: string,
+    email: string,
+    input: TemplateEditGrantInput,
+  ): Promise<TemplateEditResponse> {
+    const raw = await request<unknown>(
+      `/platform/practices/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(email)}/template-edit`,
+      { method: "PUT", body: JSON.stringify(input) },
+    );
+    return TemplateEditResponseSchema.parse(raw);
   },
 
   /** A page of one practice's audit log, newest first. Paginated server-side. */

@@ -440,6 +440,40 @@ jobs:
           MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
           CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
         run: node scripts/tc-nurture-send-verify-queries.js
+      # HM-1 — tenant migration 1796600000000 (hyg_checkout_messages). In one
+      # rolled-back transaction, the REAL store: insert / list / counts / the
+      # card->visit mapping (source key AND origin_apt_num) / roster names /
+      # acknowledge, typed by the real schema; the CHECKs (body 1..1000, office
+      # format, ack both-or-neither), the composite FK to hyg_visit (including
+      # the other office), the write-once ack trigger, and the app role's
+      # grants (no body/author/time edit, no DELETE); down()'s guard RAISES
+      # with a row. Then the REAL down() and up() when it is the newest, with
+      # EL-2d's tenant part B (which nests HN-1b, SP-1b, HN-1, requested items
+      # and the secure page F and B) NESTED while it is down, so none of them
+      # SKIPs now that HM-1 is the newest. Leaves the schema as it found it.
+      - name: hyg checkout messages verification (real CHECKs, FK, trigger, grants, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/hyg-checkout-messages-verify-queries.js
+      # TE-1 — tenant migration 1796700000000 (hyg_note_templates +
+      # hyg_note_template_editors). In one rolled-back transaction, the REAL
+      # store: save / restore / reset / copy each the next version, read back;
+      # a corrupt row fails CLOSED; the CHECKs both ways (NULL lines <=> reset,
+      # shape, live visit types only, pairings), the UNIQUE version, the
+      # write-once trigger, the app role's grants (no UPDATE/DELETE of a
+      # version, no DELETE of a grant); down()'s guard RAISES with a row. Then
+      # the version RACE on two committed connections (N and N+1). Then the REAL
+      # down() and up() when it is the newest, with HM-1's tenant part B (which
+      # nests EL-2d, HN-1b, SP-1b, HN-1, requested items and the secure page F
+      # and B) NESTED while it is down. Leaves the schema as it found it.
+      - name: hyg note templates verification (real CHECKs, trigger, grants, race, down/up)
+        working-directory: backend
+        env:
+          MIGRATE_TENANT_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_t_carein
+          CONTROL_DB_URL: postgres://carein_owner:carein_owner_devpw@localhost:5432/carein_control
+        run: node scripts/hyg-note-templates-verify-queries.js
 
       - name: spine smoke test (registry / tenantDb / append-only audit / entitlement)
         working-directory: backend

@@ -125,6 +125,7 @@ const tenantDb = require('../../platform/tenantDb');
 const store = require('./caseStore');
 const checkoutStore = require('./checkoutStore');
 const questionStore = require('./checkoutQuestionStore');
+const hygieneMessageStore = require('../../services/hyg/checkoutMessageStore');
 const { findOpenCase } = require('./intakeFromCall');
 const nurtureHooks = require('../../services/tcNurture/hooks');
 const { localDayKey } = require('../../services/localDayClock');
@@ -135,6 +136,7 @@ const checkoutAppointments = require('./checkoutAppointments');
 const odOffices = require('../../config/odOffices');
 const autoCheckout = require('../../services/tc/autoCheckout');
 const { audit } = require('../../platform/audit');
+const checkoutSignal = require('../../services/tc/checkoutSignal');
 
 const {
   z,
@@ -407,7 +409,7 @@ router.get(
     const today = await enter(req, res);
     if (today === null) return undefined;
     const statuses = view.data === 'done' ? DONE_STATUSES : checkoutStore.WAITING_STATUSES;
-    const { rows, questions } = await tenantDb.withTenantDb(req, async (pool) => {
+    const { rows, questions, hygieneMessages } = await tenantDb.withTenantDb(req, async (pool) => {
       const found = await checkoutStore.listForDay(pool, req.tcOffice, today, statuses);
       // CO-7: each card's open ask-hygiene questions, for the card's chip.
       // Counts only — the thread itself is read (and audited) on its own.
@@ -416,7 +418,10 @@ router.get(
         req.tcOffice,
         found.map((r) => String(r.handoff_id))
       );
-      return { rows: found, questions: qs };
+      // HM-1: each card's messages from hygiene, for its pill. Counts only —
+      // the words are read (and audited) on the card's own detail.
+      const msgs = await hygieneMessageStore.countsForCards(pool, req.tcOffice, found);
+      return { rows: found, questions: qs, hygieneMessages: msgs };
     });
     return res.json({
       success: true,
@@ -424,6 +429,7 @@ router.get(
       view: view.data,
       handoffs: rows.map(checkoutStore.toHandoff),
       openQuestions: questionStore.openCounts(questions),
+      hygieneMessages,
     });
   })
 );
@@ -439,10 +445,22 @@ router.get(
     }
     const today = officeToday();
     await sweep(req, office, today);
-    const rows = await tenantDb.withTenantDb(req, (pool) =>
-      checkoutStore.listForDay(pool, office, today, checkoutStore.WAITING_STATUSES)
-    );
+    const { rows, markers } = await tenantDb.withTenantDb(req, async (pool) => {
+      const found = await checkoutStore.listForDay(pool, office, today, checkoutStore.WAITING_STATUSES);
+      // CO-8: each waiting card's hygiene-message marker (counts and the
+      // newest time; never the words or the author), so the watch can raise a
+      // desktop alert and refresh the pill/block only when one changed.
+      return { rows: found, markers: await hygieneMessageStore.markersForCards(pool, office, found) };
+    });
     const newest = rows[0] ? checkoutStore.toHandoff(rows[0]) : null;
+    /** @type {Record<string, { unacknowledged: number, total: number, newestAt: string, patientName: string }>} */
+    const hygieneMessages = {};
+    for (const row of rows) {
+      const m = markers[String(row.handoff_id)];
+      // The name is the card's own (as `newest` already carries it), for the
+      // in-app banner line only; the desktop pop-up never shows it.
+      if (m) hygieneMessages[String(row.handoff_id)] = { ...m, patientName: checkoutStore.toHandoff(row).patientName };
+    }
     return res.json({
       success: true,
       office,
@@ -452,6 +470,7 @@ router.get(
       newest: newest
         ? { handoffId: newest.handoffId, patientName: newest.patientName, createdAt: newest.createdAt }
         : null,
+      hygieneMessages,
     });
   })
 );
@@ -584,6 +603,8 @@ router.post(
     }
 
     if (result.created) {
+      // CO-9: committed above; tell the office's open Checkout windows. Never throws.
+      checkoutSignal.signal(sessionTenantSlug(req), office);
       await auditTc(req, 'CREATE', 'tc_checkout_handoff', result.handoffId, { office, sourceRef: 'checkout_manual_add' });
     }
     const row = await tenantDb.withTenantDb(req, (pool) => checkoutStore.findById(pool, office, result.handoffId));
@@ -623,6 +644,9 @@ require('./checkoutRouting').mount(router, routeDeps);
 // ── /:id/questions — the ask-hygiene thread (CO-7) ─────────────────────────
 require('./checkoutQuestions').mount(router, { enter, clock: () => clock() });
 
+// ── /:id/hygiene-messages/acknowledge — "Got it" (HM-1) ─────────────────────
+require('./checkoutHygieneMessages').mount(router, { enter, clock: () => clock() });
+
 // ── GET /:id — one handoff ──────────────────────────────────────────────────
 
 router.get(
@@ -632,9 +656,24 @@ router.get(
     if (!id.success) return res.status(400).json({ success: false, error: 'Invalid handoff id', code: 'INVALID_ID' });
     const today = await enter(req, res);
     if (today === null) return undefined;
-    const row = await tenantDb.withTenantDb(req, (pool) => checkoutStore.findById(pool, req.tcOffice, id.data));
-    if (!row) return res.status(404).json({ success: false, error: 'Checkout handoff not found', code: 'NOT_FOUND' });
-    return res.json({ success: true, today, handoff: checkoutStore.toHandoff(row) });
+    const office = req.tcOffice;
+    const found = await tenantDb.withTenantDb(req, async (pool) => {
+      const row = await checkoutStore.findById(pool, office, id.data);
+      // HM-1: the card's messages from hygiene, newest first, for "From hygiene".
+      return row ? { row, ...(await hygieneMessageStore.messagesForCard(pool, office, row)) } : null;
+    });
+    if (!found) return res.status(404).json({ success: false, error: 'Checkout handoff not found', code: 'NOT_FOUND' });
+    // The words are free text about a patient: their disclosure is audited
+    // (ids only), before the body is sent. No message, nothing disclosed.
+    if (found.messages.length > 0) {
+      await auditTc(req, 'READ', 'hyg_checkout_message', null, { office, sourceRef: `checkout:${id.data}` });
+    }
+    return res.json({
+      success: true,
+      today,
+      handoff: checkoutStore.toHandoff(found.row),
+      hygieneMessages: found.messages,
+    });
   })
 );
 

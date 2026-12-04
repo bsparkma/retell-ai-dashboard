@@ -1,7 +1,9 @@
 'use strict';
 
 /**
- * Perio voice entry (queue item 35) — the backend's one voice surface.
+ * Hyg voice (queue item 35) — the backend's one voice surface. Perio voice
+ * entry and the notes box's dictation (VD-1) both use it unchanged: one route,
+ * one budget, so every row below covers both callers.
  *
  * Acceptance rows pinned here:
  *   1  flag off ⇒ POST /api/hyg/voice/token 404s (and /auth/me says false —
@@ -15,7 +17,8 @@
  *   5  zero Open Dental requests on any voice path, asserted on the OD fake
  *
  * Row 7 (the media-retention guard) is test/voiceMediaGuard.test.js; rows 4
- * and 6 are client-side (new-dashboard/tests/hyg-perio-voice*.test.*).
+ * and 6 are client-side (new-dashboard/tests/hyg-perio-voice*.test.*, and for
+ * dictation new-dashboard/tests/hyg-notes-dictation.test.tsx).
  *
  * The route table and the no-store/no-writer pin are ALSO in
  * hygNoOdWrites.test.js, where voice.js's line in the mutation allow-list is

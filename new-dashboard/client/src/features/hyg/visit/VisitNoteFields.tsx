@@ -35,7 +35,6 @@ import {
   emptyNoteField,
   hasPerioChartLine,
   NOTE_CONTROLS,
-  DRAFT_VISIT_TYPES,
   SRP_QUAD_LABELS,
   SRP_QUADS,
   srpQuadsProblem,
@@ -46,6 +45,9 @@ import {
   type NoteField,
   type VisitType,
 } from "@shared/hyg/noteTemplates";
+import { effectiveLines, isDraftFor, isEditableVisitType } from "@shared/hyg/noteTemplateData";
+import { noteTemplatesHref } from "@/features/hyg/noteTemplates/paths";
+import type { NoteTemplateMap } from "@/features/hyg/api";
 import { useEffect, useRef, useState } from "react";
 import {
   MEDICAL_HISTORY_MAX,
@@ -243,6 +245,9 @@ export function VisitNoteFields({
   doctorOptions,
   suggestion,
   onChange,
+  templates,
+  templatesFailed = false,
+  templateEditorOffice = null,
 }: {
   slip: HygSlip;
   /** This office's supervising doctors, from the server. Never a constant. */
@@ -250,6 +255,25 @@ export function VisitNoteFields({
   /** What the appointment type mapped to, or null when it did not map. */
   suggestion: VisitType | null;
   onChange: (next: HygSlip) => void;
+  /**
+   * TE-1: this office's EFFECTIVE note templates, keyed by visit type. Absent
+   * or null (not loaded, or the read failed) means the shipped templates — the
+   * form then shows exactly what it always showed. The server composes the
+   * staged note from the real template regardless.
+   */
+  templates?: NoteTemplateMap | null;
+  /**
+   * TE-2: the office's templates could NOT be loaded (not merely "still
+   * loading"). The form then says its fields may not match the note instead of
+   * quietly showing CareIN's. The server's refusal rules are unchanged.
+   */
+  templatesFailed?: boolean;
+  /**
+   * TE-2: the office whose template editor this person may open (the server
+   * said canEdit), or null/absent for none. Offers "Edit this template", in a
+   * NEW tab so the visit she is on is not lost.
+   */
+  templateEditorOffice?: string | null;
 }) {
   const set = <K extends keyof HygSlip>(key: K, value: HygSlip[K]) =>
     onChange({ ...slip, [key]: value });
@@ -279,12 +303,40 @@ export function VisitNoteFields({
     set("noteFields", { ...slip.noteFields, [id]: next });
 
   const visitType = slip.visitType;
+  const effective = visitType === null ? undefined : templates?.[visitType];
+  // undefined = the shipped template, which every helper reads when given undefined.
+  const lines = effectiveLines(effective);
+  const unusable = effective !== undefined && !effective.ok;
 
   return (
     <section className="space-y-4" data-testid="hyg-note-fields">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-        The clinic note
-      </h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          The clinic note
+        </h2>
+        {templateEditorOffice && visitType !== null && isEditableVisitType(visitType) ? (
+          <a
+            href={noteTemplatesHref(templateEditorOffice, visitType)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs text-primary underline-offset-2 hover:underline"
+            data-testid="hyg-note-edit-template"
+          >
+            Edit this template <span className="sr-only">(opens in a new tab)</span>
+          </a>
+        ) : null}
+      </div>
+
+      {templatesFailed ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+          data-testid="hyg-note-templates-failed"
+        >
+          This office&rsquo;s note template could not be loaded. The fields below may not match the note. Reload before
+          staging.
+        </p>
+      ) : null}
 
       <div className="space-y-1.5" data-testid="hyg-note-visit-type">
         <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -297,7 +349,7 @@ export function VisitNoteFields({
               key={type}
               // A draft template says so on its chip: its wording is not yet the
               // practice's own (feedback round 1).
-              label={DRAFT_VISIT_TYPES.has(type) ? `${VISIT_TYPE_LABELS[type]} (draft)` : VISIT_TYPE_LABELS[type]}
+              label={isDraftFor(type, templates?.[type]) ? `${VISIT_TYPE_LABELS[type]} (draft)` : VISIT_TYPE_LABELS[type]}
               active={visitType === type}
               onClick={() => pickType(type)}
               testId={`hyg-note-type-${type}`}
@@ -348,13 +400,24 @@ export function VisitNoteFields({
         onChange={(next) => set("medicalHistory", next)}
       />
 
+      {unusable && visitType !== null ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
+          data-testid="hyg-note-template-unusable"
+        >
+          This office&rsquo;s saved {VISIT_TYPE_LABELS[visitType]} note template can&rsquo;t be used, so this note can&rsquo;t
+          be staged until an administrator saves, restores or resets it. The fields below are CareIN&rsquo;s template.
+        </p>
+      ) : null}
+
       {visitType === null ? null : (
         <>
-          {controlsFor(visitType).map((id) => (
+          {controlsFor(visitType, lines).map((id) => (
             <GradeRow
               key={id}
               id={id}
-              label={id === "drs" ? "Doctor who examined" : controlLabel(visitType, id)}
+              label={id === "drs" ? "Doctor who examined" : controlLabel(visitType, id, lines)}
               options={id === "drs" ? doctorOptions : NOTE_CONTROLS[id].options}
               multi={NOTE_CONTROLS[id].multi}
               value={slip.noteFields[id] ?? emptyNoteField()}
@@ -362,7 +425,7 @@ export function VisitNoteFields({
             />
           ))}
 
-          {hasPerioChartLine(visitType) ? (
+          {hasPerioChartLine(visitType, lines) ? (
             <div className="space-y-1.5" data-testid="hyg-note-perio-chart">
               <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 Perio chart updated

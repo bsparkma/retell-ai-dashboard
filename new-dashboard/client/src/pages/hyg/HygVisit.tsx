@@ -103,8 +103,10 @@ import {
   stepPerioSend,
   unstageWrite,
   updateTreatmentItem,
+  loadNoteTemplates,
   type HygVisitMutation,
   type HygVisitPage,
+  type NoteTemplateMap,
 } from "@/features/hyg/api";
 import { formatClock, formatLength, todayIso, visibleFlags } from "@/features/hyg/day";
 import { srpQuadsProblem, suggestVisitType } from "@shared/hyg/noteTemplates";
@@ -114,6 +116,8 @@ import { perioProvNumOf } from "@/features/hyg/perio/PerioSendConfirm";
 import { RouterSlip } from "@/features/hyg/visit/RouterSlip";
 import { VisitNoteFields } from "@/features/hyg/visit/VisitNoteFields";
 import { AdditionalNotesField } from "@/features/hyg/visit/AdditionalNotesField";
+import { DictatedAdditionalNotes } from "@/features/hyg/visit/NoteDictation";
+import { useAuth } from "@/contexts/AuthContext";
 import { StagedWritesTray, type TrayPerio } from "@/features/hyg/visit/StagedWritesTray";
 import { TreatmentItems } from "@/features/hyg/visit/TreatmentItems";
 import { ExistingTreatment, type ExistingTxState } from "@/features/hyg/visit/ExistingTreatment";
@@ -125,6 +129,7 @@ import {
 } from "@shared/hyg/existingTx";
 import { OrthoScreening } from "@/features/hyg/visit/OrthoScreening";
 import { CheckoutAlert } from "@/features/hyg/visit/CheckoutAlert";
+import { CheckoutMessage } from "@/features/hyg/visit/CheckoutMessage";
 import type { OrthoScreening as OrthoScreeningValue } from "@shared/hyg/orthoScreening";
 import type { CheckoutDelivery } from "@shared/hyg/contract";
 import { cn } from "@/lib/utils";
@@ -258,7 +263,43 @@ export default function HygVisit() {
   const office = query.get("office");
   const date = query.get("date") ?? todayIso();
 
+  // VD-1: the notes box's microphone renders only when /auth/me says voice is
+  // on for this server — the same switch the perio sheet reads.
+  const auth = useAuth();
+  const hygVoice = auth.status === "authenticated" && auth.user.hygVoice === true;
+
   const [page, setPage] = useState<HygVisitPage | null>(null);
+  /**
+   * TE-1: this office's effective note templates, for the note FORM only
+   * (which controls and fields it shows, which chips say "(draft)"). Null until
+   * loaded, and on a failed read — the form then shows the shipped templates.
+   * The server composes the staged note from the real template either way.
+   *
+   * TE-2: a failed read is no longer quiet. `noteTemplatesFailed` makes the
+   * form SAY its fields may not match the note, and `canEditTemplates` (the
+   * server's answer) is what offers "Edit this template".
+   */
+  const [noteTemplates, setNoteTemplates] = useState<NoteTemplateMap | null>(null);
+  const [noteTemplatesFailed, setNoteTemplatesFailed] = useState(false);
+  const [canEditTemplates, setCanEditTemplates] = useState(false);
+  // Bumped when the server says the template changed under a staged note, so
+  // the form re-reads it instead of showing the old template's rows.
+  const [templatesGen, setTemplatesGen] = useState(0);
+  useEffect(() => {
+    // Never show one office's template on another office's visit while loading.
+    setNoteTemplates(null);
+    setNoteTemplatesFailed(false);
+    setCanEditTemplates(false);
+    if (!isOfficeId(office)) return undefined;
+    const controller = new AbortController();
+    void loadNoteTemplates(office, controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
+      setNoteTemplates(res.status === "loaded" ? res.map : null);
+      setNoteTemplatesFailed(res.status === "failed");
+      setCanEditTemplates(res.status === "loaded" && res.canEdit);
+    });
+    return () => controller.abort();
+  }, [office, templatesGen]);
   const [error, setError] = useState<HygApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -277,6 +318,15 @@ export default function HygVisit() {
    */
   const pendingSlip = useRef<HygSlip | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
+  /**
+   * VD-1: bumped by EVERY slip edit — saved, debounced or held — so run() can
+   * tell whether the draft moved while its action was out. A pending/in-flight
+   * check alone cannot: a debounced save that fires mid-action clears the
+   * pending slip while the action's answer still predates the edit.
+   */
+  const slipEditSeq = useRef(0);
+  /** An edit held back (SRP with no quad yet): on screen, deliberately not stored. */
+  const heldSlip = useRef<HygSlip | null>(null);
   const [tab, setTab] = useState<"visit" | "ortho">("visit");
   const [orthoSending, setOrthoSending] = useState(false);
   const [orthoError, setOrthoError] = useState<string | null>(null);
@@ -318,6 +368,8 @@ export default function HygVisit() {
       try {
         const next = await fetchVisit(office, aptNum, date, signal);
         setPage(next);
+        // A reload replaces the draft wholesale, so nothing is held any more.
+        heldSlip.current = null;
         setDraft(
           withSuggestedType(next.visit ? next.visit.slip : emptySlip(), next.appointment),
         );
@@ -385,6 +437,13 @@ export default function HygVisit() {
   // failure here costs the perio line, not the visit: without it the chart
   // simply does not ride Send, and the tray says it is still checking.
   const perioWrite = page?.visit?.stagedWrites.find((w) => w.kind === "perio") ?? null;
+  // TE-1: the server reports a staged note out of date because the office's
+  // template changed — re-read the templates so the form matches it again.
+  const noteTemplateChanged =
+    page?.visit?.stagedWrites.some((w) => w.kind === "note" && w.staleReason === "note_template") ?? false;
+  useEffect(() => {
+    if (noteTemplateChanged) setTemplatesGen((g) => g + 1);
+  }, [noteTemplateChanged]);
   const perioKey = perioWrite ? `${perioWrite.state}|${perioWrite.updatedAt}` : null;
   useEffect(() => {
     if (!isOfficeId(office) || perioKey === null) {
@@ -675,12 +734,40 @@ export default function HygVisit() {
       setBusy(true);
       setRefusal(null);
       try {
+        // VD-1: the ortho send's order. A slip edit whose debounced save has not
+        // fired is stored FIRST (one in flight is waited for), so the slip this
+        // mutation answers with already holds it. Without this, a dictated
+        // sentence that landed in the (unfocused) notes box just before a tap
+        // here was rewound off the screen by the answer below, and the next
+        // save from the rewound draft dropped it.
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+        if (saveInFlight.current) await saveInFlight.current;
+        const unsaved = pendingSlip.current;
+        pendingSlip.current = null;
         if (!page.visit) await openVisit(office, aptNum, date);
+        if (unsaved) {
+          try {
+            adopt(await saveSlip(office, aptNum, unsaved));
+          } catch (err) {
+            // The slip save is a courtesy to the action, not its precondition:
+            // say so, keep the edit pending (the draft is not replaced below and
+            // the next save or action carries it), and still do what she tapped.
+            pendingSlip.current = unsaved;
+            if (err instanceof HygApiError) setError(err);
+          }
+        }
+        const seq = slipEditSeq.current;
         const res = await fn();
         adopt(res);
-        // Through the same helper: adding a treatment item before touching the
-        // slip must not silently un-pick the visit type she can see.
-        setDraft(withSuggestedType(res.visit.slip, page.appointment));
+        // The answer's slip replaces the draft ONLY when nothing on screen is
+        // newer: no edit while the action was out (whether or not its save has
+        // fired since), no edit still waiting to be stored, none held back.
+        if (slipEditSeq.current === seq && pendingSlip.current === null && heldSlip.current === null) {
+          // Through the same helper: adding a treatment item before touching the
+          // slip must not silently un-pick the visit type she can see.
+          setDraft(withSuggestedType(res.visit.slip, page.appointment));
+        }
         return res;
       } catch (err) {
         if (err instanceof HygApiError) setError(err);
@@ -716,6 +803,8 @@ export default function HygVisit() {
   const onSlipChange = useCallback(
     (next: HygSlip) => {
       setDraft(next);
+      slipEditSeq.current += 1;
+      heldSlip.current = null;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // SRP WITH NO QUAD YET IS HELD, NOT SENT. The server refuses that pair
       // (400) — rightly — and the moment between tapping SRP and tapping a quad
@@ -724,6 +813,7 @@ export default function HygVisit() {
       if (srpQuadsProblem(next.visitType, next.srpQuads)) {
         saveTimer.current = null;
         pendingSlip.current = null;
+        heldSlip.current = next;
         return;
       }
       pendingSlip.current = next;
@@ -1155,14 +1245,30 @@ export default function HygVisit() {
                 doctorOptions={page.doctorOptions}
                 suggestion={suggestion}
                 onChange={onSlipChange}
+                templates={noteTemplates}
+                templatesFailed={noteTemplatesFailed}
+                templateEditorOffice={canEditTemplates && isOfficeId(office) ? office : null}
               />
               {/* HN-2: every visit type, between the note fields and the Router.
-                  Locked once a note is staged or sent (see additionalNotesLocked). */}
-              <AdditionalNotesField
-                value={draft.additionalNotes}
-                onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
-                disabled={additionalNotesLocked}
-              />
+                  Locked once a note is staged or sent (see additionalNotesLocked).
+                  VD-1: with voice on, it carries a dictation microphone, keyed
+                  by visit so every visit starts with it off. */}
+              {isOfficeId(office) ? (
+                <DictatedAdditionalNotes
+                  key={`${office}:${aptNum}`}
+                  office={office}
+                  voice={hygVoice}
+                  value={draft.additionalNotes}
+                  onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
+                  disabled={additionalNotesLocked}
+                />
+              ) : (
+                <AdditionalNotesField
+                  value={draft.additionalNotes}
+                  onChange={(next) => onSlipChange({ ...draft, additionalNotes: next })}
+                  disabled={additionalNotesLocked}
+                />
+              )}
               <RouterSlip slip={draft} recordsNeeded={page.recordsNeeded} onChange={onSlipChange} />
               {/* In-app only: Rx needed + pharmacy, for the checkout card. Never sent to Open Dental. */}
               {isOfficeId(office) && page.visit ? <VisitPrescriptions office={office} aptNum={aptNum} /> : null}
@@ -1235,6 +1341,20 @@ export default function HygVisit() {
             perioHref={`/hyg/visit/${aptNum}/perio?office=${office}&date=${date}`}
             perio={trayPerio}
             onResumePerio={() => void onRetryPerio()}
+            checkoutMessage={
+              // HM-1: its own immediate action. Opening the visit first is the
+              // page's usual open (adopt never touches the draft).
+              isOfficeId(office) && page.checkoutEnabled === true ? (
+                <CheckoutMessage
+                  office={office}
+                  aptNum={aptNum}
+                  visitStarted={Boolean(page.visit)}
+                  ensureVisit={async () => {
+                    if (!page.visit) adopt(await openVisit(office, aptNum, date));
+                  }}
+                />
+              ) : null
+            }
           />
           {page.visit ? (
             <VisitAddenda

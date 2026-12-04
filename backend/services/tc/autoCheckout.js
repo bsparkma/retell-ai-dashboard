@@ -65,6 +65,7 @@ const tcCheckout = require('../../config/tcCheckout');
 const tcAutoCheckout = require('../../config/tcAutoCheckout');
 const officeRegistry = require('../../platform/officeRegistry');
 const checkoutStore = require('../../routes/tc/checkoutStore');
+const checkoutSignal = require('./checkoutSignal');
 const odDay = require('../hyg/odDay');
 const contract = require('../../tc/contract.gen.cjs');
 
@@ -383,6 +384,9 @@ async function sweepOffice(opts) {
       continue;
     }
     if (made) {
+      // CO-9: this card's transaction committed. Coalesced, so a sweep carding
+      // ten patients is one nudge a second, not ten. Never throws.
+      checkoutSignal.signal(tenantSlug, office);
       summary.created += 1;
       // Counted as each card commits, so a sweep that dies later still counts it.
       st.createdTotal += 1;

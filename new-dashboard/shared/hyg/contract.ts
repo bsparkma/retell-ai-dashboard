@@ -1352,9 +1352,10 @@ export const StagedWriteSchema = z.object({
    *   handoff          what TC would receive changed: the items, the records,
    *                    the existing answers or the collect-at-checkout list
    *   additional_notes the Additional notes box changed (note only, HN-2)
+   *   note_template    the office's note template changed (note only, TE-1)
    * Absent whenever the flag is false, and from a server that predates it.
    */
-  staleReason: z.enum(["existing_tx", "medical_history", "handoff", "additional_notes"]).optional(),
+  staleReason: z.enum(["existing_tx", "medical_history", "handoff", "additional_notes", "note_template"]).optional(),
 });
 export type StagedWrite = z.infer<typeof StagedWriteSchema>;
 export type StaleReason = NonNullable<StagedWrite["staleReason"]>;

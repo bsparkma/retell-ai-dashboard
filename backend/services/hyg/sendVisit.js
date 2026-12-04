@@ -127,6 +127,9 @@ const PAYLOAD_SCHEMAS = {
       // HN-2: the digest of the Additional notes it prints. Optional, so every
       // note staged before it (and every note with the box empty) still sends.
       additionalNotesDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      // TE-1: which office note template version composed it. Optional, so every
+      // note staged before it (and every note on the shipped template) still sends.
+      noteTemplateRef: contract.z.string().regex(/^[a-z0-9_]{1,40}:v[1-9][0-9]{0,8}$/).optional(),
     })
     .strict(),
   router: contract.z
@@ -345,6 +348,10 @@ async function checkStagedCurrent(pool, { office, visit, rows }) {
   const carriers = rows.filter((r) => existingTxStale.CARRIER_KINDS.includes(r.kind));
   if (carriers.length === 0) return { ok: true };
   const existingTx = await existingTxStore.loadForSend(pool, { office, visitId: visit.visitId });
+  // TE-1: the CURRENT note template ref, read only when a note is confirmed.
+  const noteTemplateRef = carriers.some((r) => r.kind === 'note')
+    ? await existingTxStale.currentNoteTemplateRef(pool, office, visit)
+    : undefined;
   for (const row of carriers) {
     const payload = row.payload || {};
     const reason = existingTxStale.staleReason(
@@ -353,9 +360,10 @@ async function checkStagedCurrent(pool, { office, visit, rows }) {
         existingTxDigest: typeof payload.existingTxDigest === 'string' ? payload.existingTxDigest : null,
         medicalHistoryDigest: typeof payload.medicalHistoryDigest === 'string' ? payload.medicalHistoryDigest : null,
         additionalNotesDigest: typeof payload.additionalNotesDigest === 'string' ? payload.additionalNotesDigest : null,
+        noteTemplateRef: typeof payload.noteTemplateRef === 'string' ? payload.noteTemplateRef : null,
         preview: Array.isArray(row.preview) ? row.preview : [],
       },
-      { visit, existingTx }
+      { visit, existingTx, noteTemplateRef }
     );
     if (reason) {
       const what = row.kind === 'note' ? 'note' : row.kind === 'router' ? 'slip' : 'TC handoff';
@@ -376,6 +384,7 @@ const STALE_WORDS = Object.freeze({
   medical_history: 'The medical-history answer changed',
   handoff: 'What the treatment coordinator would receive changed',
   additional_notes: 'The Additional notes changed',
+  note_template: "This office's note template changed",
 });
 
 /**

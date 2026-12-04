@@ -16,6 +16,8 @@ import { Button } from "@/components/ui/button";
 import { OfficeBadge } from "@/features/tc/components/OfficeBadge";
 import { PriorityChip, checkoutClock } from "@/features/tc/checkout/CheckoutSidebar";
 import { CHECKOUT_TABS, type CheckoutList } from "@/features/tc/checkout/useCheckoutList";
+import { HygieneMessagePill } from "@/features/tc/checkout/CheckoutHygieneMessages";
+import type { TcHygieneMessageCounts } from "@shared/tc/checkoutMessages";
 import {
   TC_CHECKOUT_STATUS_LABELS,
   TC_CHECKOUT_WAITING,
@@ -28,11 +30,14 @@ import {
 function RailCard({
   row,
   current,
+  hygieneMessages,
   showOfficeBadges,
   onSelect,
 }: {
   row: TcCheckoutHandoff;
   current: boolean;
+  /** HM-1: this card's messages from hygiene (undefined = none). */
+  hygieneMessages: TcHygieneMessageCounts | undefined;
   showOfficeBadges: boolean;
   onSelect: () => void;
 }) {
@@ -53,6 +58,7 @@ function RailCard({
         <span className="truncate text-sm font-semibold text-foreground">{row.patientName}</span>
         {showOfficeBadges && <OfficeBadge officeId={row.officeId} />}
         {checkoutHasHygieneData(row) && <PriorityChip priority={row.snapshot.priority} />}
+        <HygieneMessagePill counts={hygieneMessages} />
       </span>
       <span className="mt-0.5 block text-xs text-muted-foreground">
         {checkoutClock(row.createdAt)}
@@ -74,7 +80,7 @@ export function CheckoutPatientRail({
   showOfficeBadges: boolean;
   onSelect: (row: TcCheckoutHandoff) => void;
 }) {
-  const { tab, setTab, rows, loading, error, load } = list;
+  const { tab, setTab, rows, loading, error, load, hygieneMessages } = list;
   return (
     <nav aria-label="Checkout patients" className="space-y-2" data-testid="workup-rail">
       <div className="flex items-center gap-1" role="tablist">
@@ -124,6 +130,7 @@ export function CheckoutPatientRail({
               key={r.handoffId}
               row={r}
               current={r.handoffId === currentId}
+              hygieneMessages={hygieneMessages[r.handoffId]}
               showOfficeBadges={showOfficeBadges}
               onSelect={() => onSelect(r)}
             />

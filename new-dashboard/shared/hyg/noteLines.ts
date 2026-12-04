@@ -112,8 +112,23 @@ export type HygNoteLineTextProblem = "HYG_NOTE_LINE_EMPTY" | "HYG_NOTE_LINE_TOO_
 export function noteLineTextProblem(text: string): HygNoteLineTextProblem | null {
   if (text.trim().length === 0) return "HYG_NOTE_LINE_EMPTY";
   if (text.length > HYG_NOTE_LINE_MAX) return "HYG_NOTE_LINE_TOO_LONG";
-  if (/[\u0000-\u001f\u007f]/.test(text)) return "HYG_NOTE_LINE_CONTROL_CHAR";
-  if (!/^[ -~]*$/.test(text)) return "HYG_NOTE_LINE_NOT_ASCII";
+  const plain = plainOneLineProblem(text);
+  if (plain === "control_char") return "HYG_NOTE_LINE_CONTROL_CHAR";
+  if (plain === "not_ascii") return "HYG_NOTE_LINE_NOT_ASCII";
+  return null;
+}
+
+/**
+ * The Open Dental-safe half of the wording rules, on its own: one line (no
+ * line break, tab or other control character) of plain keyboard ASCII. HN-1's
+ * note lines and TE-1's note templates (noteTemplateData.ts) both apply it, so
+ * the two places an office types note wording cannot disagree about what Open
+ * Dental receives unchanged. The server also runs the platform's sanitizeForOd
+ * over the same words and refuses anything it would rewrite.
+ */
+export function plainOneLineProblem(text: string): "control_char" | "not_ascii" | null {
+  if (/[\u0000-\u001f\u007f]/.test(text)) return "control_char";
+  if (!/^[ -~]*$/.test(text)) return "not_ascii";
   return null;
 }
 

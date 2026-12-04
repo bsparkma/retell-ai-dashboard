@@ -30,6 +30,19 @@
  * in either format (the SDK builds them from a hypothesis that has only `Text`),
  * so a partial's `lexical` is always null. Detailed output changes what comes
  * BACK; it asks Azure to keep nothing.
+ *
+ * VD-1: DICTATION, AN OPT-IN OPTION. The visit's Additional notes box passes
+ * `{ dictation: true }`; nobody else does. With it, the session calls the
+ * SDK's `enableDictation()`, which in 1.52.0 does exactly one thing: it sets
+ * the `ForceDictation` property, so continuous recognition runs in the SDK's
+ * Dictation mode on the SDK's OWN dictation path for the same region host (no
+ * endpoint of ours, no custom model). In that mode the service reads spoken
+ * punctuation ("period", "comma", "question mark") as the mark itself and
+ * keeps its automatic punctuation; the DISPLAY text is what the box shows.
+ * Dictation, like Detailed output, changes what comes BACK and asks Azure to
+ * keep nothing. Without the option the configuration is byte-for-byte what the
+ * perio sheet and the voice lab had before (pinned by
+ * tests/speech-session-dictation.test.ts).
  */
 import {
   AudioConfig,
@@ -67,6 +80,12 @@ export interface SpeechSessionHandlers {
   onError: (message: string) => void;
 }
 
+/** VD-1: optional, additive. Absent ⇒ today's configuration exactly. */
+export interface SpeechSessionOptions {
+  /** Free-form dictation (the notes box): spoken punctuation becomes punctuation. */
+  dictation?: boolean;
+}
+
 export interface SpeechSession {
   /** performance.now() when recognition started — the fallback stream anchor. */
   streamStartMs: number;
@@ -98,12 +117,14 @@ export function lexicalFromResultJson(json: string | undefined): string | null {
  * Start continuous recognition from the default microphone.
  *
  * @param phrases the phrase list — the vocabulary the calling page listens for
+ * @param options VD-1: `{ dictation: true }` for free-form notes; omit for commands
  */
 export function startSpeechSession(
   token: string,
   region: string,
   phrases: readonly string[],
   handlers: SpeechSessionHandlers,
+  options: SpeechSessionOptions = {},
 ): Promise<SpeechSession> {
   Recognizer.enableTelemetry(false);
 
@@ -111,6 +132,8 @@ export function startSpeechSession(
   speechConfig.speechRecognitionLanguage = "en-US";
   // ITEM 37: NBest with the Lexical form on every final (see the header).
   speechConfig.outputFormat = OutputFormat.Detailed;
+  // VD-1: only when asked for (see the header). Nothing else changes with it.
+  if (options.dictation === true) speechConfig.enableDictation();
   const audioConfig = AudioConfig.fromDefaultMicrophoneInput();
   const recognizer = new SpeechRecognizer(speechConfig, audioConfig);
 
