@@ -144,6 +144,11 @@ const PAYLOAD_SCHEMAS = {
       patNum: contract.z.number().int().positive(),
       lines: contract.z.array(contract.z.string()).min(1),
       existingTxDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      // The digests of the slip answers and of the treatment items its lines
+      // were composed from. Optional, so every slip staged before them still
+      // sends — and is not compared for a digest it does not carry.
+      slipAnswersDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      treatmentItemsDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .strict(),
   'tc-handoff': contract.z

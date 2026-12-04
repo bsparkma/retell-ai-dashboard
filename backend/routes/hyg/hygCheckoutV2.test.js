@@ -116,9 +116,16 @@ test('medical history: it reaches the note; changing it marks the NOTE out of da
     assert.equal(note.preview[1], 'Medical history: reviewed, no changes');
     assert.equal(note.existingTxStale, false);
 
-    // A slip field the template note does not print: nothing goes out of date.
+    // A slip field the template note does not print: the note stays current.
     visit = await saveSlip(app, { ...visit.slip, frontDeskNote: 'Prefers mornings' });
     assert.equal(byKind(visit, 'note').existingTxStale, false);
+    // PREMISE UPDATE: the Router DOES print the front-desk note, so it is out
+    // of date now (this used to assert false — the defect: the staged slip was
+    // filed without the later edit). Staged again, it is current for the
+    // medical-history assertions below, which are unchanged.
+    assert.equal(byKind(visit, 'router').existingTxStale, true);
+    assert.equal(byKind(visit, 'router').staleReason, 'slip_answers');
+    visit = await stage(app, 'router');
     assert.equal(byKind(visit, 'router').existingTxStale, false);
 
     // The medical history: the note, with its reason — the Router never printed it.

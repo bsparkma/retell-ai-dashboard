@@ -644,17 +644,33 @@ function answeredNoteFields(fields) {
  *                               while PAs is picked), products dispensed, the
  *                               recall interval, perio chart updated, SRP quads.
  *   note, no visit type         slipLines(visit), the generic note's own lines.
- * A slip answer either note is taught to print later is therefore covered the
+ *   router                      `lines`: slipLines(visit), whatever the visit
+ *                               type — the Router always prints the slip; and
+ *                               `recordsStatus`, the slip's record statuses,
+ *                               which the "Records for the planned treatment"
+ *                               block prints. The composer prints from this
+ *                               very object.
+ * A slip answer any of them is taught to print later is therefore covered the
  * day it prints.
  *
- * It applies the renderer's own defaults, so a no-op is not a change: free text
- * is trimmed, an empty graded row is no row, SRP quads are unique and
- * ascending.
+ * On the template note it applies the renderer's own defaults, so a no-op is
+ * not a change: free text is trimmed, an empty graded row is no row, SRP quads
+ * are unique and ascending.
  *
- * @param {'note'} kind
+ * The Router's is NOT the note's: it prints the generic lines even when a visit
+ * type is picked, so the graded rows, RTC and SRP quads are not in it, and the
+ * exam status, the front-desk fields and the records are.
+ *
+ * @param {'note'|'router'} kind
  * @param {Record<string, any>} slip
  */
 function slipReads(kind, slip) {
+  if (kind === 'router') {
+    // The WHOLE record-status map, not only the records today's treatment
+    // needs: which ones are needed is the items' to say (treatmentItemReads),
+    // and a slip digest that read the items would name the wrong reason.
+    return { lines: slipLines({ slip }), recordsStatus: slip.recordsStatus || {} };
+  }
   if (!slip.visitType) {
     // The generic note: its own lines are a pure function of the slip.
     return { generic: slipLines({ slip }) };
@@ -698,7 +714,8 @@ function slipReads(kind, slip) {
  *     re-renders a staged note. Which lines a visit FIRES is in here, because
  *     the Done-today picks are;
  *   - anything the unit does not print: the ortho screening, collect at
- *     checkout, and whether the visit type was suggested or chosen.
+ *     checkout, whether the visit type was suggested or chosen — and, on the
+ *     note, the records.
  *
  * A FALSE "OUT OF DATE" IS PREFERRED TO A MISSED CHANGE, BUT A NO-OP IS NOT A
  * CHANGE. On a template note the digest is over the ANSWERS, not the rendered
@@ -711,7 +728,7 @@ function slipReads(kind, slip) {
  * before this existed; the staleness check does not compare it, and it stays
  * current for this reason (its twins' digests are still compared).
  *
- * @param {'note'} kind
+ * @param {'note'|'router'} kind
  * @param {Record<string, any>|undefined|null} slip
  * @returns {string}
  */
@@ -723,14 +740,19 @@ function slipAnswersDigest(kind, slip) {
  * WHAT A UNIT READS FROM THE TREATMENT ITEMS — the thing the composer prints
  * from AND treatmentItemsDigest hashes.
  *
- *   note   the "Treatment identified today" lines (treatmentItemLines).
+ *   note     the "Treatment identified today" lines (treatmentItemLines).
+ *   router   the same lines, and `recordsNeeded`: the records that treatment
+ *            needs (contract.recordsNeededFor), which the "Records for the
+ *            planned treatment" block lists.
  *
- * @param {'note'} kind
+ * @param {'note'|'router'} kind
  * @param {Record<string, any>[]|undefined|null} items
- * @returns {{ lines: string[] }}
+ * @returns {{ lines: string[], recordsNeeded?: string[] }}
  */
 function treatmentItemReads(kind, items) {
-  return { lines: treatmentItemLines(items) };
+  const lines = treatmentItemLines(items);
+  if (kind !== 'router') return { lines };
+  return { lines, recordsNeeded: contract.recordsNeededFor(Array.isArray(items) ? items : []) };
 }
 
 /**
@@ -749,7 +771,7 @@ function treatmentItemReads(kind, items) {
  * composed from. A payload without one is a row staged before this existed,
  * and is not compared.
  *
- * @param {'note'} kind
+ * @param {'note'|'router'} kind
  * @param {Record<string, any>[]|undefined|null} items
  * @returns {string}
  */
@@ -807,11 +829,15 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
   }
 
   if (kind === 'router') {
-    const lines = [...slipLines(visit)];
-    lines.push(...treatmentItemLines(items));
+    // WHAT THE ROUTER READS, from the two functions its digests hash — so what
+    // prints and what is checked for currency are one definition each.
+    const routerSlip = slipReads('router', slip);
+    const routerItems = treatmentItemReads('router', items);
+    const lines = [...routerSlip.lines];
+    lines.push(...routerItems.lines);
     // SLICE 2b: every existing item, discussed or not — or the honest sentence.
     lines.push(...existingRouterLines(existingTx));
-    lines.push(...recordsLines(contract.recordsNeededFor(items), slip.recordsStatus || {}));
+    lines.push(...recordsLines(routerItems.recordsNeeded, routerSlip.recordsStatus));
     const routerDigest = existingTxDigest('router', existingTx);
     return {
       title: 'Routing slip',
@@ -831,6 +857,13 @@ function composeRaw(kind, { visit, items, actor, signature, draft, existingTx, o
         // Only when the slip prints an existing-treatment section, so a visit
         // without one stages exactly the payload it always did.
         ...(routerDigest ? { existingTxDigest: routerDigest } : {}),
+        // What these lines were composed from: the slip's answers and the
+        // treatment identified today. BOTH ALWAYS present, as on the note.
+        // existingTxStale compares them, so an answer or an item saved after
+        // staging reads as out of date and the send refuses PREVIEW_CHANGED
+        // rather than file a slip that no longer says what the visit says.
+        slipAnswersDigest: slipAnswersDigest('router', slip),
+        treatmentItemsDigest: treatmentItemsDigest('router', items),
       },
     };
   }

@@ -174,6 +174,40 @@ describe("the tray, when the treatment identified today changed after staging", 
     expect(onStage).toHaveBeenCalledWith("note");
   });
 
+  it("reads correctly on the ROUTING SLIP's card too, and names both units when both are out of date", () => {
+    tray({
+      staged: [
+        stagedWrite("note", { existingTxStale: true, staleReason: "treatment_items" }),
+        stagedWrite("router", { existingTxStale: true, staleReason: "treatment_items" }),
+      ],
+      itemCount: 2,
+    });
+    expect(screen.getByTestId("hyg-stale-router").textContent).toBe(
+      "Out of date — treatment identified today changed. Stage againStage again",
+    );
+    expect(screen.getByTestId("hyg-stale-note").textContent).toMatch(/treatment identified today changed/);
+    expect(screen.getByTestId("hyg-restage-router")).toBeTruthy();
+    // One sentence for both units, the reason said once.
+    expect(screen.getByTestId("hyg-send-all-reason").textContent).toBe(
+      "Stage the visit note and routing slip again first — the treatment identified today changed after it was staged.",
+    );
+    cleanup();
+
+    // A different reason on each: both are said.
+    tray({
+      staged: [
+        stagedWrite("note", { existingTxStale: true, staleReason: "treatment_items" }),
+        stagedWrite("router", { existingTxStale: true, staleReason: "slip_answers" }),
+      ],
+    });
+    expect(screen.getByTestId("hyg-stale-router").textContent).toBe(
+      "Out of date — an answer it prints changed. Stage againStage again",
+    );
+    const reason = screen.getByTestId("hyg-send-all-reason").textContent ?? "";
+    expect(reason).toMatch(/an answer it prints changed/);
+    expect(reason).toMatch(/the treatment identified today changed/);
+  });
+
   it("the three reasons a hygienist could confuse read differently on the card and in the Send's reason", () => {
     const seen = new Set<string>();
     for (const reason of ["existing_tx", "slip_answers", "treatment_items"] as const) {

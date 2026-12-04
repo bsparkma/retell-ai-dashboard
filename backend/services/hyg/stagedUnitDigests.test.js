@@ -169,8 +169,13 @@ test('every staged note carries the digest the staleness check recomputes, on bo
   // An empty slip too: "nothing answered" is a state, and it has a digest.
   const empty = compose('note', visit());
   assert.match(empty.payload.slipAnswersDigest, /^[0-9a-f]{64}$/);
-  // Only the note carries it.
-  assert.equal('slipAnswersDigest' in compose('router', visit(filled(null))).payload, false);
+  // The Router carries its OWN — what the Router reads is not what the note reads.
+  for (const visitType of [null, 'adult_prophy_recall']) {
+    const v = visit(filled(visitType));
+    const router = compose('router', v).payload;
+    assert.equal(router.slipAnswersDigest, composer.slipAnswersDigest('router', v.slip));
+    assert.notEqual(router.slipAnswersDigest, compose('note', v).payload.slipAnswersDigest, String(visitType));
+  }
 });
 
 test('the staged payload with the digest passes the send\'s strict note schema, and so does one without it', () => {
@@ -464,25 +469,161 @@ const CROWN = {
   createdBy: ACTOR, createdAt: '2026-09-08T13:00:00.000Z',
 };
 
-test('the Router and the TC handoff are exactly as they were: no digest, and a slip answer never reports slip_answers', () => {
-  const before = visit(filled('adult_prophy_recall'), [CROWN]);
-  const router = compose('router', before);
-  const handoff = compose('tc-handoff', before);
-  // The Router's own keys, as before: its existing-treatment digest and nothing new.
-  assert.deepEqual(Object.keys(router.payload).sort(), ['aptNum', 'existingTxDigest', 'kind', 'lines', 'patNum']);
-  assert.equal('slipAnswersDigest' in handoff.payload, false);
+test('every staged Router carries both digests, and its strict schema takes a payload with them or without', () => {
+  const { PAYLOAD_SCHEMAS } = require('./sendVisit');
+  for (const items of [[], [CROWN]]) {
+    const v = visit(filled('adult_prophy_recall'), items);
+    const out = compose('router', v);
+    assert.equal(out.payload.slipAnswersDigest, composer.slipAnswersDigest('router', v.slip));
+    assert.equal(out.payload.treatmentItemsDigest, composer.treatmentItemsDigest('router', items));
+    assert.equal(reason(stagedRow('router', out), v), null, 'current the moment it is staged');
+    assert.equal(PAYLOAD_SCHEMAS.router.safeParse(out.payload).success, true);
+    const { slipAnswersDigest: _a, treatmentItemsDigest: _b, ...legacy } = out.payload;
+    assert.equal(PAYLOAD_SCHEMAS.router.safeParse(legacy).success, true, 'a slip staged before them still sends');
+    assert.equal(PAYLOAD_SCHEMAS.router.safeParse({ ...out.payload, slipAnswersDigest: 'x' }).success, false);
+  }
+});
 
-  const after = visit({ ...filled('adult_prophy_recall'), hygieneFindings: 'Changed after staging', rtc: '3 mo' }, [CROWN]);
-  // The Router prints findings and is still not checked against the slip (a
-  // known gap, reported, not this slice).
-  assert.equal(reason(stagedRow('router', router), after), null);
-  // The handoff does not print either answer, so it is current — and it is
-  // still checked whole by recomposition, with its own reason.
-  assert.equal(reason(stagedRow('tc-handoff', handoff), after), null);
-  const collect = visit({ ...filled('adult_prophy_recall'), collectAtCheckout: { items: ['fl2'], other: '' } }, [CROWN]);
-  assert.equal(reason(stagedRow('tc-handoff', handoff), collect), 'handoff');
-  // A digest on a row that is not a note is ignored, not compared.
-  assert.equal(reason({ ...stagedRow('router', router), slipAnswersDigest: 'f'.repeat(64) }, after), null);
+test('the Router: an edit marks it out of date EXACTLY when it changes what the Router prints — every visit type x every family', () => {
+  let flagged = 0;
+  const seen = new Set();
+  for (const visitType of [null, ...contract.VISIT_TYPES]) {
+    const base = visit(filled(visitType), [CROWN]);
+    const staged = compose('router', base);
+    const row = stagedRow('router', staged);
+    for (const [name, edit] of EDITS) {
+      const after = visit(edit(filled(visitType)), [CROWN]);
+      const recomposed = compose('router', after);
+      const label = `${visitType}: ${name}`;
+      const printsDifferently = recomposed.preview.join('\n') !== staged.preview.join('\n');
+      // None of these edits touches a record status, so the digest is exact:
+      // out of date if and only if the Router would print different words.
+      assert.equal(reason(row, after), printsDifferently ? 'slip_answers' : null, label);
+      if (printsDifferently) {
+        flagged += 1;
+        seen.add(name);
+      }
+      assert.equal(reason(stagedRow('router', recomposed), after), null, label + ' (re-staged)');
+    }
+  }
+  assert.ok(flagged > 150, `the matrix exercised ${flagged} printing edits`);
+  // The Router prints the slip's own lines whatever the visit type…
+  for (const name of [
+    'patient concerns', 'findings', 'done today (added)', 'x-rays (added)', 'PA details', 'products dispensed',
+    'the recall interval', 'the done-today note', 'the exam status', 'the perio stage', 'the next visit type',
+    'recare scheduled', 'treatment entered in OD', 'the front desk note', 'the financial note',
+  ]) {
+    assert.ok(seen.has(name), `${name} never changed a Router`);
+  }
+  // …and none of the template note's own answers: what the Router reads is not what the note reads.
+  for (const name of ['a graded answer (grade)', 'the examining doctor', 'RTC', 'perio chart updated', 'SRP quads']) {
+    assert.ok(!seen.has(name), `${name} changed a Router`);
+  }
+  const typed = visit(filled('adult_prophy_recall'), [CROWN]);
+  const routerRow = stagedRow('router', compose('router', typed));
+  assert.equal(reason(routerRow, visit(filled('adult_prophy_np'), [CROWN])), null, 'the visit type is not on the Router');
+  assert.equal(reason(routerRow, visit(filled(null), [CROWN])), null, 'nor is having none');
+});
+
+test('the Router: a record status is a slip answer; which records are needed is the treatment', () => {
+  // A Crown needs a pre-op PA (shared/hyg/records.ts), so the Router lists it.
+  const base = filled('adult_prophy_recall');
+  const before = visit(base, [CROWN]);
+  const staged = compose('router', before);
+  const row = stagedRow('router', staged);
+  const needed = contract.recordsNeededFor([CROWN]);
+  assert.ok(needed.length > 0 && staged.preview.includes('Records for the planned treatment:'));
+
+  const statusChanged = visit({ ...base, recordsStatus: { [needed[0]]: 'on_file' } }, [CROWN]);
+  assert.notDeepEqual(compose('router', statusChanged).preview, staged.preview);
+  assert.equal(reason(row, statusChanged), 'slip_answers');
+  // The note prints no records, so the same save leaves the note current.
+  assert.equal(reason(stagedRow('note', compose('note', before)), statusChanged), null);
+
+  // The item gone: the records block goes with it. That is the treatment changing.
+  assert.equal(reason(row, visit(base, [])), 'treatment_items');
+  // An item whose code needs other records: the treatment, not an answer.
+  assert.equal(reason(row, visit(base, [{ ...CROWN, code: 'Ortho' }])), 'treatment_items');
+
+  // DELIBERATE OVER-APPROXIMATION, pinned: the slip digest holds the whole
+  // record-status map, so the status of a record today's treatment does NOT
+  // need reads as a change although the Router prints the same words. The form
+  // only offers statuses for needed records, so only a hand-made request gets
+  // here; a slip digest that read the items instead would name the wrong reason.
+  const unneeded = visit({ ...base, recordsStatus: { 'Ortho workup': 'on_file' } }, [CROWN]);
+  assert.deepEqual(compose('router', unneeded).preview, staged.preview);
+  assert.equal(reason(row, unneeded), 'slip_answers');
+});
+
+test('the Router: no-ops are not changes — the same slip re-parsed or in another key order', () => {
+  for (const visitType of [null, 'adult_prophy_recall']) {
+    const v = visit({ ...filled(visitType), recordsStatus: { 'Pre-op PA': 'on_file', Pano: 'needed' } }, [CROWN]);
+    const row = stagedRow('router', compose('router', v));
+    const again = contract.HygSlipSchema.parse(JSON.parse(JSON.stringify(v.slip)));
+    assert.equal(reason(row, { ...v, slip: again }), null, 're-parsed');
+    assert.equal(reason(row, { ...v, slip: reversed(v.slip) }), null, 'key order');
+    // Answers the Router does not print.
+    for (const quiet of [
+      { visitTypeSource: 'auto' },
+      { collectAtCheckout: { items: ['fl2'], other: 'Floss picks' } },
+      { medicalHistory: { status: 'no_changes' } },
+      { additionalNotes: 'Synthetic additional words.' },
+      { orthoScreening: { ...contract.emptyOrthoScreening(), noteForTc: 'Synthetic screening note' } },
+    ]) {
+      const after = visit({ ...v.slip, ...quiet, visitTypeSource: visitType ? quiet.visitTypeSource || 'manual' : null }, [CROWN]);
+      assert.deepEqual(compose('router', after).preview, compose('router', v).preview, JSON.stringify(Object.keys(quiet)));
+      assert.equal(reason(row, after), null, JSON.stringify(Object.keys(quiet)));
+    }
+  }
+});
+
+test('the Router: existing_tx is still named first, then a slip answer, then the treatment', () => {
+  const base = filled('adult_prophy_recall');
+  const row = stagedRow('router', compose('router', visit(base, [CROWN]), { existingTx: existing('wants_to_wait') }));
+  const ctx = (v, tx = existing('wants_to_wait')) => existingTxStale.staleReason(row, { visit: v, existingTx: tx });
+  const slipOnly = visit({ ...base, frontDeskNote: 'Changed after staging' }, [CROWN]);
+  const itemsOnly = visit(base, [CROWN, { ...CROWN, id: 'item-2', teeth: [19] }]);
+  const both = visit({ ...base, frontDeskNote: 'Changed after staging' }, itemsOnly.items);
+  assert.equal(ctx(visit(base, [CROWN])), null);
+  assert.equal(ctx(visit(base, [CROWN]), existing('declined')), 'existing_tx');
+  assert.equal(ctx(slipOnly), 'slip_answers');
+  assert.equal(ctx(itemsOnly), 'treatment_items');
+  assert.equal(ctx(both), 'slip_answers');
+  assert.equal(ctx(both, existing('declined')), 'existing_tx');
+  // A Router never reports a note-only reason, whatever the slip says.
+  const noteOnly = visit({ ...base, medicalHistory: { status: 'no_changes' }, additionalNotes: 'Synthetic words.' }, [CROWN]);
+  assert.equal(existingTxStale.staleReason(row, { visit: noteOnly, existingTx: existing('wants_to_wait'), noteTemplateRef: 'adult_prophy_recall:v9' }), null);
+});
+
+test('a Router staged before the digests existed is not compared: current whatever changed', () => {
+  const base = filled('adult_prophy_recall');
+  const row = stagedRow('router', compose('router', visit(base, [CROWN])));
+  const changed = visit({ ...base, frontDeskNote: 'Changed after staging' }, []);
+  for (const missing of [null, undefined, '']) {
+    assert.equal(reason({ ...row, slipAnswersDigest: missing, treatmentItemsDigest: missing }, changed), null);
+  }
+  assert.equal(reason({ ...row, slipAnswersDigest: null }, changed), 'treatment_items', 'each digest on its own');
+  assert.equal(reason({ ...row, treatmentItemsDigest: null }, changed), 'slip_answers');
+  // Its existing-treatment digest is compared as it always was.
+  assert.equal(
+    existingTxStale.staleReason({ ...row, slipAnswersDigest: null, treatmentItemsDigest: null }, { visit: changed, existingTx: existing('declined') }),
+    'existing_tx'
+  );
+});
+
+test('the TC handoff is exactly as it was: no digest, checked whole, its own reason', () => {
+  const before = visit(filled('adult_prophy_recall'), [CROWN]);
+  const handoff = compose('tc-handoff', before);
+  assert.equal('slipAnswersDigest' in handoff.payload, false);
+  assert.equal('treatmentItemsDigest' in handoff.payload, false);
+  const row = stagedRow('tc-handoff', handoff);
+  // An answer it does not print: current.
+  assert.equal(reason(row, visit({ ...filled('adult_prophy_recall'), hygieneFindings: 'Changed after staging', rtc: '3 mo' }, [CROWN])), null);
+  // What it prints: `handoff`, never one of the new words.
+  assert.equal(reason(row, visit({ ...filled('adult_prophy_recall'), collectAtCheckout: { items: ['fl2'], other: '' } }, [CROWN])), 'handoff');
+  assert.equal(reason(row, visit(filled('adult_prophy_recall'), [{ ...CROWN, priority: 'preventative' }])), 'handoff');
+  // A digest on a handoff row is ignored, not compared.
+  assert.equal(reason({ ...row, slipAnswersDigest: 'f'.repeat(64), treatmentItemsDigest: 'f'.repeat(64) }, before), null);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -612,5 +753,23 @@ test('a note staged before the items digest existed is not compared for it — a
     const noSlip = { ...row, slipAnswersDigest: missing };
     assert.equal(reason(noSlip, slipChanged), null, 'no slip digest: an answer change is not seen');
     assert.equal(reason(noSlip, itemsChanged), 'treatment_items', 'its items digest is still compared');
+  }
+});
+
+test('the Router: a treatment item added, edited, removed or reordered marks it out of date; a quiet edit does not', () => {
+  for (const visitType of [null, 'adult_prophy_recall']) {
+    const before = visit(filled(visitType), [CROWN, FILLING]);
+    const staged = compose('router', before);
+    const row = stagedRow('router', staged);
+    for (const [name, edit] of ITEM_EDITS) {
+      const after = visit(filled(visitType), edit([CROWN, FILLING]));
+      assert.notDeepEqual(compose('router', after).preview, staged.preview, `${visitType}: ${name} prints differently`);
+      assert.equal(reason(row, after), 'treatment_items', `${visitType}: ${name}`);
+    }
+    for (const [name, edit] of QUIET_ITEM_EDITS) {
+      const after = visit(filled(visitType), edit([CROWN, FILLING]));
+      assert.deepEqual(compose('router', after).preview, staged.preview, `${visitType}: ${name} prints the same`);
+      assert.equal(reason(row, after), null, `${visitType}: ${name}`);
+    }
   }
 });

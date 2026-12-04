@@ -44,21 +44,25 @@
  *                    PREVIEW_CHANGED rather than send words composed from a
  *                    template the office has since replaced. Checked only when
  *                    the caller passes the CURRENT ref (both callers do).
- *   slip_answers   the NOTE prints the slip's ordinary answers — the visit
- *                    type, the graded rows, patient concerns, findings, RTC,
- *                    Done today, X-rays and PA details, products, the recall
- *                    interval, perio chart updated, SRP quads; on the generic
- *                    note, every line of the slip. Its payload carries
- *                    `slipAnswersDigest` (stagedWriteComposer.slipAnswersDigest,
- *                    the one function that says what is in it). An answer
- *                    saved after staging makes it out of date, so the send
- *                    refuses PREVIEW_CHANGED rather than send the words she
- *                    approved without her later edit.
- *   treatment_items  the NOTE prints the treatment identified today. Its
+ *   slip_answers   the NOTE and the ROUTER print the slip's ordinary answers.
+ *                    The note: the visit type, the graded rows, patient
+ *                    concerns, findings, RTC, Done today, X-rays and PA
+ *                    details, products, the recall interval, perio chart
+ *                    updated, SRP quads; on the generic note, every line of
+ *                    the slip. The Router: every line of the slip, whatever
+ *                    the visit type, and the record statuses. Each payload
+ *                    carries `slipAnswersDigest`
+ *                    (stagedWriteComposer.slipAnswersDigest — the one function
+ *                    that says what is in it, per kind). An answer saved after
+ *                    staging makes the unit out of date, so the send refuses
+ *                    PREVIEW_CHANGED rather than send the words she approved
+ *                    without her later edit.
+ *   treatment_items  the NOTE and the ROUTER print the treatment identified
+ *                    today (the Router also lists the records it needs). Each
  *                    payload carries `treatmentItemsDigest`
- *                    (stagedWriteComposer.treatmentItemsDigest) of those
- *                    lines. An item added, edited or removed after staging
- *                    makes it out of date.
+ *                    (stagedWriteComposer.treatmentItemsDigest) of what it
+ *                    printed. An item added, edited or removed after staging
+ *                    makes the unit out of date.
  *                  A row staged before either digest existed carries none, is
  *                  not compared for that reason, and stays current.
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
@@ -67,17 +71,36 @@
  * THE ORDER OF REASONS, AND WHY THE TWO NEW ONES ARE LAST
  * ═════════════════════════════════════════════════════════════════════════════
  * existing_tx, medical_history, additional_notes, note_template, then
- * slip_answers, then treatment_items. One reason is reported, the first that
- * applies. The last two were added after the other four and are checked after
- * them, so every case that had a reason before they existed reports the SAME
- * reason now; they are only ever the answer where the answer used to be
- * "current". The six are independent — none changes another's digest — so the
- * order only decides which is named when two changed at once. Whichever is
- * named, the remedy is the same: stage it again.
+ * slip_answers, then treatment_items. (The Router has no medical history,
+ * Additional notes or template: existing_tx, slip_answers, treatment_items.)
+ * One reason is reported, the first that applies. The last two were added
+ * after the other four and are checked after them, so every case that had a
+ * reason before they existed reports the SAME reason now; they are only ever
+ * the answer where the answer used to be "current". The reasons are
+ * independent — none changes another's digest — so the order only decides
+ * which is named when two changed at once. Whichever is named, the remedy is
+ * the same: stage it again.
  *
- * NOT COVERED, AND SAID SO: the ROUTER prints the slip and the treatment
- * identified today and is not checked against either here — only against the
- * existing-treatment answers. The TC handoff is checked whole (above).
+ * ═════════════════════════════════════════════════════════════════════════════
+ * WHY THE ROUTER IS CHECKED BY DIGEST, NOT RECOMPOSED LIKE THE HANDOFF
+ * ═════════════════════════════════════════════════════════════════════════════
+ * The Router's preview is four blocks: the slip's lines, the treatment
+ * identified today, the existing treatment, and the records. Each is covered:
+ * the slip's lines and the record statuses by `slipAnswersDigest`; the
+ * treatment lines and which records it needs by `treatmentItemsDigest`; the
+ * existing treatment by `existingTxDigest`. Nothing else is printed, and
+ * nothing printed depends on the clock, on who is looking or on a counter.
+ *
+ * Recomposing and comparing the whole preview would be as complete, and was
+ * not chosen, for two reasons. It cannot say WHICH thing changed without these
+ * digests anyway. And it would judge every Router staged before this existed —
+ * a row with no record of what it was composed from — where a digest that is
+ * absent is simply not compared, the rule every other reason here follows.
+ *
+ * STILL NOT COVERED, AND SAID SO: the typed-name block's staff roster is not
+ * re-checked after staging; and the send's second check (after a row is
+ * claimed) reads the visit loaded when the request began, so a slip or item
+ * save that lands DURING a send is not seen by it.
  */
 
 const contract = require('../../hyg/contract.gen.cjs');
@@ -89,7 +112,7 @@ const visitStore = require('./visitStore');
 const CARRIER_KINDS = Object.freeze(['note', 'router', 'tc-handoff']);
 const STALE_STATES = Object.freeze(['Staged', 'Failed']);
 /** The kinds whose payload carries `slipAnswersDigest` and `treatmentItemsDigest`. */
-const SLIP_AND_ITEM_KINDS = Object.freeze(['note']);
+const SLIP_AND_ITEM_KINDS = Object.freeze(['note', 'router']);
 
 /** Is this a digest a staged payload really carried? (Absent on a row staged before it existed.) */
 function carried(digest) {

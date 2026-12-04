@@ -136,89 +136,105 @@ const RECALL = {
 /**
  * One family per row: the slip it starts from, the answer changed after the
  * note is staged, and words the RE-STAGED note must print (and the first one
- * must not).
+ * must not). `router` says whether the ROUTER prints that answer too: it prints
+ * the slip's own lines whatever the visit type, and none of the template
+ * note's graded rows, RTC, perio-chart line, SRP quads or visit type.
  */
 const FAMILIES = [
   {
     name: 'a graded answer',
+    router: false,
     base: RECALL,
     edit: (s) => ({ ...s, noteFields: { ...s.noteFields, calculus: { grades: ['Heavy'], detail: 'U post' } } }),
     prints: 'Heavy U post',
   },
   {
     name: 'patient concerns',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, patientConcerns: 'Second synthetic concern' }),
     prints: 'Chief complaint: Second synthetic concern',
   },
   {
     name: 'findings',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, hygieneFindings: 'Second synthetic finding' }),
     prints: 'Findings: Second synthetic finding',
   },
   {
     name: 'RTC',
+    router: false,
     base: RECALL,
     edit: (s) => ({ ...s, rtc: '3 mo' }),
     prints: 'RTC: 3 mo',
   },
   {
     name: 'done today',
+    router: true,
     base: { ...RECALL, visitType: 'laser', doneToday: ['laser-ur'] },
     edit: (s) => ({ ...s, doneToday: [...s.doneToday, 'laser-ll'] }),
     prints: 'UR, LL',
   },
   {
     name: 'x-rays',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, xrayTypes: [...s.xrayTypes, 'PANO'] }),
     prints: 'Radiographs taken: BW-4, PA, PANO',
   },
   {
     name: 'PA details',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, paDetails: 'Tooth 14, second synthetic reason' }),
     prints: 'PA details: Tooth 14, second synthetic reason',
   },
   {
     name: 'products dispensed',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, productsDispensed: [...s.productsDispensed, 'Synthetic rinse'] }),
     prints: 'Products dispensed: Synthetic paste, Synthetic rinse',
   },
   {
     name: 'the recall interval',
+    router: true,
     base: RECALL,
     edit: (s) => ({ ...s, nextVisit: { ...s.nextVisit, intervalMonths: 3 } }),
     prints: 'Return for Recall in 3 months',
   },
   {
     name: 'perio chart updated',
+    router: false,
     base: { ...RECALL, visitType: 'perio_maint', perioChartUpdated: 'yes' },
     edit: (s) => ({ ...s, perioChartUpdated: 'no' }),
     prints: 'Perio chart NOT updated',
   },
   {
     name: 'SRP quads',
+    router: false,
     base: { ...RECALL, visitType: 'srp', srpQuads: [1] },
     edit: (s) => ({ ...s, srpQuads: [1, 3] }),
     prints: 'Cavitron and hand scaled Quad 1, 3',
   },
   {
     name: 'the visit type',
+    router: false,
     base: RECALL,
     edit: (s) => ({ ...s, visitType: 'adult_prophy_np' }),
     prints: 'Patient presents for new pt appointment.',
   },
   {
     name: 'the visit type, picked on a generic note',
+    router: false,
     base: { ...RECALL, visitType: null, visitTypeSource: null },
     edit: (s) => ({ ...s, visitType: 'adult_prophy_recall', visitTypeSource: 'manual' }),
     prints: 'Patient presents for recall appointment.',
   },
   {
     name: 'a line only the generic note prints (the front desk note)',
+    router: true,
     base: { ...RECALL, visitType: null, visitTypeSource: null, frontDeskNote: 'First synthetic desk note' },
     edit: (s) => ({ ...s, frontDeskNote: 'Second synthetic desk note' }),
     prints: 'For the front desk: Second synthetic desk note',
@@ -244,8 +260,9 @@ for (const family of FAMILIES) {
       // The staged words are untouched: still exactly what she approved.
       assert.equal(byKind(visit, 'note').previewFingerprint, first.previewFingerprint);
       assert.deepEqual(byKind(visit, 'note').preview, first.preview);
-      // The Router is exactly as before this change: only its own digest.
-      assertCurrent(visit, 'router', 'the Router is not checked against the slip');
+      // The Router beside it, by what the ROUTER reads — not what the note does.
+      if (family.router) assertOutOfDate(visit, 'router', 'slip_answers', 'the Router prints this answer too');
+      else assertCurrent(visit, 'router', 'the Router does not print this answer');
       // And on the visit GET.
       visit = await read(app);
       assertOutOfDate(visit, 'note', 'slip_answers', 'on the GET');
@@ -306,51 +323,51 @@ for (const visitType of ['adult_prophy_recall', null]) {
     try {
       let visit = await open(app);
       visit = await saveSlip(app, { ...visit.slip, ...RECALL, visitType, visitTypeSource: visitType ? 'manual' : null });
+      await stage(app, 'router');
       visit = await stage(app, 'note');
-      assertCurrent(visit, 'note', 'staged');
+      const bothCurrent = (v, why) => {
+        assertCurrent(v, 'note', why);
+        assertCurrent(v, 'router', why);
+      };
+      bothCurrent(visit, 'staged');
 
       // The autosave of an untouched form: the whole slip, the same values.
       visit = await saveSlip(app, visit.slip);
-      assertCurrent(visit, 'note', 'saved again, identical');
+      bothCurrent(visit, 'saved again, identical');
       visit = await saveSlip(app, JSON.parse(JSON.stringify(visit.slip)));
-      assertCurrent(visit, 'note', 'saved again, through JSON');
+      bothCurrent(visit, 'saved again, through JSON');
       visit = await saveSlip(app, reversed(visit.slip));
-      assertCurrent(visit, 'note', 'saved again, keys in another order');
+      bothCurrent(visit, 'saved again, keys in another order');
 
       // The page re-opened (the upsert), and plain reads.
       visit = await open(app);
-      assertCurrent(visit, 'note', 're-opened');
-      assertCurrent(await read(app), 'note', 'read');
+      bothCurrent(visit, 're-opened');
+      bothCurrent(await read(app), 'read');
 
       // A graded row touched and cleared: present and empty prints the same blank.
       visit = await saveSlip(app, { ...visit.slip, noteFields: { ...visit.slip.noteFields, stain: { grades: [], detail: '' } } });
-      assertCurrent(visit, 'note', 'an empty graded row');
+      bothCurrent(visit, 'an empty graded row');
 
-      // Answers the note does not print.
+      // Answers neither prints.
       visit = await saveSlip(app, { ...visit.slip, collectAtCheckout: { items: ['fl2'], other: 'Floss picks' } });
-      assertCurrent(visit, 'note', 'collect at checkout');
-      visit = await saveSlip(app, { ...visit.slip, recordsStatus: { 'Pre-op PA': 'on_file' } });
-      assertCurrent(visit, 'note', 'the records');
+      bothCurrent(visit, 'collect at checkout');
       // The ortho screening is a slip field, and the green sheet autosaves the
-      // whole slip — the note prints none of it.
+      // whole slip — neither prints any of it.
       visit = await saveSlip(app, {
         ...visit.slip,
         orthoScreening: { ...contract.emptyOrthoScreening(), noteForTc: 'Synthetic screening note' },
       });
-      assertCurrent(visit, 'note', 'the ortho screening');
+      bothCurrent(visit, 'the ortho screening');
       if (visitType) {
         visit = await saveSlip(app, { ...visit.slip, visitTypeSource: 'auto' });
-        assertCurrent(visit, 'note', 'suggested or chosen');
-        // The generic note's own lines are not on a template note.
-        visit = await saveSlip(app, { ...visit.slip, frontDeskNote: 'Synthetic desk note', recareScheduled: 'yes' });
-        assertCurrent(visit, 'note', 'front-desk fields');
+        bothCurrent(visit, 'suggested or chosen');
       }
 
-      // Still what she staged, and it still sends.
+      // Both still what she staged, and both still send.
       const before = client.writes.length;
-      const sent = await send(app, visit, ['note']);
+      const sent = await send(app, visit, ['note', 'router']);
       assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
-      assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/procedurelogs/GroupNote']);
+      assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/procedurelogs/GroupNote', '/documents/Upload']);
     } finally {
       await app.close();
     }
@@ -479,6 +496,7 @@ test('existing treatment still reports its own reason, alone and beside a change
 
     visit = await saveSlip(app, { ...visit.slip, hygieneFindings: 'Second synthetic finding' });
     assertOutOfDate(visit, 'note', 'existing_tx', 'beside a changed slip answer');
+    assertOutOfDate(visit, 'router', 'existing_tx', 'the Router too: its older reason is still the one named');
     const before = client.writes.length;
     const refused = await send(app, visit, ['note']);
     assert.equal(refused.body.code, 'PREVIEW_CHANGED');
@@ -536,7 +554,7 @@ test('the office template still reports its own reason, alone and beside a chang
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The Router and the TC handoff: exactly as before
+// The ROUTER, and the TC handoff
 // ─────────────────────────────────────────────────────────────────────────────
 
 const CROWN = {
@@ -544,7 +562,13 @@ const CROWN = {
   priority: 'urgent', motivation: [], status: 'proposed', scheduleNext: false, photos: [],
 };
 
-test('the Router and the TC handoff behave exactly as before: a changed answer marks neither, and both still send', async () => {
+/** The stored payload of one staged row, whatever shape the fake database holds it in. */
+function storedPayload(db, kind) {
+  const row = db.hyg_staged_write.find((w) => w.kind === kind);
+  return { row, payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload };
+}
+
+test('an answer the Router prints changed after it is staged: out of date (slip_answers), the Send refuses with nothing written, staging again files the new words', async () => {
   const client = od();
   const db = new FakeHygDb();
   const submitted = [];
@@ -560,37 +584,131 @@ test('the Router and the TC handoff behave exactly as before: a changed answer m
     let visit = await open(app);
     visit = await saveSlip(app, { ...visit.slip, ...RECALL });
     assert.equal((await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: CROWN })).status, 201);
-    await stage(app, 'router');
     await stage(app, 'tc-handoff');
+    visit = await stage(app, 'router');
+    assertCurrent(visit, 'router', 'current the moment it is staged');
+    const first = byKind(visit, 'router');
+    assert.ok(first.preview.includes('Hygiene findings: First synthetic finding'));
+
+    // The Router carries both digests; the handoff carries neither (it is recomposed).
+    assert.match(storedPayload(db, 'router').payload.slipAnswersDigest, /^[0-9a-f]{64}$/);
+    assert.match(storedPayload(db, 'router').payload.treatmentItemsDigest, /^[0-9a-f]{64}$/);
+    assert.equal('slipAnswersDigest' in storedPayload(db, 'tc-handoff').payload, false);
+    assert.equal('treatmentItemsDigest' in storedPayload(db, 'tc-handoff').payload, false);
+
+    // THE EDIT, in the save's own response and on the GET.
+    visit = await saveSlip(app, { ...visit.slip, hygieneFindings: 'Second synthetic finding' });
+    assertOutOfDate(visit, 'router', 'slip_answers', 'in the save response');
+    assert.deepEqual(byKind(visit, 'router').preview, first.preview, 'the staged words are untouched');
+    assertCurrent(visit, 'tc-handoff', 'the handoff does not print findings');
+    visit = await read(app);
+    assertOutOfDate(visit, 'router', 'slip_answers', 'on the GET');
+
+    // THE SEND REFUSES, whole: nothing filed, nothing to TC.
+    const before = client.writes.length;
+    const refused = await send(app, visit, ['router']);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'PREVIEW_CHANGED');
+    assert.match(
+      refused.body.error,
+      /^An answer it prints changed after the slip was staged\. Nothing was sent\. Stage it again/
+    );
+    const batch = await send(app, visit, ['router', 'tc-handoff']);
+    assert.equal(batch.status, 409, JSON.stringify(batch.body));
+    assert.equal(batch.body.code, 'PREVIEW_CHANGED');
+    assert.deepEqual(writesSince(client, before), [], 'zero Open Dental writes');
+    assert.equal(submitted.length, 0, 'nothing reached TC');
+    visit = await read(app);
+    assert.equal(byKind(visit, 'router').state, 'Staged', 'nothing was attempted, so it is not Failed');
+
+    // The handoff on its own is not held up by the Router: it prints neither.
+    const handoffOnly = await send(app, visit, ['tc-handoff']);
+    assert.equal(handoffOnly.status, 200, JSON.stringify(handoffOnly.body).slice(0, 400));
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(writesSince(client, before), []);
+
+    // STAGE AGAIN: current, the new words, and that slip is filed.
+    visit = await stage(app, 'router');
+    assertCurrent(visit, 'router', 're-staged');
+    assert.ok(byKind(visit, 'router').preview.includes('Hygiene findings: Second synthetic finding'));
+    const sent = await send(app, visit, ['router']);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+    assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/documents/Upload'], 'one document and nothing else');
+    assert.equal(byKind(await read(app), 'router').state, 'Written');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a record status is an answer the Router prints and the note does not', async () => {
+  const app = await bootHygApp({ od: od() });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    assert.equal((await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: CROWN })).status, 201);
+    await stage(app, 'note');
+    visit = await stage(app, 'router');
+    const record = contract.recordsNeededFor([CROWN])[0];
+    assert.ok(byKind(visit, 'router').preview.some((l) => l.includes(record)), 'the Router lists the record');
+
+    visit = await saveSlip(app, { ...visit.slip, recordsStatus: { [record]: 'on_file' } });
+    assertOutOfDate(visit, 'router', 'slip_answers', 'the Router prints the status');
+    assertCurrent(visit, 'note', 'the note prints no records');
+  } finally {
+    await app.close();
+  }
+});
+
+test('the same save, read by each unit: a template answer marks the note and not the Router; a front-desk answer the Router and not the note', async () => {
+  const app = await bootHygApp({ od: od() });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    await stage(app, 'router');
     visit = await stage(app, 'note');
 
-    // Neither carries the new digest.
-    for (const kind of ['router', 'tc-handoff']) {
-      const row = db.hyg_staged_write.find((w) => w.kind === kind);
-      const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
-      assert.equal('slipAnswersDigest' in payload, false, kind);
-    }
+    visit = await saveSlip(app, { ...visit.slip, rtc: '3 mo' });
+    assertOutOfDate(visit, 'note', 'slip_answers', 'RTC is on the note');
+    assertCurrent(visit, 'router', 'RTC is not on the Router');
+    await stage(app, 'note');
 
-    // An answer the note AND the Router print, changed after staging.
-    visit = await saveSlip(app, { ...visit.slip, hygieneFindings: 'Second synthetic finding', patientConcerns: 'Second synthetic concern' });
-    assertOutOfDate(visit, 'note', 'slip_answers', 'the note');
-    assertCurrent(visit, 'router', 'the Router: not checked against the slip, as before');
-    assertCurrent(visit, 'tc-handoff', 'the handoff prints neither answer');
+    visit = await saveSlip(app, { ...visit.slip, frontDeskNote: 'Synthetic desk note', recareScheduled: 'yes' });
+    assertCurrent(visit, 'note', 'the template note prints no front-desk line');
+    assertOutOfDate(visit, 'router', 'slip_answers', 'the Router prints both');
+  } finally {
+    await app.close();
+  }
+});
 
-    // The out-of-date note stops only a Send that confirms it. The other two
-    // go exactly as they did, with the words they were staged with.
-    const routerWords = byKind(visit, 'router').preview;
-    assert.ok(routerWords.includes('Hygiene findings: First synthetic finding'), 'the Router keeps its staged words');
-    const before = client.writes.length;
-    const sent = await send(app, visit, ['router', 'tc-handoff']);
-    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
-    assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/documents/Upload'], 'the slip, and no note');
-    assert.equal(submitted.length, 1, 'the handoff reached TC once');
+test('a Router staged before the digests existed is current after an answer and an item change, and files the words she approved', async () => {
+  const client = od();
+  const db = new FakeHygDb();
+  const app = await bootHygApp({ od: client, db });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    assert.equal((await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: CROWN })).status, 201);
+    visit = await stage(app, 'router');
+    const staged = byKind(visit, 'router');
+
+    // The row as origin/develop stores a Router: no slip digest, no items digest.
+    const { row, payload } = storedPayload(db, 'router');
+    const { slipAnswersDigest: _a, treatmentItemsDigest: _b, ...legacy } = payload;
+    row.payload = typeof row.payload === 'string' ? JSON.stringify(legacy) : legacy;
+
+    visit = await saveSlip(app, { ...visit.slip, hygieneFindings: 'Second synthetic finding' });
+    assertCurrent(visit, 'router', 'no slip digest, no comparison');
+    const added = await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: { ...CROWN, teeth: [19] } });
+    assert.equal(added.status, 201);
+    assertCurrent(added.body.visit, 'router', 'no items digest, no comparison');
     visit = await read(app);
-    assert.equal(byKind(visit, 'router').state, 'Written');
-    assert.equal(byKind(visit, 'tc-handoff').state, 'Written');
-    assert.equal(byKind(visit, 'note').state, 'Staged');
-    assertOutOfDate(visit, 'note', 'slip_answers', 'still out of date');
+    assertCurrent(visit, 'router', 'on the GET');
+
+    const before = client.writes.length;
+    const sent = await send(app, visit, ['router']);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+    assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/documents/Upload']);
+    assert.deepEqual(byKind(visit, 'router').preview, staged.preview, 'the staged words');
   } finally {
     await app.close();
   }
@@ -603,11 +721,22 @@ test('the TC handoff still goes out of date for ITS OWN reason, and the note doe
     visit = await saveSlip(app, { ...visit.slip, ...RECALL, collectAtCheckout: { items: ['fl2'], other: '' } });
     assert.equal((await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: CROWN })).status, 201);
     await stage(app, 'tc-handoff');
+    await stage(app, 'router');
     visit = await stage(app, 'note');
 
     visit = await saveSlip(app, { ...visit.slip, collectAtCheckout: { items: ['fl2', 'mouthwash'], other: '' } });
     assertOutOfDate(visit, 'tc-handoff', 'handoff', 'what TC would receive changed');
     assertCurrent(visit, 'note', 'the note does not print the collect list');
+    assertCurrent(visit, 'router', 'nor does the Router');
+
+    // An item: all three, each with its own word.
+    const added = await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body: { ...CROWN, teeth: [19] } });
+    assert.equal(added.status, 201);
+    await stage(app, 'tc-handoff');
+    visit = await read(app);
+    assertCurrent(visit, 'tc-handoff', 're-staged');
+    assertOutOfDate(visit, 'note', 'treatment_items', 'the note');
+    assertOutOfDate(visit, 'router', 'treatment_items', 'the Router');
   } finally {
     await app.close();
   }
@@ -794,6 +923,81 @@ test('beside an item change, an older reason and a slip answer are still the one
     assertOutOfDate(visit, 'note', 'medical_history', 'all three');
     visit = await saveSlip(app, base);
     assertOutOfDate(visit, 'note', 'treatment_items', 'only the item again');
+  } finally {
+    await app.close();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The treatment identified today, on the ROUTER
+// ─────────────────────────────────────────────────────────────────────────────
+
+for (const item of ITEM_CHANGES) {
+  test(`${item.name} after the Router is staged: out of date (treatment_items), the Send refuses with nothing written, staging again files it`, async () => {
+    const client = od();
+    const app = await bootHygApp({ od: client });
+    try {
+      let visit = await open(app);
+      visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+      visit = await addItem(app, CROWN);
+      visit = await stage(app, 'router');
+      assertCurrent(visit, 'router', 'current the moment it is staged');
+      const first = byKind(visit, 'router');
+      assert.ok(first.preview.includes('Treatment identified today (1):'));
+
+      visit = await item.change(app, visit);
+      assertOutOfDate(visit, 'router', 'treatment_items', 'in the item response');
+      assert.deepEqual(byKind(visit, 'router').preview, first.preview, 'the staged words are untouched');
+      visit = await read(app);
+      assertOutOfDate(visit, 'router', 'treatment_items', 'on the GET');
+
+      const before = client.writes.length;
+      const refused = await send(app, visit, ['router']);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, 'PREVIEW_CHANGED');
+      assert.match(
+        refused.body.error,
+        /^The treatment identified today changed after the slip was staged\. Nothing was sent\. Stage it again/
+      );
+      assert.deepEqual(writesSince(client, before), [], 'zero Open Dental writes');
+      assert.equal(byKind(await read(app), 'router').state, 'Staged', 'nothing was attempted');
+
+      visit = await stage(app, 'router');
+      assertCurrent(visit, 'router', 're-staged');
+      const text = byKind(visit, 'router').preview.join('\n');
+      if (item.prints) assert.ok(text.includes(item.prints), text);
+      if (item.gone) assert.ok(!text.includes(item.gone), text);
+      const sent = await send(app, visit, ['router']);
+      assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+      assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/documents/Upload'], 'one document and nothing else');
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('an item saved again unchanged, or a field no line prints, never marks the Router out of date — and it still files', async () => {
+  const client = od();
+  const app = await bootHygApp({ od: client });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    await addItem(app, CROWN);
+    visit = await addItem(app, FILLING);
+    visit = await stage(app, 'router');
+    const [crown, filling] = visit.items;
+
+    visit = await editItem(app, crown.id, { priority: crown.priority, teeth: crown.teeth, code: crown.code });
+    assertCurrent(visit, 'router', 'saved again, the same values');
+    visit = await editItem(app, filling.id, { note: 'Synthetic item note', scheduleNext: true, motivation: ['pain'] });
+    assertCurrent(visit, 'router', 'fields no line prints');
+    visit = await saveSlip(app, visit.slip);
+    assertCurrent(visit, 'router', 'the slip saved again');
+
+    const before = client.writes.length;
+    const sent = await send(app, visit, ['router']);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+    assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/documents/Upload']);
   } finally {
     await app.close();
   }
