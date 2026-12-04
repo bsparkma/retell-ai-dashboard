@@ -433,6 +433,13 @@ export const CORRECTED_OPTION_SPELLINGS: Record<string, string> = {
 };
 
 /**
+ * The most choices one row can hold at once. TE-3b: an office can give a
+ * multi-pick fill-in up to 12 choices, but a slip still stores at most this
+ * many picks, so the form stops offering more once a row holds this many.
+ */
+export const NOTE_FIELD_MAX_GRADES = 8;
+
+/**
  * One row's answer: what was picked, and the location or qualifier typed after it.
  *
  * The suffix is the half that makes these notes worth reading. Their real notes
@@ -442,7 +449,7 @@ export const CORRECTED_OPTION_SPELLINGS: Record<string, string> = {
 export const NoteFieldSchema = z
   .object({
     /** Picked options, verbatim. Empty means nobody answered. */
-    grades: z.array(z.string().min(1).max(80)).max(8),
+    grades: z.array(z.string().min(1).max(80)).max(NOTE_FIELD_MAX_GRADES),
     /** The free text after the grade. `Lower ant and U post`. */
     detail: z.string().max(200),
   })
@@ -488,8 +495,14 @@ export type NoteLine =
   /** A literal line of the practice's own wording. */
   | { t: "text"; text: string }
   | { t: "blank" }
-  /** `Calculus: <grades> <detail>` — blank after the colon when unanswered. */
-  | { t: "control"; id: NoteControlId; label?: string }
+  /**
+   * `Calculus: <grades> <detail>` — blank after the colon when unanswered.
+   * TE-3b: `options` is the office's own list of choices for this fill-in on
+   * this visit type. Absent = the built-in NOTE_CONTROLS[id].options, exactly
+   * as before. Single- vs multi-pick is always the built-in's. See
+   * effectiveOptions.
+   */
+  | { t: "control"; id: NoteControlId; label?: string; options?: string[] }
   /** `RTC: <text>` — blank after the colon when nothing was typed. */
   | { t: "free"; field: NoteFreeField; label: string }
   /**
@@ -928,6 +941,62 @@ export function controlLabel(visitType: VisitType, id: NoteControlId, template?:
   return NOTE_CONTROLS[id].label;
 }
 
+/**
+ * TE-3b: THE ONE ANSWER to "what may be picked for this fill-in" — the
+ * template line's own `options` when the office gave it some, else the
+ * built-in NOTE_CONTROLS[id].options. The form (which chips it offers), the
+ * renderer (which picks it prints) and the editor all ask this, with the SAME
+ * effective template the note is composed from. `drs` has no built-in options
+ * (the office's doctors are handed to the form at runtime) and can never carry
+ * its own, so it answers [] here as it always did.
+ */
+export function effectiveOptions(
+  visitType: VisitType,
+  id: NoteControlId,
+  template?: readonly NoteLine[],
+): readonly string[] {
+  for (const l of templateLines(visitType, template)) {
+    if (l.t === "control" && l.id === id) return l.options ?? NOTE_CONTROLS[id].options;
+  }
+  return NOTE_CONTROLS[id].options;
+}
+
+/**
+ * TE-3b: the stored picks of one row that are NOT among the office's own
+ * choices for it — an answer given before the office edited the list. They are
+ * not printed (printedGrades) and the form says so on the row.
+ *
+ * Only a line that carries its own `options` drops anything. With CareIN's
+ * built-in choices every stored pick prints verbatim, exactly as before TE-3b,
+ * so no note made from a template without `options` changes by a byte.
+ */
+export function droppedGrades(
+  visitType: VisitType,
+  id: NoteControlId,
+  field: NoteField | undefined,
+  template?: readonly NoteLine[],
+): string[] {
+  if (!field) return [];
+  const line = templateLines(visitType, template).find(
+    (l): l is Extract<NoteLine, { t: "control" }> => l.t === "control" && l.id === id,
+  );
+  if (!line || line.options === undefined) return [];
+  const current = line.options;
+  return field.grades.filter((g) => !current.includes(g));
+}
+
+/** TE-3b: the row's answer as the note prints it — its picks minus droppedGrades. */
+export function printedField(
+  visitType: VisitType,
+  id: NoteControlId,
+  field: NoteField | undefined,
+  template?: readonly NoteLine[],
+): NoteField | undefined {
+  const dropped = droppedGrades(visitType, id, field, template);
+  if (!field || dropped.length === 0) return field;
+  return { ...field, grades: field.grades.filter((g) => !dropped.includes(g)) };
+}
+
 /** Whether this visit type's note has a `Perio chart updated` line. */
 export function hasPerioChartLine(visitType: VisitType, template?: readonly NoteLine[]): boolean {
   return templateLines(visitType, template).some((l) => l.t === "perioChart");
@@ -1308,7 +1377,10 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
         break;
 
       case "control":
-        out.push(labelled(l.label ?? NOTE_CONTROLS[l.id].label, fieldText(field(l.id))));
+        // TE-3b: a pick that is no longer one of the office's choices for this
+        // row is not printed as if it were current (printedField). Without
+        // `options` on the line this is field(l.id) itself.
+        out.push(labelled(l.label ?? NOTE_CONTROLS[l.id].label, fieldText(printedField(input.visitType, l.id, field(l.id), template))));
         break;
 
       case "doneAreas": {

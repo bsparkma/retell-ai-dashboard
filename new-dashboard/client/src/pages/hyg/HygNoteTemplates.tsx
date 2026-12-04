@@ -5,9 +5,11 @@
  * One office, one visit type at a time. The template is a list of lines in the
  * order the note prints them. A person who may edit can move any line, add or
  * remove fixed-text and blank lines, change the plain wording of a line, and
- * (TE-3a) add, remove and rename fill-ins and typed boxes — nothing else
- * (features/hyg/noteTemplates/editorModel.ts names exactly what). A fill-in's
- * choices stay CareIN's and are shown read-only.
+ * (TE-3a) add, remove and rename fill-ins and typed boxes, and (TE-3b) edit a
+ * fill-in's choices — nothing else (features/hyg/noteTemplates/editorModel.ts
+ * names exactly what). A typed label is tidied as she leaves it (no surrounding
+ * spaces, no trailing colon), so the server's save-time label rules never
+ * refuse what the screen would have tidied.
  * Saving goes LIVE at once; every save is a kept version, and any version can
  * be restored, reset to CareIN's template, or copied to the other office.
  *
@@ -83,25 +85,34 @@ import {
 import {
   FREE_FIELD_DESCRIPTIONS,
   FREE_FIELD_LABELS,
+  addChoice,
   addableControls,
   addableFreeFields,
+  choicesEditable,
+  choicesOf,
   describeLine,
   draftProblems,
   fromDraft,
   insertCatalogueLine,
   insertLine,
+  hasOwnChoices,
   linesKey,
+  moveChoice,
   moveLine,
+  removeChoice,
   removeLine,
+  renameChoice,
   setWording,
+  tidyLines,
   toDraft,
+  withCareInChoices,
   wordingFields,
   type DraftLine,
 } from "@/features/hyg/noteTemplates/editorModel";
 import { sampleNote, type SampleKind } from "@/features/hyg/sampleNote";
 import { NOTE_TEMPLATES_PATH, noteTemplatesHref } from "@/features/hyg/noteTemplates/paths";
 import { servedOfficeKeys } from "@/lib/officeKeys";
-import { NOTE_TEMPLATE_TEXT_MAX, isDraftFor, isEditableVisitType, type EffectiveNoteTemplate, type NoteTemplateVersion, type NoteTemplateWriteResponse } from "@shared/hyg/noteTemplateData";
+import { NOTE_CONTROL_OPTION_TEXT_MAX, NOTE_CONTROL_OPTIONS_MAX, NOTE_TEMPLATE_TEXT_MAX, cleanLabel, isDraftFor, isEditableVisitType, type EffectiveNoteTemplate, type NoteTemplateVersion, type NoteTemplateWriteResponse } from "@shared/hyg/noteTemplateData";
 import type { HygNoteLineState } from "@shared/hyg/noteLines";
 import {
   NOTE_CONTROLS,
@@ -237,9 +248,13 @@ function AddButtons({ at, onAdd, testId }: { at: number; onAdd: (at: number, kin
   );
 }
 
-/** A fill-in's choices, read-only. They are CareIN's in this slice (TE-3b makes them editable). */
-function ControlChoices({ id, testId }: { id: NoteControlId; testId: string }) {
+/**
+ * A fill-in's choices as text: CareIN's (the catalogue, and a fill-in with no
+ * `options`), or the office's own (TE-3b). `choices` absent = CareIN's.
+ */
+function ControlChoices({ id, choices, own = false, testId }: { id: NoteControlId; choices?: readonly string[]; own?: boolean; testId: string }) {
   const c = NOTE_CONTROLS[id];
+  const list = choices ?? c.options;
   return (
     <p className="text-xs text-muted-foreground" data-testid={testId}>
       {PROMPT_ONLY_CONTROLS.has(id) || c.options.length === 0 ? (
@@ -247,10 +262,116 @@ function ControlChoices({ id, testId }: { id: NoteControlId; testId: string }) {
       ) : (
         <>
           {c.multi ? "Choices (more than one can be picked): " : "Choices: "}
-          <span className="font-mono text-foreground">{c.options.join(", ")}</span>
+          <span className="font-mono text-foreground">{list.join(", ")}</span>
+          {own ? " (this office's own)" : ""}
         </>
       )}
     </p>
+  );
+}
+
+/**
+ * TE-3b: a fill-in's choices, editable: rename, add, remove, reorder, or go
+ * back to CareIN's. Nothing is saved until Save; the problems (empty, the
+ * same twice, too many, too long, not plain one-line) show beside the row.
+ */
+function ChoicesEditor({
+  line,
+  index,
+  name,
+  onChange,
+}: {
+  line: Extract<NoteLine, { t: "control" }>;
+  index: number;
+  /** The fill-in's printed label, for accessible names. */
+  name: string;
+  onChange: (next: NoteLine) => void;
+}) {
+  const list = choicesOf(line);
+  const own = hasOwnChoices(line);
+  const multi = NOTE_CONTROLS[line.id].multi;
+  return (
+    <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-2" data-testid={`note-template-choices-editor-${index}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          {own ? "This office's choices" : "CareIN's choices"}
+          {multi ? " (more than one can be picked)" : " (one can be picked)"}
+        </span>
+        {own ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-xs"
+            onClick={() => onChange(withCareInChoices(line))}
+            data-testid={`note-template-choices-builtin-${index}`}
+          >
+            <RotateCcw className="mr-1 h-3 w-3" aria-hidden /> Use CareIN&rsquo;s choices
+          </Button>
+        ) : null}
+      </div>
+      <ol className="space-y-1">
+        {list.map((choice, j) => (
+          <li key={j} className="flex items-center gap-1">
+            <Input
+              value={choice}
+              maxLength={NOTE_CONTROL_OPTION_TEXT_MAX + 20}
+              onChange={(e) => onChange(renameChoice(line, j, e.target.value))}
+              onBlur={(e) => {
+                const trimmed = e.target.value.trim();
+                if (trimmed !== e.target.value) onChange(renameChoice(line, j, trimmed));
+              }}
+              aria-label={`${name} choice ${j + 1}`}
+              className="h-7 text-sm"
+              data-testid={`note-template-choice-${index}-${j}`}
+            />
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              disabled={j === 0}
+              onClick={() => onChange(moveChoice(line, j, j - 1))}
+              aria-label={`Move ${name} choice ${j + 1} up`}
+              data-testid={`note-template-choice-up-${index}-${j}`}
+            >
+              <ArrowUp className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              disabled={j === list.length - 1}
+              onClick={() => onChange(moveChoice(line, j, j + 1))}
+              aria-label={`Move ${name} choice ${j + 1} down`}
+              data-testid={`note-template-choice-down-${index}-${j}`}
+            >
+              <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7 text-muted-foreground hover:text-red-700"
+              disabled={list.length <= 1}
+              onClick={() => onChange(removeChoice(line, j))}
+              aria-label={`Remove ${name} choice ${j + 1}`}
+              data-testid={`note-template-choice-remove-${index}-${j}`}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+          </li>
+        ))}
+      </ol>
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7 gap-1 text-xs"
+        disabled={list.length >= NOTE_CONTROL_OPTIONS_MAX}
+        onClick={() => onChange(addChoice(line))}
+        aria-label={`Add a choice to ${name}`}
+        data-testid={`note-template-choice-add-${index}`}
+      >
+        <Plus className="h-3 w-3" aria-hidden /> Add a choice
+      </Button>
+    </div>
   );
 }
 
@@ -299,7 +420,7 @@ function CataloguePicker({
                 <div className="text-sm font-medium text-foreground">{c.label}</div>
                 <ControlChoices id={c.id} testId={`note-template-catalogue-choices-${c.id}`} />
               </div>
-              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "control", id: c.id })} data-testid={`note-template-catalogue-add-${c.id}`}>
+              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "control", id: c.id })} aria-label={`Add ${c.label} fill-in`} data-testid={`note-template-catalogue-add-${c.id}`}>
                 Add
               </Button>
             </li>
@@ -310,7 +431,7 @@ function CataloguePicker({
                 <div className="text-sm font-medium text-foreground">{FREE_FIELD_LABELS[f]}</div>
                 <p className="text-xs text-muted-foreground">{FREE_FIELD_DESCRIPTIONS[f]}</p>
               </div>
-              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "free", field: f })} data-testid={`note-template-catalogue-add-${f}`}>
+              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "free", field: f })} aria-label={`Add ${FREE_FIELD_LABELS[f]} typed box`} data-testid={`note-template-catalogue-add-${f}`}>
                 Add
               </Button>
             </li>
@@ -408,6 +529,14 @@ function LineRow({
                 placeholder={f.emptyPrints}
                 maxLength={NOTE_TEMPLATE_TEXT_MAX + 50}
                 onChange={(e) => onWording(index, setWording(item.line, f.key, e.target.value))}
+                // TE-3b: a label is tidied as she leaves it (no surrounding
+                // spaces, no trailing colon), so the save-time label rules
+                // never refuse what she meant.
+                onBlur={(e) => {
+                  if (f.key !== "label") return;
+                  const tidy = cleanLabel(e.target.value);
+                  if (tidy !== e.target.value) onWording(index, setWording(item.line, f.key, tidy));
+                }}
                 aria-invalid={problems.length > 0}
                 aria-describedby={problems.length > 0 ? problemId : undefined}
                 className="h-8 text-sm"
@@ -423,7 +552,22 @@ function LineRow({
             </div>
           ),
         )}
-        {item.line.t === "control" ? <ControlChoices id={item.line.id} testId={`note-template-line-choices-${index}`} /> : null}
+        {item.line.t === "control" ? (
+          <ControlChoices
+            id={item.line.id}
+            choices={choicesOf(item.line)}
+            own={hasOwnChoices(item.line)}
+            testId={`note-template-line-choices-${index}`}
+          />
+        ) : null}
+        {canEdit && choicesEditable(item.line) ? (
+          <ChoicesEditor
+            line={item.line}
+            index={index}
+            name={item.line.label ?? NOTE_CONTROLS[item.line.id].label}
+            onChange={(next) => onWording(index, next)}
+          />
+        ) : null}
         {problems.length > 0 ? (
           <ul id={problemId} role="alert" className="space-y-0.5 text-xs text-red-700 dark:text-red-300" data-testid={`note-template-line-problems-${index}`}>
             {problems.map((p) => (
@@ -582,8 +726,11 @@ function TemplateEditor({
   const [picker, setPicker] = useState<{ at: number; kind: "control" | "free" } | null>(null);
 
   const lines = useMemo(() => fromDraft(draft), [draft]);
+  // TE-3b: what a save sends — the draft with labels tidied and choices trimmed
+  // (the same tidy-up the fields do as she leaves them). Problems are judged on it.
+  const toSave = useMemo(() => tidyLines(lines), [lines]);
   const dirty = loadedLines !== null && linesKey(lines) !== linesKey(loadedLines);
-  const problems = useMemo(() => draftProblems(visitType, lines), [visitType, lines]);
+  const problems = useMemo(() => draftProblems(visitType, toSave), [visitType, toSave]);
   const label = VISIT_TYPE_LABELS[visitType];
   const here = officeName(office);
 
@@ -617,7 +764,11 @@ function TemplateEditor({
     if (!e.over) return;
     const from = draft.findIndex((d) => d.id === e.active.id);
     const to = draft.findIndex((d) => d.id === e.over?.id);
-    if (from >= 0 && to >= 0) setDraft((d) => moveLine(d, from, to));
+    if (from >= 0 && to >= 0) {
+      // An open catalogue's gap number would be stale once lines move.
+      setPicker(null);
+      setDraft((d) => moveLine(d, from, to));
+    }
   };
 
   const failNotice = (e: unknown): Notice => {
@@ -644,14 +795,32 @@ function TemplateEditor({
     }
   };
 
+  // TE-3b: whether any fill-in's choices differ from what was loaded.
+  const choicesChanged = (() => {
+    if (!loadedLines) return false;
+    const key = (l: NoteLine) => JSON.stringify(choicesOf(l));
+    const before = new Map(loadedLines.filter((l) => l.t === "control").map((l) => [l.t === "control" ? l.id : "", key(l)]));
+    return toSave.some((l) => l.t === "control" && before.has(l.id) && before.get(l.id) !== key(l));
+  })();
+
   const onSave = () =>
     askConfirm({
       title: `Save the ${label} template for ${here}?`,
-      body: <p>{liveLine(here)}</p>,
+      body: (
+        <>
+          <p>{liveLine(here)}</p>
+          {choicesChanged ? (
+            <p data-testid="note-template-confirm-choices">
+              You changed the choices of a fill-in. A visit that already picked a choice you removed or renamed will say
+              that it is no longer a choice, and the note will not print it until she picks again.
+            </p>
+          ) : null}
+        </>
+      ),
       confirmLabel: "Save",
       run: () =>
         write(
-          () => saveNoteTemplate(office, visitType, { lines, baseVersion: baseVersionOf(effective) }),
+          () => saveNoteTemplate(office, visitType, { lines: toSave, baseVersion: baseVersionOf(effective) }),
           (r) => `Saved as version ${r.version}. It is live now.`,
         ),
     });
@@ -849,6 +1018,8 @@ function TemplateEditor({
                       problems={problems.byLine.get(i) ?? []}
                       onWording={(index, next) => setDraft((d) => d.map((x, j) => (j === index ? { ...x, line: next } : x)))}
                       onMove={(from, to, dir) => {
+                        // An open catalogue's gap number would be stale once lines move.
+                        setPicker(null);
                         setDraft((d) => moveLine(d, from, to));
                         setFocusAfter(`${item.id}-${dir}`);
                       }}

@@ -25,6 +25,12 @@
  * not map, nothing is picked and the row says so — a wrong template is a wrong
  * chart note, so an ambiguous label is a question rather than a guess.
  *
+ * TE-3b: A ROW'S CHOICES ARE THE OFFICE'S. `effectiveOptions` (the template
+ * line's own `options`, else CareIN's) decides the chips, with the same lines
+ * the note is composed from. A pick stored before the office changed the list
+ * is not printed (droppedGrades / printedField in the renderer), and the row
+ * says so in plain words so she picks again.
+ *
  * The doctor list is a PROP. It arrives from the server, per office, from
  * `backend/config/hygStaff.js`; a name compiled into this file is a name that
  * eventually renders for the wrong practice.
@@ -32,9 +38,12 @@
 import {
   controlLabel,
   controlsFor,
+  droppedGrades,
+  effectiveOptions,
   emptyNoteField,
   hasPerioChartLine,
   NOTE_CONTROLS,
+  NOTE_FIELD_MAX_GRADES,
   SRP_QUAD_LABELS,
   SRP_QUADS,
   srpQuadsProblem,
@@ -66,23 +75,27 @@ function Chip({
   active,
   onClick,
   testId,
+  disabled = false,
 }: {
   label: string;
   active: boolean;
   onClick: () => void;
   testId?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      disabled={disabled}
       data-testid={testId}
       className={cn(
         TAP,
         active
           ? "border-primary bg-primary/10 text-foreground"
           : "border-border text-muted-foreground hover:bg-accent/40",
+        disabled ? "cursor-not-allowed opacity-50" : "",
       )}
     >
       {label}
@@ -103,6 +116,7 @@ function GradeRow({
   options,
   multi,
   value,
+  stale,
   onChange,
 }: {
   id: NoteControlId;
@@ -110,8 +124,13 @@ function GradeRow({
   options: readonly string[];
   multi: boolean;
   value: NoteField;
+  /** TE-3b: stored picks that are no longer this office's choices (not printed). */
+  stale: readonly string[];
   onChange: (next: NoteField) => void;
 }) {
+  // A slip holds at most NOTE_FIELD_MAX_GRADES picks per row; an office list can be longer.
+  const current = value.grades.filter((g) => options.includes(g));
+  const full = multi && current.length >= NOTE_FIELD_MAX_GRADES;
   const toggle = (option: string) => {
     const picked = value.grades.includes(option);
     if (multi) {
@@ -140,6 +159,7 @@ function GradeRow({
             label={option}
             active={value.grades.includes(option)}
             onClick={() => toggle(option)}
+            disabled={full && !value.grades.includes(option)}
             testId={`hyg-note-${id}-${option.replace(/\s+/g, "-").toLowerCase()}`}
           />
         ))}
@@ -160,6 +180,30 @@ function GradeRow({
           className="min-h-11 min-w-[10rem] flex-1 rounded-lg border border-border bg-background px-3 text-sm"
         />
       </div>
+      {stale.length > 0 ? (
+        <p
+          role="status"
+          className="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-400"
+          data-testid={`hyg-note-${id}-stale`}
+        >
+          <span>
+            {`The earlier answer ${stale.map((g) => `“${g}”`).join(", ")} is no longer one of this office’s choices, so the note does not print it. Pick again.`}
+          </span>
+          <button
+            type="button"
+            className="underline underline-offset-2"
+            onClick={() => onChange({ ...value, grades: value.grades.filter((g) => !stale.includes(g)) })}
+            data-testid={`hyg-note-${id}-stale-clear`}
+          >
+            Clear it
+          </button>
+        </p>
+      ) : null}
+      {full ? (
+        <p className="text-xs text-muted-foreground" data-testid={`hyg-note-${id}-full`}>
+          {`At most ${NOTE_FIELD_MAX_GRADES} can be picked on one row.`}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -418,9 +462,10 @@ export function VisitNoteFields({
               key={id}
               id={id}
               label={id === "drs" ? "Doctor who examined" : controlLabel(visitType, id, lines)}
-              options={id === "drs" ? doctorOptions : NOTE_CONTROLS[id].options}
+              options={id === "drs" ? doctorOptions : effectiveOptions(visitType, id, lines)}
               multi={NOTE_CONTROLS[id].multi}
               value={slip.noteFields[id] ?? emptyNoteField()}
+              stale={id === "drs" ? [] : droppedGrades(visitType, id, slip.noteFields[id], lines)}
               onChange={(next) => setField(id, next)}
             />
           ))}

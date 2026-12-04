@@ -36,6 +36,9 @@
  * THE WORDING must pass the schema (NoteTemplateLinesSchema: plain one-line
  * ASCII), the platform's sanitizeForOd UNCHANGED (400 NOTE_TEMPLATE_NOT_OD_SAFE)
  * and templateProblems (400 NOTE_TEMPLATE_INVALID, with every named reason).
+ * TE-3b: templateWording includes a fill-in's own choices, so they get the same
+ * Open Dental-safe check; and a SAVE also runs templateSaveProblems (the label
+ * rules), which restore, copy and the load path deliberately do not.
  * Unknown or RETIRED visit type: 400 INVALID_VISIT_TYPE.
  *
  * HONEST SAVE: the store inserts, then reads the version back; the answer is
@@ -237,7 +240,11 @@ router.post(
         'NOTE_TEMPLATE_NOT_OD_SAFE'
       );
     }
-    const problems = contract.templateProblems(visitType, body.lines);
+    // TE-3b: the label rules are SAVE-time rules: a stored row is never refused for them.
+    const problems = [
+      ...contract.templateProblems(visitType, body.lines),
+      ...contract.templateSaveProblems(visitType, body.lines),
+    ];
     if (problems.length > 0) {
       return fail(res, 400, problems.map((p) => p.message).join(' '), 'NOTE_TEMPLATE_INVALID', {
         reasons: problems.map((p) => p.message),
