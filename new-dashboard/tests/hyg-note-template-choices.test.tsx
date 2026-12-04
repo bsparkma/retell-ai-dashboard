@@ -7,8 +7,10 @@
  *      at most 60 characters; none empty; none the same ignoring case and
  *      surrounding spaces; never on a typed fill-in. templateWording carries
  *      the choices. effectiveOptions is the one answer to "what may be picked".
- *   2. The renderer: without `options` every stored pick prints verbatim, as
- *      before; with them, a pick that is no longer a choice is not printed.
+ *   2. The renderer (fix round 1, ONE RULE): a stored pick that is not among
+ *      the row's current effective choices (the office's own or CareIN's) is
+ *      not printed; valid picks print byte-identically; the typed detail is
+ *      kept; typed fill-ins and the doctor are exempt.
  *   3. The label rules (templateSaveProblems): surrounding spaces, a trailing
  *      colon, two lines printing the same label. Every shipped template passes,
  *      and templateProblems (the load path) never reports them.
@@ -161,7 +163,9 @@ describe("a fill-in's own choices: the shared schema and rules", () => {
       ["no choices", []],
       ["an empty choice", ["Light", ""]],
       ["a choice of spaces", ["Light", "   "]],
-      ["two the same, ignoring case and surrounding spaces", ["Light", " light "]],
+      ["two the same, ignoring case", ["Light", "LIGHT"]],
+      ["a leading space (F5)", ["Light", " Heavy"]],
+      ["a trailing space (F5)", ["Light", "Heavy "]],
       ["over 60 characters", ["Light", "x".repeat(61)]],
       ["a curly quote", ["Light", "Patient’s"]],
       ["a long dash", ["Light — heavy"]],
@@ -223,10 +227,35 @@ describe("a fill-in's own choices: the shared schema and rules", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("the renderer prints only current choices", () => {
-  it("without `options`, every stored pick prints verbatim, exactly as before TE-3b", () => {
-    const fields = { plaque: { grades: ["Not a built-in grade"], detail: "lower ant" } };
-    expect(renderVisitNote(input({ fields }))).toContain("Plaque: Not a built-in grade lower ant");
-    expect(renderVisitNote(input({ fields, template: recall() }))).toContain("Plaque: Not a built-in grade lower ant");
+  it("with CareIN's choices, a pick outside the built-in list is not printed (its detail is); a valid pick is unchanged", () => {
+    const stray = { plaque: { grades: ["Not a built-in grade"], detail: "lower ant" } };
+    for (const template of [undefined, recall()]) {
+      const out = renderVisitNote(input({ fields: stray, ...(template ? { template } : {}) }));
+      expect(out).toContain("Plaque: lower ant");
+      expect(out.join("\n")).not.toContain("Not a built-in grade");
+    }
+    const valid = renderVisitNote(input({ fields: { plaque: { grades: ["Minimal"], detail: "lower ant" } } }));
+    expect(valid).toContain("Plaque: Minimal lower ant");
+    // STE/HTE (CareIN's choices, printed on the A: line) follow the same rule.
+    const a = renderVisitNote(input({ fields: { ste: { grades: ["WNL", "Stray"], detail: "" }, hte: { grades: ["RD"], detail: "" } } }));
+    expect(a.join("\n")).toContain("STE: WNL  HTE: RD");
+    expect(a.join("\n")).not.toContain("Stray");
+  });
+
+  it("EXEMPT: the doctor (runtime choices) and a typed fill-in still print whatever is stored", () => {
+    const out = renderVisitNote(input({ fields: { drs: { grades: ["Drew Example"], detail: "" } } })).join("\n");
+    expect(out).toContain("Dr. Drew Example performed periodic exam.");
+    const typed: NoteLine[] = [...recall(), { t: "control", id: "anesthetic" }];
+    const t = renderVisitNote(input({ fields: { anesthetic: { grades: ["Stored value"], detail: "2 carps synthetic" } }, template: typed }));
+    expect(t).toContain("Anesthetic: Stored value 2 carps synthetic");
+  });
+
+  it("the visit-type switch: a pick valid on one type's own choices is not printed on a type using CareIN's", () => {
+    const fields = { plaque: { grades: ["Light"], detail: "" } };
+    expect(renderVisitNote(input({ fields, template: withPlaqueChoices(["Light", "Heavy"]) }))).toContain("Plaque: Light");
+    const pm = renderVisitNote(input({ visitType: "perio_maint", fields })).join("\n");
+    expect(pm).toContain("Plaque: ");
+    expect(pm).not.toContain("Light");
   });
 
   it("with `options`, a pick that is no longer a choice is not printed; a current one is", () => {
@@ -393,6 +422,38 @@ describe("the editor page: a fill-in's choices", () => {
     expect("options" in body.lines[PLAQUE]).toBe(false);
   });
 
+  it("F2: after Use CareIN's choices, the Save confirm's sentence is shown and is true", async () => {
+    state.map = { ...state.map, [VT]: officeTpl(VT, withPlaqueChoices(["Light", "Heavy"]), 3) };
+    await openPage();
+    fireEvent.click(screen.getByTestId(`note-template-choices-builtin-${PLAQUE}`));
+    const { confirm } = await save();
+    expect(confirm).toMatch(/the note will not print it until she picks again/);
+    // True: a visit holding "Light" no longer prints it under CareIN's choices.
+    const out = renderVisitNote(input({ fields: { plaque: { grades: ["Light"], detail: "" } }, template: recall() }));
+    expect(out).toContain("Plaque: ");
+    expect(out.join("\n")).not.toContain("Light");
+  });
+
+  it("F4: focus stays on a moved choice; after a remove it goes to the previous choice (or the first)", async () => {
+    await openPage();
+    fireEvent.click(screen.getByTestId(`note-template-choice-down-${PLAQUE}-1`));
+    expect(document.activeElement).toBe(choiceInput(PLAQUE, 2));
+    expect(choiceInput(PLAQUE, 2).value).toBe("Moderate");
+    fireEvent.click(screen.getByTestId(`note-template-choice-up-${PLAQUE}-2`));
+    expect(document.activeElement).toBe(choiceInput(PLAQUE, 1));
+    fireEvent.click(screen.getByTestId(`note-template-choice-remove-${PLAQUE}-2`));
+    expect(document.activeElement).toBe(choiceInput(PLAQUE, 1));
+    fireEvent.click(screen.getByTestId(`note-template-choice-remove-${PLAQUE}-0`));
+    expect(document.activeElement).toBe(choiceInput(PLAQUE, 0));
+  });
+
+  it("F4: a choice named by a problem is marked aria-invalid", async () => {
+    await openPage();
+    fireEvent.change(choiceInput(PLAQUE, 2), { target: { value: "" } });
+    expect(choiceInput(PLAQUE, 2).getAttribute("aria-invalid")).toBe("true");
+    expect(choiceInput(PLAQUE, 1).getAttribute("aria-invalid")).toBe("false");
+  });
+
   it("a typed fill-in offers no choice editing", async () => {
     await openPage();
     fireEvent.click(screen.getByTestId("note-template-add-0-control"));
@@ -491,10 +552,40 @@ describe("the visit form offers the office's choices", () => {
       .filter((b) => b.hasAttribute("aria-pressed"))
       .map((b) => b.textContent);
 
-  it("with CareIN's choices, the row is what it always was", () => {
+  it("with CareIN's choices and a valid pick, the row is what it always was", () => {
     form(slipWith(["Minimal"]));
     expect(chips()).toEqual([...NOTE_CONTROLS.plaque.options]);
     expect(screen.queryByTestId("hyg-note-plaque-stale")).toBeNull();
+    expect(screen.getByTestId("hyg-note-plaque-minimal").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("with CareIN's choices and a pick outside them: named on the row; Clear it removes it", () => {
+    const changes: HygSlip[] = [];
+    form(slipWith(["Not a built-in grade"]), undefined, (s) => changes.push(s));
+    expect(screen.getByTestId("hyg-note-plaque-stale").textContent).toContain("“Not a built-in grade” is not one of this row’s choices");
+    fireEvent.click(screen.getByTestId("hyg-note-plaque-stale-clear"));
+    expect(changes.at(-1)?.noteFields.plaque).toEqual({ grades: [], detail: "" });
+  });
+
+  it("the visit-type switch: a pick from Adult Prophy's own choices, carried to Perio Maint (CareIN's), is named on the row", () => {
+    const slip: HygSlip = { ...slipWith(["Light"]), visitType: "perio_maint" };
+    render(
+      <VisitNoteFields
+        slip={slip}
+        doctorOptions={["Drew Example"]}
+        suggestion={null}
+        onChange={() => {}}
+        templates={{ [VT]: officeTpl(VT, withPlaqueChoices(["Light", "Heavy"]), 2), perio_maint: shippedTpl("perio_maint") }}
+      />,
+    );
+    expect(chips()).toEqual([...NOTE_CONTROLS.plaque.options]);
+    expect(screen.getByTestId("hyg-note-plaque-stale").textContent).toContain("“Light” is not one of this row’s choices, so the note does not print it. Pick again.");
+  });
+
+  it("the doctor row never shows the notice (runtime choices)", () => {
+    const slip: HygSlip = { ...slipWith([]), noteFields: { drs: { grades: ["Someone Not Listed"], detail: "" } } };
+    form(slip);
+    expect(screen.queryByTestId("hyg-note-drs-stale")).toBeNull();
   });
 
   it("with the office's own, the chips are exactly those; an earlier answer no longer a choice is named on the row", () => {
@@ -502,7 +593,7 @@ describe("the visit form offers the office's choices", () => {
     form(slipWith(["Minimal"]), withPlaqueChoices(["Light", "Heavy"]), (s) => changes.push(s));
     expect(chips()).toEqual(["Light", "Heavy"]);
     const stale = screen.getByTestId("hyg-note-plaque-stale");
-    expect(stale.textContent).toContain("“Minimal” is no longer one of this office’s choices");
+    expect(stale.textContent).toContain("The earlier answer “Minimal” is not one of this row’s choices");
     expect(stale.textContent).toMatch(/does not print it\. Pick again\./);
     // Picking a current choice replaces it.
     fireEvent.click(screen.getByTestId("hyg-note-plaque-light"));

@@ -91,7 +91,9 @@ test('the choice rules: refused by the SHARED schema/rules the route uses, and b
     ['no choices', withPlaqueChoices([])],
     ['an empty choice', withPlaqueChoices(['Light', ''])],
     ['a choice of spaces', withPlaqueChoices(['Light', '  '])],
-    ['the same twice, ignoring case and spaces', withPlaqueChoices(['Light', ' LIGHT '])],
+    ['the same twice, ignoring case', withPlaqueChoices(['Light', 'LIGHT'])],
+    ['a leading space (fix round 1, F5)', withPlaqueChoices(['Light', ' Heavy'])],
+    ['a trailing space (fix round 1, F5)', withPlaqueChoices(['Light', 'Heavy '])],
     ['over 60 characters', withPlaqueChoices(['x'.repeat(61)])],
     ['a curly quote', withPlaqueChoices(['Patient’s'])],
     ['a line break', withPlaqueChoices(['Light\nHeavy'])],
@@ -203,7 +205,7 @@ test('a stored pick that is no longer one of the choices stages without error an
     const preview = staged.body.visit.stagedWrites.find((w) => w.kind === 'note').preview;
     assert.ok(preview.includes('Plaque: '), preview.join('\n'));
     assert.ok(!preview.some((l) => l.startsWith('Plaque: Minimal')), 'never printed as if it were current');
-    assert.ok(preview.includes('Calculus: Slight'), 'a fill-in with CareIN choices prints as before');
+    assert.ok(preview.includes('Calculus: Slight'), 'a valid pick on a CareIN-choice row prints as before');
   } finally {
     await app.close();
   }
@@ -324,4 +326,98 @@ test('rollback: Reset, or restoring an earlier version without `options`, leaves
   } finally {
     await admin.close();
   }
+});
+
+// ── fix round 1: ONE RULE EVERYWHERE ─────────────────────────────────────────
+
+/** Stage the note for whatever the slip says now; return its preview text. */
+async function stagedText(app, db) {
+  const staged = await stageNote(app);
+  assert.equal(staged.status, 201, JSON.stringify(staged.body));
+  const note = staged.body.visit.stagedWrites.find((w) => w.kind === 'note');
+  const stored = db.hyg_staged_write.filter((w) => w.kind === 'note').at(-1);
+  assert.equal(stored.payload.text, note.preview.join('\n'), 'preview == staged bytes');
+  return note.preview.join('\n');
+}
+
+async function putSlip(app, patch) {
+  const cur = await api(app.baseUrl, 'GET', '/api/hyg/visit/900001' + Q('roland'));
+  const slip = { ...cur.body.visit.slip, ...patch };
+  const saved = await api(app.baseUrl, 'PUT', '/api/hyg/visit/900001' + Q('roland'), { body: { slip } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  return saved.body.visit;
+}
+
+test('F1 visit-type switch: a pick from Adult Prophy own choices, carried to Perio Maint (CareIN choices), is not printed; the form helper names it; zero OD writes', async () => {
+  const db = new FakeHygDb();
+  const client = od();
+  assert.equal((await saveAsAdmin(db, withPlaqueChoices(['Light', 'Heavy']))).status, 200);
+  const app = await bootHygApp({ db, od: client });
+  try {
+    await openWithSlip(app, { noteFields: { plaque: { grades: ['Light'], detail: 'synthetic detail' } } });
+    const writesBefore = client.writes.length;
+    assert.ok((await stagedText(app, db)).includes('Plaque: Light synthetic detail'), 'valid on Adult Prophy');
+
+    const visit = await putSlip(app, { visitType: 'perio_maint', visitTypeSource: 'manual' });
+    assert.deepEqual(visit.slip.noteFields.plaque, { grades: ['Light'], detail: 'synthetic detail' }, 'the slip still holds it');
+    // What the visit form shows for that row: the effective template the server hands it.
+    const got = await api(app.baseUrl, 'GET', `${BASE}?office=roland`);
+    const pm = got.body.templates.find((t) => t.visitType === 'perio_maint');
+    const lines = pm.source === 'office' ? pm.lines : undefined;
+    assert.deepEqual(contract.droppedGrades('perio_maint', 'plaque', visit.slip.noteFields.plaque, lines), ['Light'], 'the form names it');
+
+    const text = await stagedText(app, db);
+    assert.ok(text.includes('Plaque: synthetic detail'), text);
+    assert.ok(!/Plaque: Light/.test(text), 'never printed on a type whose choices do not include it');
+    assert.equal(client.writes.length, writesBefore, 'zero Open Dental writes');
+  } finally {
+    await app.close();
+  }
+});
+
+test('F1 Reset and "Use CareIN\'s choices": a pick from the removed own list is no longer printed', async () => {
+  for (const after of ['reset', 'use_careins_choices']) {
+    const db = new FakeHygDb();
+    const client = od();
+    assert.equal((await saveAsAdmin(db, withPlaqueChoices(['Light', 'Heavy']))).status, 200);
+    const app = await bootHygApp({ db, od: client });
+    try {
+      await openWithSlip(app, { noteFields: { plaque: { grades: ['Light'], detail: '' } } });
+      assert.ok((await stagedText(app, db)).includes('Plaque: Light'), after);
+      const admin = await bootHygApp({ role: 'admin', db });
+      try {
+        const res =
+          after === 'reset'
+            ? await api(admin.baseUrl, 'POST', `${BASE}/${VT}/reset?office=roland`, { body: {} })
+            : await post(admin, shipped(VT)); // the editor's save after "Use CareIN's choices": no `options`
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+      } finally {
+        await admin.close();
+      }
+      const writesBefore = client.writes.length;
+      const text = await stagedText(app, db);
+      assert.ok(text.split('\n').includes('Plaque: '), `${after}: ${text}`);
+      assert.ok(!/Plaque: Light/.test(text), after);
+      assert.equal(client.writes.length, writesBefore, 'zero Open Dental writes');
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test('F1 exemptions through the real composer: the doctor and a typed fill-in print what is stored', () => {
+  const slip = {
+    visitType: VT,
+    noteFields: {
+      drs: { grades: ['Drew Example'], detail: '' },
+      anesthetic: { grades: ['Stored value'], detail: '2 carps synthetic' },
+      plaque: { grades: ['Minimal'], detail: '' },
+    },
+    doneToday: [],
+  };
+  const lines = [...shipped(VT), { t: 'control', id: 'anesthetic' }];
+  const out = require('../../services/hyg/stagedWriteComposer').noteTemplateLines({ slip }, [], lines);
+  assert.ok(out.some((l) => l.includes('Dr. Drew Example performed')), out.join('\n'));
+  assert.ok(out.includes('Anesthetic: Stored value 2 carps synthetic'), out.join('\n'));
+  assert.ok(out.includes('Plaque: Minimal'), 'a valid built-in pick prints unchanged');
 });

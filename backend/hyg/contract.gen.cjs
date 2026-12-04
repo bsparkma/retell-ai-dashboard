@@ -15972,12 +15972,9 @@ function effectiveOptions(visitType, id, template) {
   return NOTE_CONTROLS[id].options;
 }
 function droppedGrades(visitType, id, field, template) {
-  if (!field) return [];
-  const line = templateLines(visitType, template).find(
-    (l) => l.t === "control" && l.id === id
-  );
-  if (!line || line.options === void 0) return [];
-  const current = line.options;
+  if (!field || PROMPT_ONLY_CONTROLS.has(id)) return [];
+  const current = effectiveOptions(visitType, id, template);
+  if (current.length === 0) return [];
   return field.grades.filter((g) => !current.includes(g));
 }
 function printedField(visitType, id, field, template) {
@@ -16129,8 +16126,9 @@ function renderVisitNote(input) {
         }
         break;
       case "assessment": {
-        const ste = labelled("STE", fieldText(field("ste")));
-        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", fieldText(field("hte")))];
+        const printed = (id) => fieldText(printedField(input.visitType, id, field(id), template));
+        const ste = labelled("STE", printed("ste"));
+        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", printed("hte"))];
         const fluoride = l.fluoride && input.doneToday.includes("fluoride");
         const procedure = l.procedure === void 0 ? PROPHY_PROCEDURE : l.procedure;
         if (procedure !== null) parts.push(`${procedure}${fluoride ? ", FL2TX" : ""}.`);
@@ -18972,7 +18970,7 @@ var NOTE_CONTROL_OPTION_TEXT_MAX = 60;
 function choiceKey(choice) {
   return choice.trim().toLowerCase();
 }
-var ControlOptionTextSchema = import_zod11.z.string().max(NOTE_CONTROL_OPTION_TEXT_MAX, `Keep each choice to ${NOTE_CONTROL_OPTION_TEXT_MAX} characters or fewer.`).refine((t) => t.trim().length > 0, "A choice cannot be empty. Remove it instead.").refine(
+var ControlOptionTextSchema = import_zod11.z.string().max(NOTE_CONTROL_OPTION_TEXT_MAX, `Keep each choice to ${NOTE_CONTROL_OPTION_TEXT_MAX} characters or fewer.`).refine((t) => t.trim().length > 0, "A choice cannot be empty. Remove it instead.").refine((t) => t.trim().length === 0 || t === t.trim(), "A choice cannot start or end with a space.").refine(
   (t) => plainOneLineProblem(t) === null,
   "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes."
 );

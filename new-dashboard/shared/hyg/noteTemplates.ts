@@ -962,13 +962,19 @@ export function effectiveOptions(
 }
 
 /**
- * TE-3b: the stored picks of one row that are NOT among the office's own
- * choices for it — an answer given before the office edited the list. They are
- * not printed (printedGrades) and the form says so on the row.
+ * TE-3b (fix round 1 — ONE RULE EVERYWHERE): the stored picks of one row that
+ * are NOT among the row's CURRENT effective choices (effectiveOptions), whether
+ * those are the office's own or CareIN's. They are not printed (printedField)
+ * and the form names them on the row, so the form and the note always agree —
+ * including after a visit-type switch, a Reset, a Restore, a Copy or "Use
+ * CareIN's choices", none of which touches the slip.
  *
- * Only a line that carries its own `options` drops anything. With CareIN's
- * built-in choices every stored pick prints verbatim, exactly as before TE-3b,
- * so no note made from a template without `options` changes by a byte.
+ * EXEMPT (never drops anything, exactly as before TE-3b): a typed fill-in
+ * (PROMPT_ONLY_CONTROLS) and a row whose effective choices are empty — the
+ * doctor (`drs`), whose choices are the office's doctors, handed to the form at
+ * runtime.
+ *
+ * A note whose stored picks are all valid choices prints byte-identically.
  */
 export function droppedGrades(
   visitType: VisitType,
@@ -976,16 +982,17 @@ export function droppedGrades(
   field: NoteField | undefined,
   template?: readonly NoteLine[],
 ): string[] {
-  if (!field) return [];
-  const line = templateLines(visitType, template).find(
-    (l): l is Extract<NoteLine, { t: "control" }> => l.t === "control" && l.id === id,
-  );
-  if (!line || line.options === undefined) return [];
-  const current = line.options;
+  if (!field || PROMPT_ONLY_CONTROLS.has(id)) return [];
+  const current = effectiveOptions(visitType, id, template);
+  if (current.length === 0) return [];
   return field.grades.filter((g) => !current.includes(g));
 }
 
-/** TE-3b: the row's answer as the note prints it — its picks minus droppedGrades. */
+/**
+ * TE-3b: the row's answer as the note prints it — its picks minus
+ * droppedGrades. The typed detail is ALWAYS kept: words she typed are never
+ * silently dropped (the form's notice tells her to pick again).
+ */
 export function printedField(
   visitType: VisitType,
   id: NoteControlId,
@@ -1342,8 +1349,11 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
         break;
 
       case "assessment": {
-        const ste = labelled("STE", fieldText(field("ste")));
-        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", fieldText(field("hte")))];
+        // TE-3b: STE and HTE are form rows too (CareIN's choices only), so the
+        // same one rule applies; the doctor is exempt (runtime choices).
+        const printed = (id: "ste" | "hte") => fieldText(printedField(input.visitType, id, field(id), template));
+        const ste = labelled("STE", printed("ste"));
+        const parts = [l.lead === false ? ste : `A:   ${ste}`, labelled("HTE", printed("hte"))];
         const fluoride = l.fluoride && input.doneToday.includes("fluoride");
         const procedure = l.procedure === undefined ? PROPHY_PROCEDURE : l.procedure;
         if (procedure !== null) parts.push(`${procedure}${fluoride ? ", FL2TX" : ""}.`);
@@ -1377,9 +1387,9 @@ export function renderVisitNote(input: RenderNoteInput): string[] {
         break;
 
       case "control":
-        // TE-3b: a pick that is no longer one of the office's choices for this
-        // row is not printed as if it were current (printedField). Without
-        // `options` on the line this is field(l.id) itself.
+        // TE-3b: a pick that is not one of this row's current choices (the
+        // office's own or CareIN's) is not printed (printedField). With valid
+        // picks this is field(l.id) itself.
         out.push(labelled(l.label ?? NOTE_CONTROLS[l.id].label, fieldText(printedField(input.visitType, l.id, field(l.id), template))));
         break;
 

@@ -103,12 +103,15 @@ export function choiceKey(choice: string): string {
 /**
  * One choice of a fill-in: the same plain one-line wording rule as every other
  * piece of template wording (a picked choice is printed into a chart), capped
- * at 60 characters.
+ * at 60 characters, with no surrounding spaces.
  */
 const ControlOptionTextSchema = z
   .string()
   .max(NOTE_CONTROL_OPTION_TEXT_MAX, `Keep each choice to ${NOTE_CONTROL_OPTION_TEXT_MAX} characters or fewer.`)
   .refine((t) => t.trim().length > 0, "A choice cannot be empty. Remove it instead.")
+  // Fix round 1 (F5): the server refuses surrounding spaces, as LABEL_SPACES
+  // does for a label. The editor trims as she leaves the field.
+  .refine((t) => t.trim().length === 0 || t === t.trim(), "A choice cannot start or end with a space.")
   .refine(
     (t) => plainOneLineProblem(t) === null,
     "Use one line of plain keyboard characters: no line breaks, tabs, curly quotes or long dashes.",

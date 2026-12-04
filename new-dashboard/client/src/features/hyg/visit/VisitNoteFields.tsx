@@ -27,9 +27,12 @@
  *
  * TE-3b: A ROW'S CHOICES ARE THE OFFICE'S. `effectiveOptions` (the template
  * line's own `options`, else CareIN's) decides the chips, with the same lines
- * the note is composed from. A pick stored before the office changed the list
- * is not printed (droppedGrades / printedField in the renderer), and the row
- * says so in plain words so she picks again.
+ * the note is composed from. ONE RULE (fix round 1): a stored pick that is not
+ * one of the row's CURRENT choices — the office's own or CareIN's — is not
+ * printed (droppedGrades / printedField in the renderer), and the row says so
+ * in plain words, with "Clear it", so she picks again. That covers a pick
+ * carried across a visit-type change and one left behind by a Reset. Typed
+ * fill-ins and the doctor row are exempt (droppedGrades returns nothing).
  *
  * The doctor list is a PROP. It arrives from the server, per office, from
  * `backend/config/hygStaff.js`; a name compiled into this file is a name that
@@ -124,7 +127,7 @@ function GradeRow({
   options: readonly string[];
   multi: boolean;
   value: NoteField;
-  /** TE-3b: stored picks that are no longer this office's choices (not printed). */
+  /** TE-3b: stored picks that are not among this row's choices (not printed). */
   stale: readonly string[];
   onChange: (next: NoteField) => void;
 }) {
@@ -187,7 +190,9 @@ function GradeRow({
           data-testid={`hyg-note-${id}-stale`}
         >
           <span>
-            {`The earlier answer ${stale.map((g) => `“${g}”`).join(", ")} is no longer one of this office’s choices, so the note does not print it. Pick again.`}
+            {stale.length === 1
+              ? `The earlier answer “${stale[0]}” is not one of this row’s choices, so the note does not print it. Pick again.`
+              : `The earlier answers ${stale.map((g) => `“${g}”`).join(", ")} are not among this row’s choices, so the note does not print them. Pick again.`}
           </span>
           <button
             type="button"

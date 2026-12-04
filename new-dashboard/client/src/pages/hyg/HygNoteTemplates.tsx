@@ -279,17 +279,39 @@ function ChoicesEditor({
   line,
   index,
   name,
+  problems,
   onChange,
 }: {
   line: Extract<NoteLine, { t: "control" }>;
   index: number;
   /** The fill-in's printed label, for accessible names. */
   name: string;
+  /** This line's problems; a "Choice N: …" one marks that choice's input invalid. */
+  problems: readonly string[];
   onChange: (next: NoteLine) => void;
 }) {
   const list = choicesOf(line);
   const own = hasOwnChoices(line);
   const multi = NOTE_CONTROLS[line.id].multi;
+  const badChoices = new Set(
+    problems.map((p) => /^Choice (\d+):/.exec(p)).flatMap((m) => (m ? [Number(m[1]) - 1] : [])),
+  );
+  // Fix round 1 (F4): keep keyboard focus on the choice that moved; after a
+  // remove, on the previous choice (or the first). Applied after the re-render.
+  const [focusChoice, setFocusChoice] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusChoice === null) return;
+    document.querySelector<HTMLInputElement>(`[data-testid="note-template-choice-${index}-${focusChoice}"]`)?.focus();
+    setFocusChoice(null);
+  }, [focusChoice, index, list]);
+  const move = (from: number, to: number) => {
+    onChange(moveChoice(line, from, to));
+    setFocusChoice(to);
+  };
+  const remove = (at: number) => {
+    onChange(removeChoice(line, at));
+    setFocusChoice(Math.max(0, at - 1));
+  };
   return (
     <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-2" data-testid={`note-template-choices-editor-${index}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -321,6 +343,7 @@ function ChoicesEditor({
                 if (trimmed !== e.target.value) onChange(renameChoice(line, j, trimmed));
               }}
               aria-label={`${name} choice ${j + 1}`}
+              aria-invalid={badChoices.has(j)}
               className="h-7 text-sm"
               data-testid={`note-template-choice-${index}-${j}`}
             />
@@ -329,7 +352,7 @@ function ChoicesEditor({
               variant="ghost"
               className="h-7 w-7"
               disabled={j === 0}
-              onClick={() => onChange(moveChoice(line, j, j - 1))}
+              onClick={() => move(j, j - 1)}
               aria-label={`Move ${name} choice ${j + 1} up`}
               data-testid={`note-template-choice-up-${index}-${j}`}
             >
@@ -340,7 +363,7 @@ function ChoicesEditor({
               variant="ghost"
               className="h-7 w-7"
               disabled={j === list.length - 1}
-              onClick={() => onChange(moveChoice(line, j, j + 1))}
+              onClick={() => move(j, j + 1)}
               aria-label={`Move ${name} choice ${j + 1} down`}
               data-testid={`note-template-choice-down-${index}-${j}`}
             >
@@ -351,7 +374,7 @@ function ChoicesEditor({
               variant="ghost"
               className="h-7 w-7 text-muted-foreground hover:text-red-700"
               disabled={list.length <= 1}
-              onClick={() => onChange(removeChoice(line, j))}
+              onClick={() => remove(j)}
               aria-label={`Remove ${name} choice ${j + 1}`}
               data-testid={`note-template-choice-remove-${index}-${j}`}
             >
@@ -565,6 +588,7 @@ function LineRow({
             line={item.line}
             index={index}
             name={item.line.label ?? NOTE_CONTROLS[item.line.id].label}
+            problems={problems}
             onChange={(next) => onWording(index, next)}
           />
         ) : null}
