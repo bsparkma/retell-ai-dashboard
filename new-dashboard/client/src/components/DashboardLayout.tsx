@@ -60,6 +60,7 @@ import { useOffice, ALL_OFFICES } from "@/contexts/OfficeContext";
 import { isTcSharedRoute, resolveTcOfficeScope } from "@/features/tc/officeScope";
 import { getUnseenTotal } from "@/features/tc/messaging/messagingApi";
 import { useCheckoutWatch } from "@/features/tc/checkout/useCheckoutWatch";
+import { NewVersionBanner } from "@/components/NewVersionBanner";
 import { CheckoutArrivalBanner } from "@/features/tc/checkout/CheckoutArrivalBanner";
 import { useUnreadTitle } from "@/features/tc/notifications/useUnreadTitle";
 import { useSignoffWatch } from "@/features/tc/referrals/useSignoffWatch";
@@ -579,12 +580,16 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       onAcknowledgeMessage={checkout.acknowledgeMessage}
     />
   );
+  // The "new version is ready" banner: every page, including the chrome-free
+  // module hub, but NOT the patient-facing presentation — a patient should not
+  // be shown a software-update prompt, and that page returns before it.
   if (location.startsWith("/tc/present")) {
     return <>{children}</>;
   }
   if (location === "/home") {
     return (
       <>
+        <NewVersionBanner />
         {arrivalBanner}
         {children}
       </>
@@ -983,6 +988,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           </div>
         ) : null}
 
+        <NewVersionBanner />
         {arrivalBanner}
 
         {/* Page content */}
