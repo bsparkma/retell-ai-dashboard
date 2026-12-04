@@ -19,7 +19,9 @@ import {
   BUILD_ID,
   VERSION_CHECK_INTERVAL_MS,
   VERSION_CHECK_MIN_GAP_MS,
+  VERSION_CHECK_TIMEOUT_MS,
   VERSION_URL,
+  resetNewVersionDetectedForTests,
 } from "@/lib/appVersion";
 
 const RUNNING = "20261204T120000Z-aaaaaa";
@@ -41,6 +43,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-04T15:00:00.000Z"));
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
+  resetNewVersionDetectedForTests();
   visibility = "visible";
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -234,5 +237,87 @@ describe("NewVersionBanner: when it checks", () => {
     await advance(VERSION_CHECK_INTERVAL_MS);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(VERSION_CHECK_INTERVAL_MS).toBe(5 * 60 * 1000);
+  });
+});
+
+describe("NewVersionBanner: survives navigation that remounts it", () => {
+  /** DashboardLayout mounts the banner in two branches: /home and the main shell. */
+  function Shell({ onHome }: { onHome: boolean }) {
+    return onHome ? (
+      <section data-testid="hub">
+        <NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />
+      </section>
+    ) : (
+      <main data-testid="shell">
+        <NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />
+      </main>
+    );
+  }
+
+  it("stays up moving from /home to the rest of the app and back, without re-asking", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ buildId: NEWER }));
+    const view = render(<Shell onHome />);
+    await focusWindow();
+    expect(screen.getByTestId("new-version-banner")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    view.rerender(<Shell onHome={false} />);
+    expect(screen.getByTestId("shell")).toBeTruthy();
+    expect(screen.getByTestId("new-version-banner")).toBeTruthy();
+
+    view.rerender(<Shell onHome />);
+    expect(screen.getByTestId("new-version-banner")).toBeTruthy();
+    await advance(VERSION_CHECK_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fresh mount after an unmount starts out shown", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ buildId: NEWER }));
+    const first = render(<NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />);
+    await focusWindow();
+    first.unmount();
+    expect(screen.queryByTestId("new-version-banner")).toBeNull();
+    render(<NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />);
+    expect(screen.getByTestId("new-version-banner")).toBeTruthy();
+  });
+
+  it("a detection never shows in a dev build (no id)", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ buildId: NEWER }));
+    const first = render(<NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />);
+    await focusWindow();
+    first.unmount();
+    render(<NewVersionBanner buildId="" onReload={vi.fn()} />);
+    expect(screen.queryByTestId("new-version-banner")).toBeNull();
+  });
+});
+
+describe("NewVersionBanner: a check that never answers", () => {
+  it("times out silently, aborts the request, and the next check runs", async () => {
+    let seenSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {});
+    });
+    render(<NewVersionBanner buildId={RUNNING} onReload={vi.fn()} />);
+    await focusWindow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(seenSignal?.aborted).toBe(false);
+
+    await advance(VERSION_CHECK_TIMEOUT_MS - 1);
+    expect(seenSignal?.aborted).toBe(false);
+    await advance(1);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(screen.queryByTestId("new-version-banner")).toBeNull();
+
+    // The hung check no longer holds the lock: the next one runs and answers.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ buildId: NEWER }));
+    await advance(VERSION_CHECK_MIN_GAP_MS);
+    await focusWindow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("new-version-banner")).toBeTruthy();
+  });
+
+  it("the timeout is 10 seconds", () => {
+    expect(VERSION_CHECK_TIMEOUT_MS).toBe(10_000);
   });
 });

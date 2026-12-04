@@ -53,8 +53,12 @@ revalidate cheaply (ETag → 304).
 the build used to fall through `try_files` and return `index.html` with HTTP 200 (HTML
 under a `.js` URL — the browser fails it anyway with a MIME error). It is now a plain
 404. Without this, the immutable header would have been attached to that HTML fallback,
-asking the browser to cache HTML under a JS URL for a year. Only the lazy-loaded
-VoiceLab chunk (staging-only) is affected in practice, and it failed either way.
+asking the browser to cache HTML under a JS URL for a year. In practice this only
+affects the lazily loaded chunks, which an old tab can request after a deploy: the
+VoiceLab page (`App.tsx`, staging-only) and the hygiene `speechSession` chunk, imported
+on demand by `PerioVoiceEntry.tsx` and `NoteDictation.tsx` (both inside try/catch that
+show a notice). They failed either way (HTML under a JS URL is a MIME error); now they
+fail with an honest 404, and the banner offers the reload that fixes it.
 
 **Proof (real Caddy, v2.10.2 release binary, run locally against the built dist):**
 `caddy validate` → *Valid configuration*; `caddy fmt` → no diff. A copy of the Caddyfile
@@ -90,7 +94,14 @@ GET / with If-None-Match: <etag>  → 304
   - every **5 minutes** while the tab is visible (a hidden tab is skipped, and checked the
     moment it is looked at);
   - never with an empty id (dev server, tests);
-  - once it sees a different id it stays true and stops checking.
+  - once it sees a different id it stays true and stops checking. The detection is kept
+    in a **module-level flag** (`lib/appVersion.ts`), not only in component state: the
+    layout mounts the banner in two branches (`/home` and the main shell), so moving
+    between them remounts it, and a remounted banner starts out shown without re-asking.
+    Only a page reload clears the flag.
+  - each check gives up after **10 s** (`AbortController` + timer, raced so a fetch that
+    ignores the signal still cannot hold it open); a timed-out check is silent and the
+    next one runs normally.
   It only reports; it never reloads.
 - `client/src/components/NewVersionBanner.tsx` — calm sky-blue bar, `role="status"`,
   text **"A new version of CareIN is ready. Reload to update."**, a **Reload** button
@@ -115,7 +126,10 @@ Every route renders inside `DashboardLayout` (App.tsx `Router`), so:
 
 New files (no existing test changed):
 
-- `tests/new-version-banner.test.tsx` (12) — shows when version.json differs; hidden when
+- `tests/new-version-banner.test.tsx` (17) — (review round 1 added: stays up moving
+  `/home` → shell → `/home` without re-asking; a fresh mount after unmount starts shown; a
+  detection never shows in a dev build; a hung check is aborted at exactly 10 s, stays
+  silent, and the next check runs and shows the banner; the timeout is 10 s) — shows when version.json differs; hidden when
   equal; silent on rejected fetch / 404 / non-JSON / empty id, and appears on a later good
   check; never checks in dev (`BUILD_ID === ""` under the runner, no fetch on focus or
   timer); Reload calls the handler; default Reload calls `window.location.reload`; never
@@ -142,7 +156,8 @@ Script proof after `pnpm run build`: `dist/public/version.json` =
 | `node --check server.js` | ok |
 | `node --test` | 5669 tests: **5666 pass, 0 fail, 3 skipped** (no flake hit) |
 | new-dashboard `pnpm install --frozen-lockfile` (pnpm 10.4.1) | ok, lockfile untouched |
-| `pnpm run check` | clean |
+| `pnpm run check` | clean (re-run after review round 1: clean) |
+| review round 1: the three banner test files | 30 passed (17 + 9 + 4) |
 | `pnpm run test` | **264 files passed, 50 skipped (314); 3863 tests passed, 288 skipped, 0 failed** |
 | `pnpm run build` | ok; `dist/public/version.json` present |
 

@@ -5,6 +5,8 @@ import {
   VERSION_CHECK_INTERVAL_MS,
   VERSION_CHECK_MIN_GAP_MS,
   fetchPublishedBuildId,
+  isNewVersionDetected,
+  markNewVersionDetected,
 } from "@/lib/appVersion";
 
 /**
@@ -18,11 +20,13 @@ import {
  *     skipped — it is checked the moment it is looked at again);
  *   - never with an empty `buildId` (dev server, tests).
  *
- * Once true it stays true and stops checking. It only ever reports; reloading
- * is the person's decision.
+ * Once true it stays true and stops checking — for the whole page, not just
+ * this component: the detection lives in a module-level flag
+ * (lib/appVersion.ts), so a banner remounted by navigation starts out shown.
+ * It only ever reports; reloading is the person's decision.
  */
 export function useNewVersionAvailable(buildId: string = BUILD_ID): boolean {
-  const [available, setAvailable] = useState(false);
+  const [available, setAvailable] = useState(() => buildId !== "" && isNewVersionDetected());
 
   useEffect(() => {
     if (!buildId || available) return;
@@ -38,7 +42,10 @@ export function useNewVersionAvailable(buildId: string = BUILD_ID): boolean {
       inFlight = true;
       const published = await fetchPublishedBuildId();
       inFlight = false;
-      if (!cancelled && published !== null && published !== buildId) setAvailable(true);
+      if (published !== null && published !== buildId) {
+        markNewVersionDetected();
+        if (!cancelled) setAvailable(true);
+      }
     };
 
     const isHidden = () =>

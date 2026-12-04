@@ -37,22 +37,69 @@ export const VERSION_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 export const VERSION_CHECK_MIN_GAP_MS = 30 * 1000;
 
 /**
+ * A check that has not answered by now is given up (silently) so the next one
+ * can run — a request that never settles must not stop the checking for good.
+ */
+export const VERSION_CHECK_TIMEOUT_MS = 10 * 1000;
+
+/**
  * The build id the server is publishing right now, or null when it cannot be
- * read (offline, not found, not JSON, no id). Never throws.
+ * read (offline, not found, not JSON, no id, or no answer within
+ * VERSION_CHECK_TIMEOUT_MS). Never throws.
  */
 export async function fetchPublishedBuildId(): Promise<string | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, VERSION_CHECK_TIMEOUT_MS);
+  });
+  const read = (async (): Promise<string | null> => {
+    try {
+      const res = await globalThis.fetch(VERSION_URL, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const body: unknown = await res.json();
+      if (!body || typeof body !== "object" || !("buildId" in body)) return null;
+      const id: unknown = (body as { buildId: unknown }).buildId;
+      return typeof id === "string" && id.trim() !== "" ? id : null;
+    } catch {
+      return null;
+    }
+  })();
+  // Race the read against the timer as well as aborting it: a fetch that
+  // ignores the signal still cannot hold the check open.
   try {
-    const res = await globalThis.fetch(VERSION_URL, {
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) return null;
-    const body: unknown = await res.json();
-    if (!body || typeof body !== "object" || !("buildId" in body)) return null;
-    const id: unknown = (body as { buildId: unknown }).buildId;
-    return typeof id === "string" && id.trim() !== "" ? id : null;
-  } catch {
-    return null;
+    return await Promise.race([read, timedOut]);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/**
+ * "A new version was detected" — kept for the life of the page, not of one
+ * component. DashboardLayout mounts the banner in more than one branch (the
+ * module hub and the main shell), so moving between them remounts it; this
+ * flag is what keeps the banner up across that navigation. Only a reload
+ * clears it, which is exactly when it stops being true.
+ */
+let newVersionDetected = false;
+
+export function isNewVersionDetected(): boolean {
+  return newVersionDetected;
+}
+
+export function markNewVersionDetected(): void {
+  newVersionDetected = true;
+}
+
+/** Tests only: forget a detection between test cases. */
+export function resetNewVersionDetectedForTests(): void {
+  newVersionDetected = false;
 }
