@@ -13,7 +13,10 @@
  *                       for and that is not the A: line's own (STE, HTE,
  *                       Doctor); remove it; rename the label the NOTE prints.
  *                       A cleared label is REMOVED (the built-in label prints),
- *                       never saved as "". Its CHOICES stay CareIN's (TE-3b).
+ *                       never saved as "". TE-3b: edit its CHOICES —
+ *                       rename, add, remove, reorder — or go back to CareIN's
+ *                       (removes `options`). Not a typed fill-in's (it has
+ *                       none), and single- vs multi-pick stays CareIN's.
  *   Typed boxes (free)  TE-3a: add one the template does not already PRINT
  *                       (the same rule templateProblems uses: the S: line
  *                       prints the chief complaint, an A: line with findings
@@ -39,16 +42,25 @@
  * builds a line field by field: an edit is `{ ...line, [field]: value }`, so a
  * field it does not name cannot be lost.
  *
+ * TE-3b: a typed label is tidied as she leaves the field (cleanLabel: no
+ * surrounding spaces, no trailing colon), and a choice is trimmed. tidyLines
+ * applies the same tidy-up to the whole draft before problems are worked out
+ * and before a save, so the label rules the server checks at save time
+ * (templateSaveProblems) never refuse what the screen would have tidied.
+ *
  * THE SERVER IS THE GATE. These rules only decide what the screen offers. The
- * server runs the same schema and templateProblems on every save and refuses
- * by name; the screen shows that refusal verbatim.
+ * server runs the same schema, templateProblems and templateSaveProblems on
+ * every save and refuses by name; the screen shows that refusal verbatim.
  */
 import {
   NoteTemplateLinesSchema,
   SMART_BLOCKS,
   SMART_BLOCK_LABELS,
   ASSESSMENT_CONTROLS,
+  NOTE_CONTROL_OPTIONS_MAX,
+  cleanLabel,
   templateProblems,
+  templateSaveProblems,
   type SmartBlock,
 } from "@shared/hyg/noteTemplateData";
 import {
@@ -140,9 +152,10 @@ export function describeLine(line: NoteLine, lines?: readonly NoteLine[]): LineD
         kind: "control",
         title: `Fill-in: ${line.label ?? NOTE_CONTROLS[line.id].label}`,
         locked: false,
+        // TE-3b: a picked fill-in's choices are editable, so only a typed one has a reason.
         lockReason: PROMPT_ONLY_CONTROLS.has(line.id)
           ? "Typed, not picked: she types what to print. That cannot be changed here."
-          : "Its choices are CareIN's and cannot be changed here.",
+          : null,
         removable: true,
       };
     case "free": {
@@ -238,7 +251,10 @@ export function setWording(line: NoteLine, key: WordingKey, value: string): Note
       if (key !== "label") return line;
       // Cleared (or only spaces): the label property is REMOVED, so the
       // built-in label prints — never saved as "" (which the schema refuses).
-      if (value.trim() === "") return { t: "control", id: line.id };
+      // TE-3b: the fill-in's own choices, if any, are kept.
+      if (value.trim() === "") {
+        return line.options !== undefined ? { t: "control", id: line.id, options: line.options } : { t: "control", id: line.id };
+      }
       return { ...line, label: value };
     }
     case "free":
@@ -247,6 +263,84 @@ export function setWording(line: NoteLine, key: WordingKey, value: string): Note
     default:
       return line;
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TE-3b: a fill-in's choices
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Whether the editor offers choice editing on this line: a picked fill-in with built-in choices. */
+export function choicesEditable(line: NoteLine): line is Extract<NoteLine, { t: "control" }> {
+  return line.t === "control" && !PROMPT_ONLY_CONTROLS.has(line.id) && NOTE_CONTROLS[line.id].options.length > 0;
+}
+
+/** The choices this fill-in offers now: its own, else CareIN's. [] for anything else. */
+export function choicesOf(line: NoteLine): readonly string[] {
+  if (line.t !== "control") return [];
+  return line.options ?? NOTE_CONTROLS[line.id].options;
+}
+
+/** Whether the fill-in uses the office's own choices (it carries `options`). */
+export function hasOwnChoices(line: NoteLine): boolean {
+  return line.t === "control" && line.options !== undefined;
+}
+
+/** The fill-in with these choices as its own. Not a choice-editable line: unchanged. */
+export function setChoices(line: NoteLine, choices: readonly string[]): NoteLine {
+  if (!choicesEditable(line)) return line;
+  return { ...line, options: [...choices] };
+}
+
+/** "Use CareIN's choices": the fill-in WITHOUT `options`, every other field kept. */
+export function withCareInChoices(line: NoteLine): NoteLine {
+  if (line.t !== "control" || line.options === undefined) return line;
+  return line.label !== undefined ? { t: "control", id: line.id, label: line.label } : { t: "control", id: line.id };
+}
+
+export function renameChoice(line: NoteLine, at: number, value: string): NoteLine {
+  const list = [...choicesOf(line)];
+  if (at < 0 || at >= list.length) return line;
+  list[at] = value;
+  return setChoices(line, list);
+}
+
+/** A new, empty choice at the end (an empty one is a problem until she types it). */
+export function addChoice(line: NoteLine): NoteLine {
+  const list = choicesOf(line);
+  if (list.length >= NOTE_CONTROL_OPTIONS_MAX) return line;
+  return setChoices(line, [...list, ""]);
+}
+
+export function removeChoice(line: NoteLine, at: number): NoteLine {
+  const list = choicesOf(line);
+  if (at < 0 || at >= list.length) return line;
+  return setChoices(line, list.filter((_, i) => i !== at));
+}
+
+export function moveChoice(line: NoteLine, from: number, to: number): NoteLine {
+  const list = choicesOf(line);
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return line;
+  return setChoices(line, moveLine(list, from, to));
+}
+
+/**
+ * The draft as it will be saved: every typed label tidied (cleanLabel; a
+ * fill-in's that tidies to nothing is REMOVED, as setWording does) and every
+ * choice trimmed. Lines it does not touch are returned as the same objects.
+ */
+export function tidyLines(lines: readonly NoteLine[]): NoteLine[] {
+  return lines.map((l) => {
+    if (l.t === "control") {
+      let next: NoteLine = l;
+      if (l.label !== undefined && cleanLabel(l.label) !== l.label) next = setWording(next, "label", cleanLabel(l.label));
+      if (next.t === "control" && next.options !== undefined && next.options.some((o) => o.trim() !== o)) {
+        next = { ...next, options: next.options.map((o) => o.trim()) };
+      }
+      return next;
+    }
+    if ((l.t === "free" || l.t === "doneAreas") && cleanLabel(l.label) !== l.label) return { ...l, label: cleanLabel(l.label) };
+    return l;
+  });
 }
 
 /** The lines with the one at `from` moved to `to`. Out of range is a no-op. */
@@ -349,9 +443,10 @@ export function insertCatalogueLine(
 
 /**
  * The problems with a draft, in plain words, against the SAME rules the server
- * runs: NoteTemplateLinesSchema (which includes plainOneLineProblem on every
- * wording field) and templateProblems. Each is placed beside the line that
- * causes it when one can be named; the rest are `general`.
+ * runs on a save: NoteTemplateLinesSchema (which includes plainOneLineProblem
+ * on every wording field and every choice), templateProblems and (TE-3b)
+ * templateSaveProblems. Each is placed beside the line that causes it when one
+ * can be named; the rest are `general`. The page passes tidyLines(draft).
  */
 export interface DraftProblems {
   /** Line index → its problems. */
@@ -388,15 +483,27 @@ export function draftProblems(visitType: VisitType, lines: readonly NoteLine[]):
         const line = lines[at];
         // The schema's own blank-wording rule, said for a typed box's label.
         const blankLabel = line?.t === "free" && issue.path[1] === "label" && line.label.trim() === "";
-        add(at, blankLabel ? "A typed box needs a label: it prints before what she types." : issue.message);
+        // TE-3b: a problem with one choice names which choice.
+        const choice = issue.path[1] === "options" && typeof issue.path[2] === "number" ? issue.path[2] + 1 : null;
+        add(
+          at,
+          blankLabel
+            ? "A typed box needs a label: it prints before what she types."
+            : choice !== null
+              ? `Choice ${choice}: ${issue.message}`
+              : issue.message,
+        );
       } else if (!general.includes(issue.message)) general.push(issue.message);
     }
     return { byLine, general, ok: false };
   }
 
-  for (const p of templateProblems(visitType, parsed.data)) {
+  for (const p of [...templateProblems(visitType, parsed.data), ...templateSaveProblems(visitType, parsed.data)]) {
     const targets: number[] = [];
-    if (p.code === "SMART_BLOCK_DUPLICATED" || p.code === "SMART_BLOCK_LOGIC_CHANGED" || p.code === "SMART_BLOCK_ADDED") {
+    if (p.lines !== undefined) {
+      // TE-3b: the rule named its lines (CONTROL_OPTIONS_NOT_ALLOWED and the label rules).
+      targets.push(...p.lines.filter((i) => i >= 0 && i < lines.length));
+    } else if (p.code === "SMART_BLOCK_DUPLICATED" || p.code === "SMART_BLOCK_LOGIC_CHANGED" || p.code === "SMART_BLOCK_ADDED") {
       const block = blockNamedIn(p.message);
       lines.forEach((l, i) => {
         if (block && l.t === block) targets.push(i);
