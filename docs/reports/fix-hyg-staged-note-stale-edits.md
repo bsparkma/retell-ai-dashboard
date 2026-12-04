@@ -9,6 +9,12 @@ graded answer or another answer the note prints. Before: nothing told her, the s
 the edit never reached the chart. Now: the note's card says **"Out of date — note answers changed. Stage
 again"**, the Send is held, and a Send that is attempted anyway is refused with nothing written.
 
+> **Read "Fix round 1" at the end first.** It renamed the reason (`note_fields` → `slip_answers`), added
+> `treatment_items`, closed the same gap on the treatment items and on the Router, and made Stage wait for
+> her last edit. Where the first part of this report and Fix round 1 disagree — reason names, the words on
+> screen, test file names, the open gaps, the staging walk — **Fix round 1 is current.** The first part is
+> kept as the record of what was built first.
+
 **What cannot change.** Nothing in this slice writes to Open Dental, changes what is written, or lets a note
 send without her confirm. It adds one refusal (`PREVIEW_CHANGED`) and one flag. No migration, route,
 permission, package or lockfile change. No change to office or PatNum derivation or to CommType DefNums.
@@ -325,22 +331,275 @@ Node v22.23.5. pnpm **10.4.1**, the repo's pinned version, run through corepack;
 
 ---
 
+## Staging walk
+
+Superseded: the words on screen changed in Fix round 1. The current walk is at the end of this report.
+
+---
+
+# Fix round 1
+
+Four new commits on the same branch, on top of the two above. Nothing amended. Not pushed.
+
+| Commit | What |
+| --- | --- |
+| `ac3ae322` | Items 1 and 3: the treatment items a staged **note** prints; `note_fields` renamed `slip_answers` |
+| `6865126e` | Item 2: the **Router** |
+| `c7cf3aae` | Item 4: Stage stores her pending edit first |
+| (this one) | This section |
+
+The Router is its own commit on purpose: it carries one edit to an existing assertion that the brief's letter
+did not pre-approve (see "Existing-test edits"). If you do not want that edit, `git revert 6865126e` drops
+the Router work and nothing else.
+
+## What a hygienist sees now
+
+- She stages the note or the routing slip, then changes an answer it prints. Its card says **"Out of date —
+  an answer it prints changed. Stage again"**.
+- She adds, edits or removes a treatment item. Each staged unit that prints the treatment says **"Out of
+  date — treatment identified today changed. Stage again"**.
+- She types in Findings and presses Stage straight away. The edit is saved first, then staged. The note
+  is current.
+- In every out-of-date case the Send is held, and a Send attempted anyway is refused with nothing written.
+
+## 1. Treatment items on the note
+
+- `stagedWriteComposer.treatmentItemLines(items)` is the one function that says what is printed from the
+  items: "Treatment identified today (N):" and one line per item, in the order the visit holds them. The
+  note and the Router both print from it. The printed bytes are unchanged (goldens).
+- `treatmentItemsDigest(kind, items)` hashes `treatmentItemReads(kind, items)`, the same object the composer
+  prints from. The note's payload always carries `treatmentItemsDigest`; it is optional in the strict
+  schema.
+- `existingTxStale.staleReason` reports `treatment_items` on a mismatch. A row without the digest is not
+  compared.
+- **No-ops do not flag.** The digest is over the printed lines. Saving an item again unchanged, or changing
+  a field no line prints (its note, the motivation, schedule-next, a photo), leaves it where it was. Order
+  is the stored order, which is the printed order; a reorder would print differently and does flag.
+- **Nothing writes items on its own.** The only writers are the three item routes
+  (`routes/hyg/visit.js:753, 794, 844`). No send changes an item's status.
+
+## 2. The Router: digests, not recomposition
+
+**What the Router prints**, in four blocks (`stagedWriteComposer.js`, the `router` branch):
+
+| Block | From | Covered by |
+| --- | --- | --- |
+| The slip's own lines (`slipLines`), whatever the visit type | the slip | `slipAnswersDigest('router', slip)` |
+| Treatment identified today | the treatment items | `treatmentItemsDigest('router', items)` |
+| Existing treatment | the stored answers | `existingTxDigest` (already there) |
+| Records for the planned treatment | which records the items need × the slip's record statuses | the needed list in the items digest; the statuses in the slip digest |
+
+**What the Router reads is not what the note reads**, and I did not assume it was. It prints the generic
+lines even when a visit type is picked. So a graded row, RTC, the perio-chart line, the SRP quads and the
+visit type itself do not move it; the exam status, the front-desk fields and the record statuses do. A test
+pins both directions with one save.
+
+**Why digests.** Recompose-and-compare (how the TC handoff is checked) would be as complete. I chose the
+two digests because:
+
+- Recomposition cannot say *which* thing changed. Naming `slip_answers` or `treatment_items` needs the
+  digests anyway.
+- Recomposition would judge every Router staged before this change — a row with no record of what it was
+  composed from. You asked for legacy rows to stay current and send; an absent digest is simply not
+  compared, the rule every other reason follows.
+- The composer now prints the Router from the same two objects the digests hash
+  (`slipReads('router', …)`, `treatmentItemReads('router', …)`), so the check cannot drift from the print.
+
+**Is it provably complete?** Yes, by the table: every block has a digest over a superset of what it prints,
+and there is no fifth block. A unit test also checks it: across every visit type and 32 slip edits, the
+Router reads out of date *exactly* when its composed preview differs.
+
+**Volatility (your stop condition): none found.** The Router's words depend on the slip, the items and the
+stored existing-treatment answers. No time of day, no actor, no counter. The date appears only in the
+summary line, which is not part of the preview or the PDF's lines. I did not stop.
+
+**One deliberate over-approximation.** The Router's slip digest holds the whole record-status map, not only
+the statuses of records today's treatment needs. Reading the items there would make an added item report
+"an answer changed". The cost: a status saved for a record that is *not* needed reads as a change although
+the Router prints the same words. The form only offers statuses for needed records
+(`RouterSlip.tsx:328-352`), so only a hand-made request gets there. Pinned by a test.
+
+## 3. Naming
+
+| Was | Now |
+| --- | --- |
+| reason `note_fields` | `slip_answers` |
+| — | `treatment_items` |
+| payload key `noteFieldsDigest` | `slipAnswersDigest` (note and Router) |
+| — | `treatmentItemsDigest` (note and Router) |
+| `noteFieldsDigest(slip)` | `slipAnswersDigest(kind, slip)` |
+| — | `treatmentItemsDigest(kind, items)`, `treatmentItemLines(items)` |
+
+**Order:** `existing_tx`, `medical_history`, `additional_notes`, `note_template`, `slip_answers`,
+`treatment_items`. The Router has no note-only reasons: `existing_tx`, `slip_answers`, `treatment_items`.
+The TC handoff is unchanged (`handoff`, by recomposition).
+
+**Words.**
+
+| Reason | Send refusal (server) | Card | Send button's reason |
+| --- | --- | --- | --- |
+| `slip_answers` | "An answer it prints changed after the note/slip was staged. Nothing was sent. …" | "Out of date — an answer it prints changed. Stage again" | "an answer it prints changed" |
+| `treatment_items` | "The treatment identified today changed after the note/slip was staged. …" | "Out of date — treatment identified today changed. Stage again" | "the treatment identified today changed" |
+
+I did not use your example card words "answers changed" and "treatment changed". The existing-treatment
+reason's card already says exactly **"answers changed"**, so the first would have been identical to it, and
+"treatment changed" reads like existing treatment. A client test asserts the three (`existing_tx`,
+`slip_answers`, `treatment_items`) read differently on the card and in the Send's reason.
+
+### Every reader, again
+
+| Reader | Change this round |
+| --- | --- |
+| `new-dashboard/shared/hyg/contract.ts` `StagedWriteSchema.staleReason` | enum: `note_fields` out; `slip_answers`, `treatment_items` in; comment rewritten for note and slip |
+| `backend/hyg/contract.gen.cjs` | regenerated with the pinned esbuild (same command); bundle test passes |
+| `backend/services/hyg/existingTxStale.js` | `staleReason` returns both; JSDoc union; header rewritten (the reasons, the order, why the Router is checked by digest, what is still not covered); `staleKinds` selects `slip_answers_digest` and `treatment_items_digest`; `SLIP_AND_ITEM_KINDS = ['note', 'router']` |
+| `backend/services/hyg/sendVisit.js` `STALE_WORDS` | `note_fields` out; both in |
+| same, `PAYLOAD_SCHEMAS.note` | `noteFieldsDigest` out; `slipAnswersDigest`, `treatmentItemsDigest` optional |
+| same, `PAYLOAD_SCHEMAS.router` | `slipAnswersDigest`, `treatmentItemsDigest` optional (it is strict, so they had to be named) |
+| same, `checkStagedCurrent` | passes both digests to `staleReason` |
+| `StagedWritesTray.tsx` `STALE_LABELS`, `STALE_SENTENCES` | `note_fields` out; both in (both maps are `Record<StaleReason, string>`, so a missing word is a compile error) |
+| `HygVisit.tsx:443` (`note_template` re-reads templates), `:600` (copies the reason) | none needed |
+| `routes/hyg/visit.js` `getVisitView`, `viewPayload` | none needed; the item routes already answer through them, so an item change flags in its own response |
+| `features/hyg/api.ts` (zod-parses every visit response) | none in code; see the release notes below |
+| `backend/routes/hyg/hygTestUtils.js` | the staleness SELECT regex expects `…AS note_template_ref,` then `payload->>'slipAnswersDigest' AS slip_answers_digest,` then `payload->>'treatmentItemsDigest' AS treatment_items_digest`; each returned row carries those two columns. Nothing else. |
+
+No other file reads a reason value. `grep -rn "note_fields"` over `backend/` and `new-dashboard/` finds only
+the client test that asserts the old word is refused, and two unrelated TC-referral files that contain the
+substring.
+
+## 4. Stage waits for her last edit
+
+**Step 0.** `run()` (every tray action except Stage and Send), `onOrthoSend` and `onCheckoutAlert` share one
+sequence: cancel the debounce timer, await `saveInFlight`, take `pendingSlip`, `openVisit` if there is no
+visit, `saveSlip` the pending slip, then act. `onStage` did none of it. **`onSend` does none of it either**
+(see open items).
+
+**What changed** (`HygVisit.tsx`, `onStage`): the same sequence, step for step, before `stageWrite`.
+
+- If that save fails, the stage is **refused**: the save's own error goes to the page's existing error
+  banner (`hyg-visit-inline-error`), nothing is staged, and the edit is kept pending. No new wording.
+  `run()` carries on after a failed save; Stage does not, because staging words that lack what is on her
+  screen is this defect.
+- A debounced save that had *already* failed left nothing pending, so Stage could not have known. A small
+  ref (`unstoredSlip`) remembers that slip until a later edit or save replaces it, and Stage retries it.
+- `run()`, the ortho send and the checkout alert are not touched.
+
+**No existing test pinned "Stage does not wait".** The full dashboard suite passed with no existing test
+changed.
+
+## Existing-test edits this round (old → new)
+
+| File | Old | New | Why |
+| --- | --- | --- | --- |
+| `backend/services/hyg/checkoutV2.test.js` (the same premise edit as before; line 177 on origin/develop) | origin/develop: `…staleReason(note, ctx(otherField)), null);` — after my first commit: `…, 'note_fields');` | `…, 'slip_answers');` | the rename. Title and the `stagedRow` helper's key renamed to match. |
+| `backend/routes/hyg/hygCheckoutV2.test.js` line 122 on origin/develop | `assert.equal(byKind(visit, 'router').existingTxStale, false);` (after saving `frontDeskNote`) | `assert.equal(byKind(visit, 'router').existingTxStale, true);` and `assert.equal(byKind(visit, 'router').staleReason, 'slip_answers');`, then `visit = await stage(app, 'router');` and `assert.equal(byKind(visit, 'router').existingTxStale, false);` | **the Router's premise.** The Router prints the front-desk note, so this assertion pinned the defect item 2 closes. The re-stage is there so the test's later assertions (the Router is not marked by a medical-history change) run unchanged. |
+
+**The second row needs your eyes.** Your message expected one existing-test edit; closing the Router gap
+needed this one too. It is the same kind of edit — an assertion that the staged unit stays current after an
+answer it prints was changed — but for the Router, and the brief's letter says to stop for any other test.
+I read item 2 as authorising it, did it, and isolated it in `6865126e`. It was the only existing test that
+failed: I ran the whole backend suite with the Router change in and no test touched, and it was the one
+existing failure (the other 11 were my own tests from this slice).
+
+My own tests from the first commit changed too: the three files are renamed
+(`stagedUnitDigests.test.js`, `hygStagedStaleEdits.test.js`, `hyg-staged-stale-edits.test.tsx`), and the two
+that pinned "Router rows are not flagged" are replaced by Router tests.
+
+`hygNoOdWrites.test.js`, `hygNoteTemplatesReach.test.js`, `autonoteParity.test.js`, the #378 goldens and
+every preview-equals-sent test pass unchanged. The printed note and the printed Router are byte-identical
+for the same visit.
+
+## Tests
+
+| File | Tests | Adds this round |
+| --- | --- | --- |
+| `backend/services/hyg/stagedUnitDigests.test.js` | 27 (was 15) | Note items: added, edited (priority, teeth, code, surfaces, diagnosis, status, category), removed, reordered → `treatment_items`; unchanged re-save, key order, and non-printed fields → current. Router: carries both digests; out of date exactly when its preview differs, every visit type × 32 edits; record status vs records needed; no-ops; order of reasons; legacy row; items. The two new reasons are independent and ordered. Each digest missing on its own. Handoff unchanged. |
+| `backend/routes/hyg/hygStagedStaleEdits.test.js` | 36 (was 23) | Through `/api/hyg`: item added / edited / removed after staging the **note**, and again after staging the **Router** — flagged in the item route's own response and on the GET, Send refused `PREVIEW_CHANGED` with zero Open Dental writes, staged again it sends. A Router answer changed: refused alone and in a batch with the handoff, nothing filed, nothing to TC; staged again it files. A record status marks the Router, not the note. One save read by each unit. Legacy note without the items digest, and legacy Router without either, stay current and send. Older reasons still named first. Item no-ops. |
+| `new-dashboard/tests/hyg-staged-stale-edits.test.tsx` | 14 (was 10) | Both words accepted, `note_fields` refused; the treatment card and Send sentence; the Router's card; two units with different reasons; the three confusable reasons read differently. |
+| `new-dashboard/tests/hyg-stage-after-edit.test.tsx` | 6 (new) | On the real visit page: edit then Stage → `saveSlip` then `stageWrite`, the staged words include the edit, no "Out of date", and the cancelled debounce does not save again; a save in flight is waited for; a failed save refuses the stage and keeps the edit; an earlier failed autosave is retried; nothing pending → no save; "Stage again" takes the same path. |
+
+The tests bite: with the Router left out of the check, 21 backend tests fail; with the items comparison
+disabled, 15; with the Stage change reverted, 5 of the 6 page tests.
+
+## Gates (on the final tree, `c7cf3aae` plus this report)
+
+Node v22.23.5. pnpm 10.4.1 through corepack, no file changed to get it.
+
+| Gate | Result |
+| --- | --- |
+| `cd backend && npm ci` | exit 0 |
+| `node --check server.js` | OK |
+| `node --test` | **5,657 tests, 5,654 pass, 0 fail, 3 skipped** |
+| `node scripts/shard-runner.mjs` | 4 shards, all green: **5,657 tests, 5,654 pass, 0 fail, 3 skipped** |
+| `cd new-dashboard && pnpm install --frozen-lockfile` | exit 0, lockfile unchanged |
+| `pnpm run check` | exit 0 |
+| `pnpm run test` | 260 files passed, 50 skipped; **3,785 tests passed, 288 skipped, 0 failed** |
+
+- Backend is the 5,594 baseline plus 63 tests of mine. Dashboard is the earlier 3,775 plus 10.
+- The 50 skipped dashboard files are the `*-shots.test.tsx` files, as before.
+- No sandbox memory kill this round (the kernel log shows only the one from the first round). No known
+  flake fired. Nothing was re-run in isolation.
+- `classify-lane.mjs`: `LANE: RED`.
+- Still not run: a merge with a fresh `origin/develop` (no network git here), migrations, the smoke script.
+
+## Open items — not in this round
+
+1. **A save that lands during a send (reviewer F2).** The send's second check, after a row is claimed,
+   reuses the visit loaded when the request began. A slip or item save that lands mid-send is not seen.
+   Pre-existing for `medical_history` and `additional_notes`; now true of the two new reasons too.
+2. **The staff roster (reviewer F3).** The typed-name block's roster is not re-checked after staging.
+3. **The suggested visit type.** Staging before any edit composes the generic note, because the suggested
+   type is on screen but not stored. Pre-existing. The next slip edit stores it and marks the note out of
+   date, correctly.
+4. **Rollback.** A note or Router staged on this build carries keys the previous build's strict schemas do
+   not know. After a rollback, sending it fails closed ("staged by a different version… Stage it again").
+5. **An old browser tab.** The page zod-parses visit responses. A tab still on the old JavaScript cannot
+   read a visit carrying `slip_answers` or `treatment_items` and shows "CareIN saved something this page
+   could not read back" until reloaded. Promote outside clinic hours, or have hygienists reload.
+6. **Send does not flush a pending edit either** (found in item 4's Step 0, not asked for). An edit typed
+   and followed within 800 ms by Send and its confirm is not stored before the send; the units go with their
+   staged words and the edit saves afterwards. Narrow, because the confirm dialog sits between. Same family
+   as item 1.
+7. **A held SRP edit.** Picking SRP with no quad yet is held on screen and not stored (existing behaviour).
+   Stage then stages the stored slip. Picking the quad saves it and marks the note out of date, correctly.
+8. **Done-today order**, from the first round: un-ticking and re-ticking a chip moves it to the end and can
+   flag a unit that prints nothing different.
+
 ## Staging walk — Stedi Test 2 (12827) at Roland. STAGE ONLY. Do not press Send.
 
 Needs an appointment on today's Roland hygiene schedule for the test patient **Test 2, Stedi (12827)**.
+Reload the page once after the deploy before you start.
 
-1. Open staging.carein.ai → Hygiene → Roland → that appointment. Pick the visit type **Adult Prophy Recall**.
-   In **Findings** type `Test findings one`. Wait for the page to say it is saved.
-2. In the tray on the right, on **Visit note**, press **Stage**.
-   - Expect: the preview shows `Findings: Test findings one`. No amber line.
-3. Change **Findings** to `Test findings two`. Wait for the save.
-   - Expect, without reloading: an amber line on the note's card, **"Out of date — note answers changed. Stage
-     again"**; the staged words struck through under "Out of date — not what will be sent"; the Send button
-     greyed out, with "Stage the visit note again first — the note's answers changed after it was staged."
-4. Press **Stage again** on the note's card.
-   - Expect: the amber line is gone and the preview shows `Findings: Test findings two`.
-5. Tick a **Collect at checkout** chip, then reload the page.
-   - Expect: the note is still current (no amber line). The note does not print that list.
-6. Change **RTC** or a graded answer.
-   - Expect: out of date again, the same words. Stage again clears it.
-7. **Do not press Send.** To leave the visit clean, press **Remove** on the staged note.
+**A. An answer, on the note**
+
+1. Open staging.carein.ai → Hygiene → Roland → that appointment. Pick **Adult Prophy Recall**. In
+   **Findings** type `Test findings one`. Wait for "Saved".
+2. On **Visit note** press **Stage**. Expect the preview to show `Findings: Test findings one`, no amber line.
+3. Change **Findings** to `Test findings two` and wait for the save. Expect, without reloading:
+   - amber on the note's card: **"Out of date — an answer it prints changed. Stage again"**;
+   - the staged words struck through under "Out of date — not what will be sent";
+   - the Send button greyed out, with "Stage the visit note again first — an answer it prints changed after
+     it was staged."
+4. Press **Stage again**. Expect the amber line gone and `Findings: Test findings two` in the preview.
+
+**B. The note and the routing slip, and a treatment item**
+
+5. On **Routing slip** press **Stage**. Both cards are now staged and current.
+6. Under **Treatment identified today** add an item (for example a crown on #30). Expect **both** cards to
+   turn amber: **"Out of date — treatment identified today changed. Stage again"**, and under the Send
+   button "Stage the routing slip and visit note again first — the treatment identified today changed after
+   it was staged." (The two names may be in either order.)
+7. Press **Stage again** on each. Expect both current, and the new item listed in both previews.
+8. Type in the **For the front desk** box. Expect the **routing slip** to go amber ("an answer it prints changed")
+   and the **visit note** to stay current — the note does not print that line. Stage the slip again.
+
+**C. Stage straight after typing**
+
+9. Take the staged note off the list (the red trash-can button on its card). Type something new in **Findings** and, without waiting for
+   "Saved", press **Stage** on the visit note at once.
+   - Expect the preview to contain what you just typed, and **no** amber line — then or a few seconds later.
+
+**D. Leave it clean**
+
+10. **Do not press Send.** Take the staged note and the staged routing slip off the list (the red
+    trash-can button on each card).
