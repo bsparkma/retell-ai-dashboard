@@ -944,21 +944,60 @@ export default function HygVisit() {
     }
   }, [office, aptNum, adopt]);
 
+  /** Is there a slip edit the server does not hold yet — pending, in flight, or failed to store? */
+  const slipWaiting = useCallback(
+    () =>
+      saveTimer.current !== null ||
+      saveInFlight.current !== null ||
+      pendingSlip.current !== null ||
+      unstoredSlip.current !== null,
+    [],
+  );
+
+  /**
+   * STORE HER LAST EDIT, NOW — the order run(), the ortho send and the checkout
+   * alert use, step for step: cancel the debounce, wait for a save in flight,
+   * store the pending slip. Shared by Stage and Send, the two actions that put
+   * the STORED slip's words in front of her (or in a chart).
+   *
+   * Also an autosave that already failed: it left nothing pending, and what is
+   * on her screen never reached the server.
+   *
+   * UNLIKE run(), A SAVE THAT FAILS IS A REFUSAL (`failed`). run() carries on
+   * because its actions do not read the slip; staging and sending do nothing
+   * else. The save's own error is shown (the page's banner), and the edit stays
+   * pending for the next save or action.
+   *
+   * @returns `failed` when the save failed; otherwise whether anything was stored.
+   */
+  const storePendingSlip = useCallback(async (): Promise<"nothing" | "stored" | "failed"> => {
+    if (!isOfficeId(office) || !page) return "nothing";
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    if (saveInFlight.current) await saveInFlight.current;
+    const unsaved = pendingSlip.current ?? unstoredSlip.current;
+    pendingSlip.current = null;
+    if (!page.visit) await openVisit(office, aptNum, date);
+    if (!unsaved) return "nothing";
+    try {
+      adopt(await saveSlip(office, aptNum, unsaved));
+      unstoredSlip.current = null;
+      return "stored";
+    } catch (err) {
+      // Kept for the next save or action — unless she has typed since.
+      if (pendingSlip.current === null) pendingSlip.current = unsaved;
+      if (err instanceof HygApiError) setError(err);
+      return "failed";
+    }
+  }, [office, aptNum, date, page, adopt]);
+
   /**
    * Stage one unit — AFTER her last edit is stored.
    *
-   * The server composes the staged words from the STORED slip. So a slip edit
-   * whose debounced save has not fired is stored FIRST, and one in flight is
-   * waited for — the order run(), the ortho send and the checkout alert use,
-   * step for step. Without it, typing in Findings and pressing Stage straight
-   * away staged the OLD words, and the queued save then flipped the fresh note
-   * to "Out of date" a moment later.
-   *
-   * UNLIKE run(), A SAVE THAT FAILS REFUSES THE STAGE. run() carries on because
-   * its actions do not read the slip; staging does nothing else. Staging words
-   * that lack what is on her screen would be the defect again, so the save's
-   * own error is shown (the page's banner), the edit stays pending for the next
-   * save or action, and nothing is staged.
+   * The server composes the staged words from the STORED slip. Without
+   * storePendingSlip, typing in Findings and pressing Stage straight away
+   * staged the OLD words, and the queued save then flipped the fresh note to
+   * "Out of date" a moment later. A save that fails stages nothing.
    */
   const onStage = useCallback(
     async (kind: StagedWriteKind) => {
@@ -966,24 +1005,7 @@ export default function HygVisit() {
       setBusy(true);
       setRefusal(null);
       try {
-        if (saveTimer.current) clearTimeout(saveTimer.current);
-        saveTimer.current = null;
-        if (saveInFlight.current) await saveInFlight.current;
-        // Also an autosave that already failed: it left nothing pending.
-        const unsaved = pendingSlip.current ?? unstoredSlip.current;
-        pendingSlip.current = null;
-        if (!page.visit) await openVisit(office, aptNum, date);
-        if (unsaved) {
-          try {
-            adopt(await saveSlip(office, aptNum, unsaved));
-            unstoredSlip.current = null;
-          } catch (err) {
-            // Kept for the next save or action — unless she has typed since.
-            if (pendingSlip.current === null) pendingSlip.current = unsaved;
-            if (err instanceof HygApiError) setError(err);
-            return;
-          }
-        }
+        if ((await storePendingSlip()) === "failed") return;
         adopt(await stageWrite(office, aptNum, kind));
       } catch (err) {
         // A refusal to stage is about the CONTENT — there is nothing of that
@@ -998,8 +1020,27 @@ export default function HygVisit() {
         setBusy(false);
       }
     },
-    [office, aptNum, date, page, adopt],
+    [office, aptNum, page, adopt, storePendingSlip],
   );
+
+  /**
+   * SEND, PRESSED — before the confirm opens. Her last edit is stored first, so
+   * that if it makes a staged unit out of date she sees "Out of date" on its
+   * card (the tray reads the server's flags and then does not open the confirm)
+   * instead of a confirm for words that no longer match the visit.
+   *
+   * With nothing waiting this answers `true` AT ONCE, not as a promise: an
+   * untouched page opens the confirm in the same tick it always did. A save
+   * that fails answers `false` — no confirm, the page's banner, nothing sent.
+   */
+  const onBeforeSend = useCallback((): boolean | Promise<boolean> => {
+    if (!slipWaiting()) return true;
+    setBusy(true);
+    setRefusal(null);
+    return storePendingSlip()
+      .then((stored) => stored !== "failed")
+      .finally(() => setBusy(false));
+  }, [slipWaiting, storePendingSlip]);
 
   /**
    * Send the confirmed writes.
@@ -1016,6 +1057,12 @@ export default function HygVisit() {
       setRefusal(null);
       let perioContinues = false;
       try {
+        // AGAIN AT THE CONFIRM: an edit that landed while the dialog was open
+        // (dictation can) is stored before the send, and a save that fails
+        // sends nothing. Nothing waiting — the usual case — skips this whole
+        // step. Whether a stored edit made a confirmed unit out of date is the
+        // server's to say: it refuses the send (PREVIEW_CHANGED) if so.
+        if (slipWaiting() && (await storePendingSlip()) === "failed") return;
         const res = await sendVisit(office, aptNum, date, confirm);
         adopt(res);
         // Item 49: the handoff rode the Send; say what happened to it.
@@ -1043,7 +1090,7 @@ export default function HygVisit() {
       }
       if (perioContinues) await runPerioSteps();
     },
-    [office, aptNum, date, page, adopt, load, runPerioSteps],
+    [office, aptNum, date, page, adopt, load, runPerioSteps, slipWaiting, storePendingSlip],
   );
 
   /**
@@ -1373,6 +1420,7 @@ export default function HygVisit() {
             busy={busy}
             sending={sending}
             onStage={(kind) => void onStage(kind)}
+            onBeforeSend={onBeforeSend}
             onUnstage={(kind) => void run(() => unstageWrite(office, aptNum, kind))}
             onSend={(confirm) => void onSend(confirm)}
             onRetry={(kind) =>

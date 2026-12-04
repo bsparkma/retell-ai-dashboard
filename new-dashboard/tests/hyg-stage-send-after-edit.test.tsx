@@ -1,12 +1,15 @@
 /**
- * Stage must not race her own last edit.
+ * Stage and Send must not race her own last edit.
  *
- * The server composes a staged unit from the STORED slip. The slip autosaves
- * 800 ms after an edit, so typing in Findings and pressing Stage straight away
- * used to stage the OLD words — and, now that a staged unit is checked against
- * the slip, flip the fresh note to "Out of date" a moment later when the queued
- * save landed.
+ * The server composes a staged unit from the STORED slip, and checks a staged
+ * unit against the stored slip. The slip autosaves 800 ms after an edit, so:
  *
+ *   - typing in Findings and pressing STAGE straight away used to stage the OLD
+ *     words, and flip the fresh note to "Out of date" a moment later;
+ *   - typing and pressing SEND straight away used to confirm and send the staged
+ *     words while her edit was still unsaved.
+ *
+ * STAGE
  *   - an edit followed immediately by Stage is STORED FIRST, then staged: the
  *     staged words include it, and the note is current afterwards;
  *   - a save already in flight is waited for;
@@ -14,6 +17,19 @@
  *     staged, and the edit is not lost — the next Stage stores it and stages;
  *   - an autosave that failed earlier is retried by Stage, not forgotten;
  *   - with nothing pending, Stage saves nothing and stages as before.
+ *
+ * SEND
+ *   - an edit followed immediately by Send is stored BEFORE the confirm opens.
+ *     If it put a staged unit out of date: no confirm, "Out of date" on the
+ *     card, and no send request at all;
+ *   - if it did not, the confirm opens and sends exactly what an untouched page
+ *     sends;
+ *   - a save that fails refuses the send: the page's own error, no confirm,
+ *     nothing sent;
+ *   - an untouched page: the confirm opens in the same tick, no save, and the
+ *     request is byte-for-byte what it was;
+ *   - an edit that lands while the confirm is open is stored before the send,
+ *     and a failed save there sends nothing.
  *
  * The hyg API is mocked with a small server that composes the staged words
  * from what it has stored, as the real one does.
@@ -67,6 +83,8 @@ const server = vi.hoisted(() => ({
   failSaves: 0,
   /** When set, saveSlip waits for it — a save that is slow to answer. */
   saveGate: null as null | Promise<void>,
+  /** Every send request, exactly as the page made it: [office, aptNum, date, confirm]. */
+  sends: [] as unknown[][],
 }));
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -209,6 +227,30 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
       server.visit = { ...visit, stagedWrites: [...visit.stagedWrites.filter((w) => w.kind !== kind), staged] };
       return payload();
     }),
+    sendVisit: vi.fn(async (office: string, aptNum: number, date: string, confirm: Array<{ kind: string }>) => {
+      server.calls.push("sendVisit");
+      server.sends.push([office, aptNum, date, confirm]);
+      // As the real server: a confirmed unit that is out of date refuses the whole send.
+      const now = annotated();
+      if (now.stagedWrites.some((w) => w.existingTxStale && confirm.some((c) => c.kind === w.kind))) {
+        throw new real.HygApiError(
+          "An answer it prints changed after the note was staged. Nothing was sent. Stage it again so it says what is on the visit now.",
+          409,
+          "PREVIEW_CHANGED",
+        );
+      }
+      const visit = server.visit as HygVisitRow;
+      server.visit = {
+        ...visit,
+        stagedWrites: visit.stagedWrites.map((w) =>
+          confirm.some((c) => c.kind === w.kind) ? { ...w, state: "Written" as const, writtenRef: "GroupNote 60001" } : w,
+        ),
+      };
+      const outcomes = (server.visit as HygVisitRow).stagedWrites
+        .filter((w) => confirm.some((c) => c.kind === w.kind))
+        .map((w) => ({ kind: w.kind, state: w.state, writtenRef: w.writtenRef, errorMessage: null, code: null }));
+      return { ...payload(), outcomes, written: outcomes.length, failed: 0, perio: null, checkout: null };
+    }),
     fetchPerioSend: vi.fn(async () => {
       throw new real.HygApiError("CareIN could not be reached", 0, null);
     }),
@@ -228,6 +270,7 @@ beforeEach(() => {
   server.calls = [];
   server.failSaves = 0;
   server.saveGate = null;
+  server.sends = [];
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -400,5 +443,194 @@ describe("Stage, right after an edit", () => {
     await settle();
     expect(actions().slice(-2)).toEqual(["saveSlip", "stageWrite"]);
     expect(screen.queryByTestId("hyg-stale-note")).toBeNull();
+  });
+});
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Send
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A visit whose note is already staged, and current, from the stored findings. */
+function visitWithStagedNote(findings = "Stored words"): HygVisitRow {
+  const slip: HygSlip = {
+    ...emptySlip(),
+    visitType: "adult_prophy_recall",
+    visitTypeSource: "manual",
+    hygieneFindings: findings,
+  };
+  const note: StagedWrite = {
+    id: "staged-note",
+    kind: "note",
+    state: "Staged",
+    title: "Visit note",
+    summary: "Composed from the stored slip",
+    preview: [findingsLine(slip)],
+    previewFingerprint: "fp-note-stored",
+    errorMessage: null,
+    writtenRef: null,
+    stagedBy: "hygienist@carein.ai",
+    stagedAt: "2026-09-08T13:10:00.000Z",
+    sentBy: null,
+    sentAt: null,
+    updatedAt: "2026-09-08T13:10:00.000Z",
+  };
+  return { ...baseVisit(slip), stagedWrites: [note] };
+}
+
+/** What an untouched page sends for that note — the request, whole. */
+const UNTOUCHED_SEND = ["roland", 900001, "2026-09-08", [{ kind: "note", previewFingerprint: "fp-note-stored" }]];
+
+/** Type in the Patient concerns box and leave it — an answer this mock's note does not print. */
+async function typeConcerns(text: string) {
+  const box = (await screen.findByTestId("hyg-slip-concerns")) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.blur(box, { target: { value: text } });
+}
+
+describe("Send, right after an edit", () => {
+  it("an untouched page sends exactly as before: the confirm opens at once, nothing is saved, the request is unchanged", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    const sendAll = (await screen.findByTestId("hyg-send-all")) as HTMLButtonElement;
+    expect(sendAll.disabled).toBe(false);
+    fireEvent.click(sendAll);
+    // In the SAME tick — no waiting on anything.
+    expect(screen.getByTestId("hyg-confirm-send")).toBeTruthy();
+    expect(screen.getByTestId("hyg-confirm-send-body").textContent).toContain("Findings: Stored words");
+    fireEvent.click(screen.getByTestId("hyg-confirm-send-accept"));
+    await waitFor(() => expect(server.sends.length).toBe(1));
+    await settle();
+    expect(actions()).toEqual(["sendVisit"]);
+    expect(server.sends[0]).toEqual(UNTOUCHED_SEND);
+  });
+
+  it("an edit followed immediately by Send is stored FIRST: the unit shows out of date, no confirm opens, and no send request is made", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeFindings("New words she just typed");
+    // Inside the 800 ms debounce: on screen, not stored, and the note still reads current.
+    expect(stored()).toBe("Stored words");
+    expect(screen.queryByTestId("hyg-stale-note")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
+    await settle();
+
+    // Her edit is stored, and the server's answer says the staged note no longer matches.
+    expect(stored()).toBe("New words she just typed");
+    expect(screen.getByTestId("hyg-stale-note").textContent).toMatch(/Out of date — an answer it prints changed/);
+    // No confirm for words that no longer match, and the Send is held.
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    expect((screen.getByTestId("hyg-send-all") as HTMLButtonElement).disabled).toBe(true);
+    // Nothing was sent — not even asked for.
+    expect(server.sends).toEqual([]);
+    expect(actions()).toEqual(["saveSlip"]);
+
+    // The cancelled debounce does not save again or open anything later.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    });
+    await settle();
+    expect(actions()).toEqual(["saveSlip"]);
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+  });
+
+  it("an edit that leaves the staged unit current: stored first, then the confirm, and the request is the untouched page's", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeConcerns("A synthetic concern");
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    // The confirm waits for the save, then opens from the rows as they are after it.
+    const accept = await screen.findByTestId("hyg-confirm-send-accept");
+    expect(actions()).toEqual(["saveSlip"]);
+    expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("A synthetic concern");
+    expect(screen.queryByTestId("hyg-stale-note")).toBeNull();
+    expect(screen.getByTestId("hyg-confirm-send-body").textContent).toContain("Findings: Stored words");
+
+    fireEvent.click(accept);
+    await waitFor(() => expect(server.sends.length).toBe(1));
+    await settle();
+    expect(actions()).toEqual(["saveSlip", "sendVisit"]);
+    expect(server.sends[0]).toEqual(UNTOUCHED_SEND);
+  });
+
+  it("a save that fails refuses the send: the page's own error, no confirm, nothing sent — and the edit is kept", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeFindings("Words that will not save");
+    server.failSaves = 1;
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
+    await settle();
+
+    expect(screen.getByTestId("hyg-visit-inline-error").textContent).toContain("CareIN could not save the slip");
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    expect(server.sends).toEqual([]);
+    expect(stored()).toBe("Stored words");
+    expect((screen.getByTestId("hyg-slip-findings") as HTMLTextAreaElement).value).toBe("Words that will not save");
+
+    // Send again: the edit was kept, so it is stored now — and the note is out of date, not sent.
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await waitFor(() => expect(stored()).toBe("Words that will not save"));
+    await settle();
+    expect(screen.getByTestId("hyg-stale-note")).toBeTruthy();
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+    expect(server.sends).toEqual([]);
+  });
+
+  it("a save already in flight is waited for before the confirm can open", async () => {
+    let open: () => void = () => {};
+    server.visit = visitWithStagedNote();
+    server.saveGate = new Promise<void>((resolve) => (open = resolve));
+    renderVisit();
+    await screen.findByTestId("hyg-send-all");
+    await typeConcerns("A synthetic concern");
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
+
+    fireEvent.click(screen.getByTestId("hyg-send-all"));
+    await settle();
+    expect(screen.queryByTestId("hyg-confirm-send")).toBeNull();
+
+    open();
+    await screen.findByTestId("hyg-confirm-send-accept");
+    expect(actions()).toEqual(["saveSlip"]);
+    expect(server.sends).toEqual([]);
+  });
+
+  it("at the confirm: an edit that landed while it was open is stored before the send, and the server's refusal is shown", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-send-all"));
+    const accept = screen.getByTestId("hyg-confirm-send-accept");
+    // Words arrive in the box while the confirm is open (dictation can do this).
+    await typeFindings("Words that arrived late");
+    fireEvent.click(accept);
+    await waitFor(() => expect(server.calls).toContain("sendVisit"));
+    await settle();
+
+    // Stored first, then asked — and the server refused, because the note no longer matches.
+    expect(actions().slice(0, 2)).toEqual(["saveSlip", "sendVisit"]);
+    expect(stored()).toBe("Words that arrived late");
+    expect((server.visit as HygVisitRow).stagedWrites[0].state).toBe("Staged");
+    expect((await screen.findByTestId("hyg-send-refused")).textContent).toMatch(/Nothing was sent/);
+  });
+
+  it("at the confirm: a save that fails sends nothing", async () => {
+    server.visit = visitWithStagedNote();
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-send-all"));
+    const accept = screen.getByTestId("hyg-confirm-send-accept");
+    await typeFindings("Words that will not save");
+    server.failSaves = 1;
+    fireEvent.click(accept);
+    await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
+    await settle();
+    expect(server.sends).toEqual([]);
+    expect(screen.getByTestId("hyg-visit-inline-error").textContent).toContain("CareIN could not save the slip");
+    expect((server.visit as HygVisitRow).stagedWrites[0].state).toBe("Staged");
   });
 });
