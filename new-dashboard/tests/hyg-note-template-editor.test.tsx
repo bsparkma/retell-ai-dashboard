@@ -152,12 +152,12 @@ afterEach(() => cleanup());
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("the editor model", () => {
-  it("describes every NoteLine variant in plain words, with a lock on everything but text and blank", () => {
+  it("describes every NoteLine variant in plain words, with a lock on the smart blocks", () => {
     expect(describeLine({ t: "text", text: "x" })).toMatchObject({ title: "Fixed text", locked: false, removable: true });
     expect(describeLine({ t: "blank" })).toMatchObject({ title: "Blank line", locked: false, removable: true });
-    expect(describeLine({ t: "control", id: "plaque" })).toMatchObject({ title: "Fill-in: Plaque", locked: true, removable: false });
+    expect(describeLine({ t: "control", id: "plaque" })).toMatchObject({ title: "Fill-in: Plaque", locked: false, removable: true });
     expect(describeLine({ t: "control", id: "boneLoss", label: "SRP needed due to bone loss" }).title).toBe("Fill-in: SRP needed due to bone loss");
-    expect(describeLine({ t: "free", field: "rtc", label: "RTC" })).toMatchObject({ title: "Typed box: RTC", locked: true, removable: false });
+    expect(describeLine({ t: "free", field: "rtc", label: "RTC" })).toMatchObject({ title: "Typed box: RTC", locked: false, removable: true });
     const smart: Array<[NoteLine, string]> = [
       [{ t: "assessment", exam: "periodic", fluoride: true, findings: true }, "The A: line"],
       [{ t: "subjective", text: "x", ccLabel: "CC" }, "The S: line"],
@@ -178,8 +178,8 @@ describe("the editor model", () => {
   });
 
   it("offers only the plain-wording fields, and an edit keeps every logic field", () => {
-    expect(wordingFields({ t: "control", id: "plaque", label: "Plaque" })).toEqual([]);
-    expect(wordingFields({ t: "free", field: "rtc", label: "RTC" })).toEqual([]);
+    expect(wordingFields({ t: "control", id: "plaque", label: "Plaque" })).toEqual([{ key: "label", label: "Label the note prints", value: "Plaque", emptyPrints: "Plaque" }]);
+    expect(wordingFields({ t: "free", field: "rtc", label: "RTC" })).toEqual([{ key: "label", label: "Label the note prints", value: "RTC" }]);
     expect(wordingFields({ t: "objective", same: true })).toEqual([]);
     expect(wordingFields({ t: "assessment", exam: null, fluoride: false, findings: false, procedure: null })).toEqual([]);
     // Absent procedure shows the sentence it prints.
@@ -190,9 +190,10 @@ describe("the editor model", () => {
     expect(setWording(s, "ccLabel", "Chief complaint")).toEqual({ t: "subjective", text: "Patient presents.", ccLabel: "Chief complaint" });
     const d: NoteLine = { t: "doneAreas", prefix: "laser-", label: "Quadrants" };
     expect(setWording(d, "label", "Areas")).toEqual({ t: "doneAreas", prefix: "laser-", label: "Areas" });
-    // A key the line has no slot for changes nothing — never a renamed fill-in.
+    // TE-3a: a fill-in's label is its wording; a key the line has no slot for still changes nothing.
     const c: NoteLine = { t: "control", id: "plaque", label: "Plaque" };
-    expect(setWording(c, "label", "Renamed")).toBe(c);
+    expect(setWording(c, "label", "Renamed")).toEqual({ t: "control", id: "plaque", label: "Renamed" });
+    expect(setWording(c, "text", "Renamed")).toBe(c);
     expect(setWording({ t: "assessment", exam: null, fluoride: false, findings: false, procedure: null }, "procedure", "x")).toEqual({
       t: "assessment", exam: null, fluoride: false, findings: false, procedure: null,
     });
@@ -207,7 +208,7 @@ describe("the editor model", () => {
     }
   });
 
-  it("adds and removes only text and blank lines; moves any line", () => {
+  it("adds and removes text and blank lines, removes fill-ins, never smart blocks; moves any line", () => {
     const draft = toDraft(NOTE_TEMPLATES[VT].lines);
     const withText = insertLine(draft, 1, "text");
     expect(withText[1].line).toEqual({ t: "text", text: "" });
@@ -215,7 +216,7 @@ describe("the editor model", () => {
     const a = draft.findIndex((d) => d.line.t === "assessment");
     expect(removeLine(draft, a)).toHaveLength(draft.length);
     const ctl = draft.findIndex((d) => d.line.t === "control");
-    expect(removeLine(draft, ctl)).toHaveLength(draft.length);
+    expect(removeLine(draft, ctl)).toHaveLength(draft.length - 1);
     const blank = draft.findIndex((d) => d.line.t === "blank");
     expect(removeLine(draft, blank)).toHaveLength(draft.length - 1);
     expect(moveLine([1, 2, 3], 0, 2)).toEqual([2, 3, 1]);

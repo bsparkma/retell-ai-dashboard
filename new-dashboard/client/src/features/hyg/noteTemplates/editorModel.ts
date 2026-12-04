@@ -1,15 +1,27 @@
 /**
- * TE-2 — the note template editor's rules, as pure functions.
+ * TE-2 / TE-3a — the note template editor's rules, as pure functions.
  *
- * WHAT A PERSON MAY CHANGE IN THIS SLICE
+ * WHAT A PERSON MAY CHANGE
  *
  *   Every line          move it (up, down, or drag)
  *   Fixed text          edit its wording, add one anywhere, remove it
  *   Blank line          add one anywhere, remove it
  *   Smart blocks        edit ONLY their fixed wording (below); never add,
  *                       remove, or change what they fill in
- *   Fill-ins (control)  move only — adding, removing and renaming are TE-3
- *   Typed boxes (free)  move only — same
+ *   Fill-ins (control)  TE-3a: add one from the built-in catalogue
+ *                       (NOTE_CONTROLS) that the template does not already ask
+ *                       for and that is not the A: line's own (STE, HTE,
+ *                       Doctor); remove it; rename the label the NOTE prints.
+ *                       A cleared label is REMOVED (the built-in label prints),
+ *                       never saved as "". Its CHOICES stay CareIN's (TE-3b).
+ *   Typed boxes (free)  TE-3a: add one the template does not already PRINT
+ *                       (the same rule templateProblems uses: the S: line
+ *                       prints the chief complaint, an A: line with findings
+ *                       prints the findings, a free line prints its field);
+ *                       remove it; rename it (a label is required). The one
+ *                       exception: the RTC box cannot be removed from a visit
+ *                       type with no P: line, because the office's own note
+ *                       lines are placed relative to it there.
  *
  * The wording fields that are editable (the "plain wording" of a line):
  *
@@ -18,12 +30,14 @@
  *   assessment   procedure — only when it is not null; null means "this note
  *                prints no procedure sentence", which is behaviour
  *   doneAreas    label
+ *   control      label (optional: empty = the built-in label)
+ *   free         label (required)
  *
  * Everything else on a line is LOGIC and is sent back exactly as loaded:
- * control.id / control.label, free.field / free.label, assessment.exam /
- * fluoride / findings / lead / the null-ness of procedure, objective.same,
- * doneAreas.prefix. The editor never builds a line field by field: an edit is
- * `{ ...line, [field]: value }`, so a field it does not name cannot be lost.
+ * control.id, free.field, assessment.exam / fluoride / findings / lead / the
+ * null-ness of procedure, objective.same, doneAreas.prefix. The editor never
+ * builds a line field by field: an edit is `{ ...line, [field]: value }`, so a
+ * field it does not name cannot be lost.
  *
  * THE SERVER IS THE GATE. These rules only decide what the screen offers. The
  * server runs the same schema and templateProblems on every save and refuses
@@ -39,8 +53,14 @@ import {
 } from "@shared/hyg/noteTemplateData";
 import {
   NOTE_CONTROLS,
+  NoteControlIdSchema,
+  NoteFreeFieldSchema,
+  PROMPT_ONLY_CONTROLS,
   PROPHY_PROCEDURE,
   controlsFor,
+  freeFieldsFor,
+  type NoteControlId,
+  type NoteFreeField,
   type NoteLine,
   type VisitType,
 } from "@shared/hyg/noteTemplates";
@@ -84,14 +104,32 @@ export interface LineDescription {
   title: string;
   /** Whether add/remove/rename is closed for this line (moving is always open). */
   locked: boolean;
-  /** One line saying why, when locked. */
+  /** One line saying what cannot be changed and why, or null. */
   lockReason: string | null;
-  /** Text and blank lines can be removed; nothing else can in this slice. */
+  /** Whether the editor offers Remove for this line. */
   removable: boolean;
 }
 
-/** What one line is, for the editor's row. */
-export function describeLine(line: NoteLine): LineDescription {
+/**
+ * Why the RTC box cannot be removed from these lines, or null when it can.
+ *
+ * With no P: line, the RTC line is where the office's own note lines are
+ * placed (noteTemplates.ts stopIndex: "above the plan / RTC line", and the
+ * end of the body for a note with no A: line). Removing it would quietly move
+ * those lines to the very end of the note. P: is a smart block, so whether a
+ * visit type has one never changes.
+ */
+function rtcAnchorReason(line: NoteLine, lines: readonly NoteLine[] | undefined): string | null {
+  if (line.t !== "free" || line.field !== "rtc" || lines === undefined) return null;
+  if (lines.some((l) => l.t === "plan")) return null;
+  return "This note has no P: line, so the office's own note lines are placed by this line. It can be moved and renamed, not removed.";
+}
+
+/**
+ * What one line is, for the editor's row. `lines` is the whole template the
+ * line sits in, when known: it decides whether the RTC box may be removed.
+ */
+export function describeLine(line: NoteLine, lines?: readonly NoteLine[]): LineDescription {
   switch (line.t) {
     case "text":
       return { kind: "text", title: "Fixed text", locked: false, lockReason: null, removable: true };
@@ -101,18 +139,22 @@ export function describeLine(line: NoteLine): LineDescription {
       return {
         kind: "control",
         title: `Fill-in: ${line.label ?? NOTE_CONTROLS[line.id].label}`,
-        locked: true,
-        lockReason: "A fill-in can be moved. Adding, removing or renaming fill-ins comes in a later update.",
-        removable: false,
+        locked: false,
+        lockReason: PROMPT_ONLY_CONTROLS.has(line.id)
+          ? "Typed, not picked: she types what to print. That cannot be changed here."
+          : "Its choices are CareIN's and cannot be changed here.",
+        removable: true,
       };
-    case "free":
+    case "free": {
+      const anchor = rtcAnchorReason(line, lines);
       return {
         kind: "free",
         title: `Typed box: ${line.label}`,
-        locked: true,
-        lockReason: "A typed box can be moved. Adding, removing or renaming typed boxes comes in a later update.",
-        removable: false,
+        locked: anchor !== null,
+        lockReason: anchor,
+        removable: anchor === null,
       };
+    }
     default:
       return {
         kind: "smart",
@@ -133,6 +175,11 @@ export interface WordingField {
   label: string;
   /** The current wording (a smart block's default shown when the line leaves it absent). */
   value: string;
+  /**
+   * What prints when the field is left empty, when that is allowed: a fill-in
+   * with no label of its own prints its built-in one. Absent = empty is not allowed.
+   */
+  emptyPrints?: string;
 }
 
 /** Every editable wording field of one line, in the order it prints. [] for none. */
@@ -152,6 +199,19 @@ export function wordingFields(line: NoteLine): WordingField[] {
         : [{ key: "procedure", label: "Procedure sentence (after HTE)", value: line.procedure ?? PROPHY_PROCEDURE }];
     case "doneAreas":
       return [{ key: "label", label: "Label before the areas", value: line.label }];
+    case "control":
+      // Empty = no label of its own: the built-in label prints (and is shown as
+      // the placeholder), so re-typing an unlabelled fill-in changes nothing.
+      return [
+        {
+          key: "label",
+          label: "Label the note prints",
+          value: line.label ?? "",
+          emptyPrints: NOTE_CONTROLS[line.id].label,
+        },
+      ];
+    case "free":
+      return [{ key: "label", label: "Label the note prints", value: line.label }];
     default:
       return [];
   }
@@ -173,6 +233,16 @@ export function setWording(line: NoteLine, key: WordingKey, value: string): Note
     case "assessment":
       return key === "procedure" && line.procedure !== null ? { ...line, procedure: value } : line;
     case "doneAreas":
+      return key === "label" ? { ...line, label: value } : line;
+    case "control": {
+      if (key !== "label") return line;
+      // Cleared (or only spaces): the label property is REMOVED, so the
+      // built-in label prints — never saved as "" (which the schema refuses).
+      if (value.trim() === "") return { t: "control", id: line.id };
+      return { ...line, label: value };
+    }
+    case "free":
+      // Required: an empty one is kept as typed and shown as a problem on the line.
       return key === "label" ? { ...line, label: value } : line;
     default:
       return line;
@@ -199,8 +269,82 @@ export function insertLine(draft: readonly DraftLine[], at: number, kind: "text"
 /** The draft without line `index` — only when that line may be removed. */
 export function removeLine(draft: readonly DraftLine[], index: number): DraftLine[] {
   const target = draft[index];
-  if (!target || !describeLine(target.line).removable) return [...draft];
+  if (!target || !describeLine(target.line, fromDraft(draft)).removable) return [...draft];
   return draft.filter((_, i) => i !== index);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TE-3a: the catalogue of fill-ins and typed boxes that can be added
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** One built-in fill-in that can be added, shown read-only so she knows what she is adding. */
+export interface ControlChoice {
+  id: NoteControlId;
+  /** The built-in label the note prints. */
+  label: string;
+  /** Its choices, verbatim and fixed. [] for a typed one. */
+  options: readonly string[];
+  /** More than one choice can be picked. */
+  multi: boolean;
+  /** Typed rather than picked: no choices, only the detail box. */
+  typed: boolean;
+}
+
+/**
+ * The built-in fill-ins these lines do not already ask for, in NOTE_CONTROLS
+ * order, never the A: line's own (STE, HTE, Doctor). "Already asks for" is
+ * controlsFor — the same count templateProblems uses for CONTROL_DUPLICATED,
+ * so an A: line counts as asking for STE and HTE (and Doctor with an exam).
+ */
+export function addableControls(visitType: VisitType, lines: readonly NoteLine[]): ControlChoice[] {
+  const have = new Set(controlsFor(visitType, lines));
+  return NoteControlIdSchema.options
+    .filter((id) => !ASSESSMENT_CONTROLS.has(id) && !have.has(id))
+    .map((id) => ({
+      id,
+      label: NOTE_CONTROLS[id].label,
+      options: NOTE_CONTROLS[id].options,
+      multi: NOTE_CONTROLS[id].multi,
+      typed: PROMPT_ONLY_CONTROLS.has(id),
+    }));
+}
+
+/** The label a newly added typed box starts with. */
+export const FREE_FIELD_LABELS: Record<NoteFreeField, string> = {
+  chiefComplaint: "Chief complaint",
+  findings: "Findings",
+  rtc: "RTC",
+};
+
+/** What each typed box holds, in plain words, for the catalogue. */
+export const FREE_FIELD_DESCRIPTIONS: Record<NoteFreeField, string> = {
+  chiefComplaint: "What the patient came in about (the visit's chief complaint box).",
+  findings: "Her hygiene findings (the visit's findings box).",
+  rtc: "When to return (the visit's RTC box).",
+};
+
+/**
+ * The typed boxes these lines do not already PRINT. freeFieldsFor is the same
+ * rule templateProblems counts for FREE_FIELD_DUPLICATED: the S: line prints
+ * the chief complaint, an A: line with findings prints the findings, and a
+ * free line prints its field. Only what is not printed yet is offered.
+ */
+export function addableFreeFields(visitType: VisitType, lines: readonly NoteLine[]): NoteFreeField[] {
+  const printed = new Set(freeFieldsFor(visitType, lines));
+  return NoteFreeFieldSchema.options.filter((f) => !printed.has(f));
+}
+
+/** A fill-in (built-in label) or a typed box (default label), inserted at `at`. */
+export function insertCatalogueLine(
+  draft: readonly DraftLine[],
+  at: number,
+  pick: { kind: "control"; id: NoteControlId } | { kind: "free"; field: NoteFreeField },
+): DraftLine[] {
+  const line: NoteLine =
+    pick.kind === "control" ? { t: "control", id: pick.id } : { t: "free", field: pick.field, label: FREE_FIELD_LABELS[pick.field] };
+  const out = [...draft];
+  out.splice(Math.max(0, Math.min(at, draft.length)), 0, { id: nextLineId(), line });
+  return out;
 }
 
 /**
@@ -240,8 +384,12 @@ export function draftProblems(visitType: VisitType, lines: readonly NoteLine[]):
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       const at = issue.path[0];
-      if (typeof at === "number" && at >= 0 && at < lines.length) add(at, issue.message);
-      else if (!general.includes(issue.message)) general.push(issue.message);
+      if (typeof at === "number" && at >= 0 && at < lines.length) {
+        const line = lines[at];
+        // The schema's own blank-wording rule, said for a typed box's label.
+        const blankLabel = line?.t === "free" && issue.path[1] === "label" && line.label.trim() === "";
+        add(at, blankLabel ? "A typed box needs a label: it prints before what she types." : issue.message);
+      } else if (!general.includes(issue.message)) general.push(issue.message);
     }
     return { byLine, general, ok: false };
   }
