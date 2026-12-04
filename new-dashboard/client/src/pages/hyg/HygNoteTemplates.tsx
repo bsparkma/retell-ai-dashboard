@@ -4,8 +4,10 @@
  *
  * One office, one visit type at a time. The template is a list of lines in the
  * order the note prints them. A person who may edit can move any line, add or
- * remove fixed-text and blank lines, and change the plain wording of a line —
- * nothing else (features/hyg/noteTemplates/editorModel.ts names exactly what).
+ * remove fixed-text and blank lines, change the plain wording of a line, and
+ * (TE-3a) add, remove and rename fill-ins and typed boxes — nothing else
+ * (features/hyg/noteTemplates/editorModel.ts names exactly what). A fill-in's
+ * choices stay CareIN's and are shown read-only.
  * Saving goes LIVE at once; every save is a kept version, and any version can
  * be restored, reset to CareIN's template, or copied to the other office.
  *
@@ -79,9 +81,14 @@ import {
   type NoteTemplateMap,
 } from "@/features/hyg/api";
 import {
+  FREE_FIELD_DESCRIPTIONS,
+  FREE_FIELD_LABELS,
+  addableControls,
+  addableFreeFields,
   describeLine,
   draftProblems,
   fromDraft,
+  insertCatalogueLine,
   insertLine,
   linesKey,
   moveLine,
@@ -96,7 +103,16 @@ import { NOTE_TEMPLATES_PATH, noteTemplatesHref } from "@/features/hyg/noteTempl
 import { servedOfficeKeys } from "@/lib/officeKeys";
 import { NOTE_TEMPLATE_TEXT_MAX, isDraftFor, isEditableVisitType, type EffectiveNoteTemplate, type NoteTemplateVersion, type NoteTemplateWriteResponse } from "@shared/hyg/noteTemplateData";
 import type { HygNoteLineState } from "@shared/hyg/noteLines";
-import { VISIT_TYPE_LABELS, visitTypeChoices, type NoteLine, type VisitType } from "@shared/hyg/noteTemplates";
+import {
+  NOTE_CONTROLS,
+  PROMPT_ONLY_CONTROLS,
+  VISIT_TYPE_LABELS,
+  visitTypeChoices,
+  type NoteControlId,
+  type NoteFreeField,
+  type NoteLine,
+  type VisitType,
+} from "@shared/hyg/noteTemplates";
 import type { OfficeId } from "@shared/tc/contract";
 
 /** The editable visit types, in the visit form's own order. */
@@ -196,25 +212,111 @@ function ConfirmDialog({ spec, onClose }: { spec: ConfirmSpec | null; onClose: (
 // One line of the template
 // ─────────────────────────────────────────────────────────────────────────────
 
-function AddButtons({ at, onAdd, testId }: { at: number; onAdd: (at: number, kind: "text" | "blank") => void; testId: string }) {
+type AddKind = "text" | "blank" | "control" | "free";
+type CataloguePick = { kind: "control"; id: NoteControlId } | { kind: "free"; field: NoteFreeField };
+
+const ADD_BUTTON_CLASS =
+  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted";
+
+function AddButtons({ at, onAdd, testId }: { at: number; onAdd: (at: number, kind: AddKind) => void; testId: string }) {
   return (
-    <div className="flex items-center gap-1 py-0.5 pl-9" data-testid={testId}>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted"
-        onClick={() => onAdd(at, "text")}
-        data-testid={`${testId}-text`}
-      >
+    <div className="flex flex-wrap items-center gap-1 py-0.5 pl-9" data-testid={testId}>
+      <button type="button" className={ADD_BUTTON_CLASS} onClick={() => onAdd(at, "text")} data-testid={`${testId}-text`}>
         <Plus className="h-3 w-3" aria-hidden /> Fixed text here
       </button>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted"
-        onClick={() => onAdd(at, "blank")}
-        data-testid={`${testId}-blank`}
-      >
+      <button type="button" className={ADD_BUTTON_CLASS} onClick={() => onAdd(at, "blank")} data-testid={`${testId}-blank`}>
         <Plus className="h-3 w-3" aria-hidden /> Blank line here
       </button>
+      <button type="button" className={ADD_BUTTON_CLASS} onClick={() => onAdd(at, "control")} data-testid={`${testId}-control`}>
+        <Plus className="h-3 w-3" aria-hidden /> Fill-in here
+      </button>
+      <button type="button" className={ADD_BUTTON_CLASS} onClick={() => onAdd(at, "free")} data-testid={`${testId}-free`}>
+        <Plus className="h-3 w-3" aria-hidden /> Typed box here
+      </button>
+    </div>
+  );
+}
+
+/** A fill-in's choices, read-only. They are CareIN's in this slice (TE-3b makes them editable). */
+function ControlChoices({ id, testId }: { id: NoteControlId; testId: string }) {
+  const c = NOTE_CONTROLS[id];
+  return (
+    <p className="text-xs text-muted-foreground" data-testid={testId}>
+      {PROMPT_ONLY_CONTROLS.has(id) || c.options.length === 0 ? (
+        "No choices: she types what to print."
+      ) : (
+        <>
+          {c.multi ? "Choices (more than one can be picked): " : "Choices: "}
+          <span className="font-mono text-foreground">{c.options.join(", ")}</span>
+        </>
+      )}
+    </p>
+  );
+}
+
+/**
+ * The catalogue of fill-ins or typed boxes that can be added at one gap: only
+ * what this template does not already have (editorModel addableControls /
+ * addableFreeFields, the same rules the server's templateProblems counts).
+ */
+function CataloguePicker({
+  kind,
+  visitType,
+  lines,
+  onPick,
+  onCancel,
+}: {
+  kind: "control" | "free";
+  visitType: VisitType;
+  lines: readonly NoteLine[];
+  onPick: (pick: CataloguePick) => void;
+  onCancel: () => void;
+}) {
+  const controls = kind === "control" ? addableControls(visitType, lines) : [];
+  const fields = kind === "free" ? addableFreeFields(visitType, lines) : [];
+  const empty = kind === "control" ? controls.length === 0 : fields.length === 0;
+  return (
+    <div className="ml-9 space-y-2 rounded-lg border border-dashed border-primary/50 bg-muted/30 p-2" data-testid="note-template-catalogue" data-kind={kind}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-foreground">
+          {kind === "control" ? "Add a fill-in here" : "Add a typed box here"}
+        </span>
+        <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={onCancel} data-testid="note-template-catalogue-cancel">
+          Cancel
+        </Button>
+      </div>
+      {empty ? (
+        <p className="text-xs text-muted-foreground" data-testid="note-template-catalogue-empty">
+          {kind === "control"
+            ? "This template already asks for every fill-in CareIN has."
+            : "This note already prints every typed box CareIN has."}
+        </p>
+      ) : (
+        <ul className="space-y-1.5">
+          {controls.map((c) => (
+            <li key={c.id} className="flex items-start justify-between gap-2 rounded border border-border bg-card px-2 py-1.5" data-testid={`note-template-catalogue-control-${c.id}`}>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-sm font-medium text-foreground">{c.label}</div>
+                <ControlChoices id={c.id} testId={`note-template-catalogue-choices-${c.id}`} />
+              </div>
+              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "control", id: c.id })} data-testid={`note-template-catalogue-add-${c.id}`}>
+                Add
+              </Button>
+            </li>
+          ))}
+          {fields.map((f) => (
+            <li key={f} className="flex items-start justify-between gap-2 rounded border border-border bg-card px-2 py-1.5" data-testid={`note-template-catalogue-free-${f}`}>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-sm font-medium text-foreground">{FREE_FIELD_LABELS[f]}</div>
+                <p className="text-xs text-muted-foreground">{FREE_FIELD_DESCRIPTIONS[f]}</p>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={() => onPick({ kind: "free", field: f })} data-testid={`note-template-catalogue-add-${f}`}>
+                Add
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -223,6 +325,7 @@ function LineRow({
   item,
   index,
   count,
+  allLines,
   canEdit,
   problems,
   onWording,
@@ -232,13 +335,15 @@ function LineRow({
   item: DraftLine;
   index: number;
   count: number;
+  /** The whole draft: whether the RTC box may be removed depends on it. */
+  allLines: readonly NoteLine[];
   canEdit: boolean;
   problems: readonly string[];
   onWording: (index: number, next: NoteLine) => void;
   onMove: (from: number, to: number, focus: "up" | "down") => void;
   onRemove: (index: number) => void;
 }) {
-  const d = describeLine(item.line);
+  const d = describeLine(item.line, allLines);
   const fields = wordingFields(item.line);
   const drag = useDraggable({ id: item.id, disabled: !canEdit });
   const drop = useDroppable({ id: item.id, disabled: !canEdit });
@@ -290,9 +395,17 @@ function LineRow({
         {fields.map((f) =>
           canEdit ? (
             <label key={f.key} className="block space-y-0.5">
-              {d.kind === "text" ? <span className="sr-only">Line {n} wording</span> : <span className="text-xs text-muted-foreground">{f.label}</span>}
+              {d.kind === "text" ? (
+                <span className="sr-only">Line {n} wording</span>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  {f.label}
+                  {f.emptyPrints !== undefined ? ` (leave empty for "${f.emptyPrints}")` : ""}
+                </span>
+              )}
               <Input
                 value={f.value}
+                placeholder={f.emptyPrints}
                 maxLength={NOTE_TEMPLATE_TEXT_MAX + 50}
                 onChange={(e) => onWording(index, setWording(item.line, f.key, e.target.value))}
                 aria-invalid={problems.length > 0}
@@ -305,11 +418,12 @@ function LineRow({
             <div key={f.key} className="text-sm">
               {d.kind === "text" ? null : <span className="text-xs text-muted-foreground">{f.label}: </span>}
               <span className="font-mono text-xs text-foreground" data-testid={`note-template-line-text-${index}-${f.key}`}>
-                {f.value}
+                {f.value || f.emptyPrints}
               </span>
             </div>
           ),
         )}
+        {item.line.t === "control" ? <ControlChoices id={item.line.id} testId={`note-template-line-choices-${index}`} /> : null}
         {problems.length > 0 ? (
           <ul id={problemId} role="alert" className="space-y-0.5 text-xs text-red-700 dark:text-red-300" data-testid={`note-template-line-problems-${index}`}>
             {problems.map((p) => (
@@ -464,6 +578,8 @@ function TemplateEditor({
   const [versions, setVersions] = useState<NoteTemplateVersion[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [focusAfter, setFocusAfter] = useState<string | null>(null);
+  /** TE-3a: the gap a fill-in / typed-box catalogue is open at, if any. */
+  const [picker, setPicker] = useState<{ at: number; kind: "control" | "free" } | null>(null);
 
   const lines = useMemo(() => fromDraft(draft), [draft]);
   const dirty = loadedLines !== null && linesKey(lines) !== linesKey(loadedLines);
@@ -569,6 +685,60 @@ function TemplateEditor({
       run: () => write(() => copyNoteTemplate(office, visitType, target), (r) => `Copied to ${officeName(target)} as version ${r.version} there. It is live there now.`),
     });
 
+  const onAdd = (at: number, kind: AddKind) => {
+    if (kind === "text" || kind === "blank") {
+      setPicker(null);
+      setDraft((d) => insertLine(d, at, kind));
+    } else setPicker({ at, kind });
+  };
+  const onPick = (pick: CataloguePick) => {
+    if (!picker) return;
+    const at = picker.at;
+    setPicker(null);
+    setDraft((d) => insertCatalogueLine(d, at, pick));
+  };
+
+  /**
+   * Fixed text and blank lines go at once. A fill-in or a typed box changes
+   * what the note asks for or prints, so it is confirmed first, in plain words.
+   * Nothing is saved until Save.
+   */
+  const onRemove = (index: number) => {
+    const target = draft[index];
+    if (!target) return;
+    const line = target.line;
+    const go = () => {
+      setPicker(null);
+      setDraft((d) => (d[index]?.id === target.id ? removeLine(d, index) : d));
+    };
+    if (line.t === "control") {
+      const name = line.label ?? NOTE_CONTROLS[line.id].label;
+      askConfirm({
+        title: `Remove the "${name}" fill-in?`,
+        body: (
+          <>
+            <p>{`Once you save, hygienists will no longer be asked for ${name} on ${label} visits at ${here}, and it will no longer print on the note.`}</p>
+            <p>An answer already given on a visit is kept on that visit but not printed.</p>
+          </>
+        ),
+        confirmLabel: "Remove fill-in",
+        run: go,
+      });
+    } else if (line.t === "free") {
+      askConfirm({
+        title: `Remove the "${line.label}" typed box?`,
+        body: (
+          <>
+            <p>{`Once you save, the ${label} note at ${here} will no longer print ${line.label}.`}</p>
+            <p>The box itself stays on the visit, because other parts of CareIN read it, but what she types there will not reach this note.</p>
+          </>
+        ),
+        confirmLabel: "Remove typed box",
+        run: go,
+      });
+    } else go();
+  };
+
   const currentVersion = baseVersionOf(effective);
   const ownSaved = effective.ok && effective.source === "office";
   const canReset = canEdit && (!effective.ok || effective.source === "office");
@@ -630,7 +800,10 @@ function TemplateEditor({
               {canEdit ? (
                 <div className="flex items-center gap-2">
                   {dirty ? (
-                    <Button size="sm" variant="ghost" onClick={() => loadedLines && setDraft(toDraft(loadedLines))} data-testid="note-template-discard">
+                    <Button size="sm" variant="ghost" onClick={() => {
+                        setPicker(null);
+                        if (loadedLines) setDraft(toDraft(loadedLines));
+                      }} data-testid="note-template-discard">
                       Discard changes
                     </Button>
                   ) : null}
@@ -661,13 +834,17 @@ function TemplateEditor({
 
             <DndContext sensors={sensors} onDragEnd={onDragEnd}>
               <div className="space-y-1" data-testid="note-template-lines">
-                {canEdit ? <AddButtons at={0} onAdd={(at, k) => setDraft((d) => insertLine(d, at, k))} testId="note-template-add-0" /> : null}
+                {canEdit ? <AddButtons at={0} onAdd={onAdd} testId="note-template-add-0" /> : null}
+                {canEdit && picker?.at === 0 ? (
+                  <CataloguePicker kind={picker.kind} visitType={visitType} lines={lines} onPick={onPick} onCancel={() => setPicker(null)} />
+                ) : null}
                 {draft.map((item, i) => (
                   <div key={item.id}>
                     <LineRow
                       item={item}
                       index={i}
                       count={draft.length}
+                      allLines={lines}
                       canEdit={canEdit}
                       problems={problems.byLine.get(i) ?? []}
                       onWording={(index, next) => setDraft((d) => d.map((x, j) => (j === index ? { ...x, line: next } : x)))}
@@ -675,9 +852,12 @@ function TemplateEditor({
                         setDraft((d) => moveLine(d, from, to));
                         setFocusAfter(`${item.id}-${dir}`);
                       }}
-                      onRemove={(index) => setDraft((d) => removeLine(d, index))}
+                      onRemove={onRemove}
                     />
-                    {canEdit ? <AddButtons at={i + 1} onAdd={(at, k) => setDraft((d) => insertLine(d, at, k))} testId={`note-template-add-${i + 1}`} /> : null}
+                    {canEdit ? <AddButtons at={i + 1} onAdd={onAdd} testId={`note-template-add-${i + 1}`} /> : null}
+                    {canEdit && picker?.at === i + 1 ? (
+                      <CataloguePicker kind={picker.kind} visitType={visitType} lines={lines} onPick={onPick} onCancel={() => setPicker(null)} />
+                    ) : null}
                   </div>
                 ))}
               </div>
