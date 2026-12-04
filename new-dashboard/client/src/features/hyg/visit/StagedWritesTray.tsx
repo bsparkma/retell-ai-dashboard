@@ -90,7 +90,8 @@ const STALE_LABELS: Record<StaleReason, string> = {
   handoff: "what TC will receive changed",
   additional_notes: "additional notes changed",
   note_template: "note template changed",
-  note_fields: "note answers changed",
+  slip_answers: "an answer it prints changed",
+  treatment_items: "treatment identified today changed",
 };
 
 /** The same, as the Send button's reason says it. */
@@ -100,7 +101,8 @@ const STALE_SENTENCES: Record<StaleReason, string> = {
   handoff: "what the treatment coordinator will receive changed",
   additional_notes: "the Additional notes changed",
   note_template: "this office's note template changed",
-  note_fields: "the note's answers changed",
+  slip_answers: "an answer it prints changed",
+  treatment_items: "the treatment identified today changed",
 };
 
 const KIND_LABELS: Record<StagedWriteKind, string> = {

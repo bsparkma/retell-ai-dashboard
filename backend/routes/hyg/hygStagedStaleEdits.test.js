@@ -1,25 +1,27 @@
 'use strict';
 
 /**
- * A slip answer saved AFTER the note is staged — end to end through /api/hyg.
+ * An answer or a treatment item saved AFTER a unit is staged — end to end
+ * through /api/hyg.
  *
  * THE DEFECT: the staged words still sent (she approved them) and her later
- * edit silently never reached the chart. Now the staged note carries
- * `noteFieldsDigest`, and an answer saved after staging:
+ * edit silently never reached the chart. Now the staged payload carries
+ * `slipAnswersDigest` and `treatmentItemsDigest`, and an answer or an item
+ * saved after staging:
  *
- *   1. marks the note "Out of date" with staleReason `note_fields` — in the
- *      save's own response and on the visit GET;
+ *   1. marks the unit "Out of date" with staleReason `slip_answers` or
+ *      `treatment_items` — in the save's own response and on the visit GET;
  *   2. refuses the Send with PREVIEW_CHANGED and ZERO Open Dental writes, the
- *      note left Staged;
- *   3. clears when she stages again, and that note sends, with the new words.
+ *      unit left Staged;
+ *   3. clears when she stages again, and that unit sends, with the new words.
  *
- * One test per family the note prints. Then:
- *   - saving the slip again with the same values, re-opening the visit, or
- *     changing something the note does not print, never marks it out of date;
- *   - a note staged before the digest existed is current and sends;
+ * One test per family the note prints, and per kind of item change. Then:
+ *   - saving the slip or an item again with the same values, re-opening the
+ *     visit, or changing something the unit does not print, never marks it;
+ *   - a unit staged before a digest existed is current and sends;
  *   - the Additional notes box, the medical history, existing treatment and the
  *     office template still report THEIR OWN reason;
- *   - the Router and the TC handoff behave exactly as before.
+ *   - the Router and the TC handoff.
  *
  * NOTHING HERE ADDS A WRITE: the change can only add a refusal and a flag.
  * Synthetic text only. Test patient 12827 (roland). No patient data anywhere.
@@ -224,7 +226,7 @@ const FAMILIES = [
 ];
 
 for (const family of FAMILIES) {
-  test(`${family.name} changed after the note is staged: out of date (note_fields), the Send refuses with nothing written, staging again sends`, async () => {
+  test(`${family.name} changed after the note is staged: out of date (slip_answers), the Send refuses with nothing written, staging again sends`, async () => {
     const client = od();
     const app = await bootHygApp({ od: client });
     try {
@@ -238,7 +240,7 @@ for (const family of FAMILIES) {
 
       // THE EDIT. In the save's own response — the tray need not wait for a GET.
       visit = await saveSlip(app, family.edit(visit.slip));
-      assertOutOfDate(visit, 'note', 'note_fields', 'in the save response');
+      assertOutOfDate(visit, 'note', 'slip_answers', 'in the save response');
       // The staged words are untouched: still exactly what she approved.
       assert.equal(byKind(visit, 'note').previewFingerprint, first.previewFingerprint);
       assert.deepEqual(byKind(visit, 'note').preview, first.preview);
@@ -246,7 +248,7 @@ for (const family of FAMILIES) {
       assertCurrent(visit, 'router', 'the Router is not checked against the slip');
       // And on the visit GET.
       visit = await read(app);
-      assertOutOfDate(visit, 'note', 'note_fields', 'on the GET');
+      assertOutOfDate(visit, 'note', 'slip_answers', 'on the GET');
 
       // THE SEND REFUSES, whole, before any write.
       const before = client.writes.length;
@@ -255,7 +257,7 @@ for (const family of FAMILIES) {
       assert.equal(refused.body.code, 'PREVIEW_CHANGED');
       assert.match(
         refused.body.error,
-        /^The note's answers changed after the note was staged\. Nothing was sent\. Stage it again/
+        /^An answer it prints changed after the note was staged\. Nothing was sent\. Stage it again/
       );
       // With the Router beside it: the whole batch, and still nothing written.
       const both = await send(app, visit, ['note', 'router']);
@@ -392,8 +394,8 @@ test('a note staged before this change (no digest on its payload) is current, an
     // The row as an older build stored it: every key but the new one.
     const row = db.hyg_staged_write.find((w) => w.kind === 'note');
     const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
-    assert.match(payload.noteFieldsDigest, /^[0-9a-f]{64}$/, 'a note staged now carries it');
-    const { noteFieldsDigest: _dropped, ...legacy } = payload;
+    assert.match(payload.slipAnswersDigest, /^[0-9a-f]{64}$/, 'a note staged now carries it');
+    const { slipAnswersDigest: _dropped, ...legacy } = payload;
     row.payload = typeof row.payload === 'string' ? JSON.stringify(legacy) : legacy;
 
     // An answer changed afterwards: nothing recorded what it was composed
@@ -446,9 +448,9 @@ test('the Additional notes box and the medical history still report THEIR OWN re
     assert.match(refused.body.error, /^The medical-history answer changed after the note was staged/);
     assert.deepEqual(writesSince(client, before), []);
 
-    // Only the answer left changed: now it is note_fields.
+    // Only the answer left changed: now it is slip_answers.
     visit = await saveSlip(app, { ...base, rtc: '3 mo' });
-    assertOutOfDate(visit, 'note', 'note_fields', 'only RTC');
+    assertOutOfDate(visit, 'note', 'slip_answers', 'only RTC');
   } finally {
     await app.close();
   }
@@ -522,12 +524,12 @@ test('the office template still reports its own reason, alone and beside a chang
     assert.deepEqual(writesSince(client, before), []);
 
     // Staged again on the office template: current, and an answer changed now
-    // is note_fields — the template is no longer what differs.
+    // is slip_answers — the template is no longer what differs.
     visit = await stage(app, 'note');
     assertCurrent(visit, 'note', 're-staged');
     assert.ok(byKind(visit, 'note').preview[0].startsWith('S:  Synthetic office recall wording.'));
     visit = await saveSlip(app, { ...visit.slip, rtc: '4 mo' });
-    assertOutOfDate(visit, 'note', 'note_fields', 'on an office template');
+    assertOutOfDate(visit, 'note', 'slip_answers', 'on an office template');
   } finally {
     await app.close();
   }
@@ -566,12 +568,12 @@ test('the Router and the TC handoff behave exactly as before: a changed answer m
     for (const kind of ['router', 'tc-handoff']) {
       const row = db.hyg_staged_write.find((w) => w.kind === kind);
       const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
-      assert.equal('noteFieldsDigest' in payload, false, kind);
+      assert.equal('slipAnswersDigest' in payload, false, kind);
     }
 
     // An answer the note AND the Router print, changed after staging.
     visit = await saveSlip(app, { ...visit.slip, hygieneFindings: 'Second synthetic finding', patientConcerns: 'Second synthetic concern' });
-    assertOutOfDate(visit, 'note', 'note_fields', 'the note');
+    assertOutOfDate(visit, 'note', 'slip_answers', 'the note');
     assertCurrent(visit, 'router', 'the Router: not checked against the slip, as before');
     assertCurrent(visit, 'tc-handoff', 'the handoff prints neither answer');
 
@@ -588,7 +590,7 @@ test('the Router and the TC handoff behave exactly as before: a changed answer m
     assert.equal(byKind(visit, 'router').state, 'Written');
     assert.equal(byKind(visit, 'tc-handoff').state, 'Written');
     assert.equal(byKind(visit, 'note').state, 'Staged');
-    assertOutOfDate(visit, 'note', 'note_fields', 'still out of date');
+    assertOutOfDate(visit, 'note', 'slip_answers', 'still out of date');
   } finally {
     await app.close();
   }
@@ -606,6 +608,192 @@ test('the TC handoff still goes out of date for ITS OWN reason, and the note doe
     visit = await saveSlip(app, { ...visit.slip, collectAtCheckout: { items: ['fl2', 'mouthwash'], other: '' } });
     assertOutOfDate(visit, 'tc-handoff', 'handoff', 'what TC would receive changed');
     assertCurrent(visit, 'note', 'the note does not print the collect list');
+  } finally {
+    await app.close();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The treatment identified today, on the NOTE
+// ─────────────────────────────────────────────────────────────────────────────
+
+const FILLING = { ...CROWN, teeth: [19], code: 'Filling', surfaces: ['M', 'O'], priority: 'preventative' };
+
+async function addItem(app, body) {
+  const res = await api(app.baseUrl, 'POST', '/api/hyg/visit/900001/items' + Q, { body });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.visit;
+}
+
+async function editItem(app, itemId, patch) {
+  const res = await api(app.baseUrl, 'PUT', `/api/hyg/visit/900001/items/${itemId}` + Q, { body: patch });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res.body.visit;
+}
+
+async function removeItem(app, itemId) {
+  const res = await api(app.baseUrl, 'DELETE', `/api/hyg/visit/900001/items/${itemId}` + Q);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res.body.visit;
+}
+
+/** One item change per row: what she does after staging, and words the re-staged note must (not) print. */
+const ITEM_CHANGES = [
+  {
+    name: 'a treatment item added',
+    change: (app) => addItem(app, FILLING),
+    prints: 'Treatment identified today (2):',
+  },
+  {
+    name: 'a treatment item edited',
+    change: (app, visit) => editItem(app, visit.items[0].id, { priority: 'holding', teeth: [30, 31] }),
+    prints: '#30, #31',
+  },
+  {
+    name: 'a treatment item removed',
+    change: (app, visit) => removeItem(app, visit.items[0].id),
+    gone: 'Treatment identified today',
+  },
+];
+
+for (const item of ITEM_CHANGES) {
+  test(`${item.name} after the note is staged: out of date (treatment_items), the Send refuses with nothing written, staging again sends`, async () => {
+    const client = od();
+    const app = await bootHygApp({ od: client });
+    try {
+      let visit = await open(app);
+      visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+      visit = await addItem(app, CROWN);
+      visit = await stage(app, 'note');
+      assertCurrent(visit, 'note', 'current the moment it is staged');
+      const first = byKind(visit, 'note');
+      assert.ok(first.preview.includes('Treatment identified today (1):'));
+
+      // THE CHANGE. In the item route's own response — no GET needed.
+      visit = await item.change(app, visit);
+      assertOutOfDate(visit, 'note', 'treatment_items', 'in the item response');
+      assert.deepEqual(byKind(visit, 'note').preview, first.preview, 'the staged words are untouched');
+      visit = await read(app);
+      assertOutOfDate(visit, 'note', 'treatment_items', 'on the GET');
+
+      // THE SEND REFUSES, before any write.
+      const before = client.writes.length;
+      const refused = await send(app, visit, ['note']);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, 'PREVIEW_CHANGED');
+      assert.match(
+        refused.body.error,
+        /^The treatment identified today changed after the note was staged\. Nothing was sent\. Stage it again/
+      );
+      assert.deepEqual(writesSince(client, before), [], 'zero Open Dental writes');
+      assert.equal(byKind(await read(app), 'note').state, 'Staged', 'nothing was attempted');
+
+      // STAGE AGAIN: current, the treatment as it is now, and it sends that.
+      visit = await stage(app, 'note');
+      assertCurrent(visit, 'note', 're-staged');
+      const text = byKind(visit, 'note').preview.join('\n');
+      if (item.prints) assert.ok(text.includes(item.prints), text);
+      if (item.gone) assert.ok(!text.includes(item.gone), text);
+      const sent = await send(app, visit, ['note']);
+      assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+      const writes = writesSince(client, before);
+      assert.deepEqual(writes.map((w) => w[2]), ['/procedurelogs/GroupNote'], 'one GroupNote and nothing else');
+      assert.equal(writes[0][3].Note, text, 'the note sent is the note she read');
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('an item saved again unchanged, or a field no line prints, never marks the note out of date — and it still sends', async () => {
+  const client = od();
+  const app = await bootHygApp({ od: client });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    await addItem(app, CROWN);
+    visit = await addItem(app, FILLING);
+    visit = await stage(app, 'note');
+    assertCurrent(visit, 'note', 'staged');
+    const [crown, filling] = visit.items;
+
+    // The same values again: a PUT of what is already stored.
+    visit = await editItem(app, crown.id, { priority: crown.priority, teeth: crown.teeth, code: crown.code });
+    assertCurrent(visit, 'note', 'saved again, the same values');
+    // Fields the note prints no line for.
+    visit = await editItem(app, filling.id, { note: 'Synthetic item note' });
+    assertCurrent(visit, 'note', 'the item note');
+    visit = await editItem(app, filling.id, { scheduleNext: true, motivation: ['pain'] });
+    assertCurrent(visit, 'note', 'schedule next and motivation');
+    // A slip save beside it does not move the items digest.
+    visit = await saveSlip(app, visit.slip);
+    assertCurrent(visit, 'note', 'the slip saved again');
+    assertCurrent(await read(app), 'note', 'read');
+
+    const before = client.writes.length;
+    const sent = await send(app, visit, ['note']);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+    assert.deepEqual(writesSince(client, before).map((w) => w[2]), ['/procedurelogs/GroupNote']);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a note staged before the items digest existed is current after an item change, and sends the words she approved', async () => {
+  const client = od();
+  const db = new FakeHygDb();
+  const app = await bootHygApp({ od: client, db });
+  try {
+    let visit = await open(app);
+    visit = await saveSlip(app, { ...visit.slip, ...RECALL });
+    visit = await addItem(app, CROWN);
+    visit = await stage(app, 'note');
+    const staged = byKind(visit, 'note');
+
+    // The row as the first commit of this branch would have stored it: the
+    // slip digest, and no items digest.
+    const row = db.hyg_staged_write.find((w) => w.kind === 'note');
+    const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+    assert.match(payload.treatmentItemsDigest, /^[0-9a-f]{64}$/, 'a note staged now carries it');
+    const { treatmentItemsDigest: _dropped, ...legacy } = payload;
+    row.payload = typeof row.payload === 'string' ? JSON.stringify(legacy) : legacy;
+
+    visit = await addItem(app, FILLING);
+    assertCurrent(visit, 'note', 'no items digest, no comparison');
+    // Its slip digest is still there, and still compared.
+    visit = await saveSlip(app, { ...visit.slip, rtc: '3 mo' });
+    assertOutOfDate(visit, 'note', 'slip_answers', 'the digest it does carry');
+    visit = await saveSlip(app, { ...visit.slip, rtc: RECALL.rtc });
+    assertCurrent(visit, 'note', 'put back');
+
+    const before = client.writes.length;
+    const sent = await send(app, visit, ['note']);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body).slice(0, 400));
+    const writes = writesSince(client, before);
+    assert.deepEqual(writes.map((w) => w[2]), ['/procedurelogs/GroupNote']);
+    assert.equal(writes[0][3].Note, staged.preview.join('\n'), 'the staged words, byte for byte');
+  } finally {
+    await app.close();
+  }
+});
+
+test('beside an item change, an older reason and a slip answer are still the ones named; alone it is treatment_items', async () => {
+  const app = await bootHygApp({ od: od() });
+  try {
+    let visit = await open(app);
+    const base = { ...visit.slip, ...RECALL, medicalHistory: { status: 'no_changes' } };
+    visit = await saveSlip(app, base);
+    visit = await addItem(app, CROWN);
+    visit = await stage(app, 'note');
+
+    visit = await addItem(app, FILLING);
+    assertOutOfDate(visit, 'note', 'treatment_items', 'only the item');
+    visit = await saveSlip(app, { ...base, rtc: '3 mo' });
+    assertOutOfDate(visit, 'note', 'slip_answers', 'an answer and the item');
+    visit = await saveSlip(app, { ...base, rtc: '3 mo', medicalHistory: null });
+    assertOutOfDate(visit, 'note', 'medical_history', 'all three');
+    visit = await saveSlip(app, base);
+    assertOutOfDate(visit, 'note', 'treatment_items', 'only the item again');
   } finally {
     await app.close();
   }

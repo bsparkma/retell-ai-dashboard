@@ -1623,7 +1623,7 @@ class FakeHygDb extends FakeAuditDb {
     }
 
     // existingTxStale.staleKinds: the carriers' stored digests only.
-    if (/^\s*SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,\s+payload->>'medicalHistoryDigest' AS medical_history_digest,\s+payload->>'additionalNotesDigest' AS additional_notes_digest,\s+payload->>'noteTemplateRef' AS note_template_ref,\s+payload->>'noteFieldsDigest' AS note_fields_digest\s+FROM hyg_staged_write\s+WHERE visit_id = \$1 AND office = \$2 AND kind = ANY\(\$3::text\[\]\) AND state = ANY\(\$4::text\[\]\)/i.test(text)) {
+    if (/^\s*SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,\s+payload->>'medicalHistoryDigest' AS medical_history_digest,\s+payload->>'additionalNotesDigest' AS additional_notes_digest,\s+payload->>'noteTemplateRef' AS note_template_ref,\s+payload->>'slipAnswersDigest' AS slip_answers_digest,\s+payload->>'treatmentItemsDigest' AS treatment_items_digest\s+FROM hyg_staged_write\s+WHERE visit_id = \$1 AND office = \$2 AND kind = ANY\(\$3::text\[\]\) AND state = ANY\(\$4::text\[\]\)/i.test(text)) {
       const [visitId, office, kinds, states] = params;
       const rows = this.hyg_staged_write
         .filter((r) => r.visit_id === visitId && r.office === office && kinds.includes(r.kind) && states.includes(r.state))
@@ -1633,7 +1633,8 @@ class FakeHygDb extends FakeAuditDb {
           const medical = payload.medicalHistoryDigest;
           const additional = payload.additionalNotesDigest;
           const tplRef = payload.noteTemplateRef;
-          const noteFields = payload.noteFieldsDigest;
+          const slipAnswers = payload.slipAnswersDigest;
+          const treatmentItems = payload.treatmentItemsDigest;
           return {
             kind: r.kind,
             state: r.state,
@@ -1641,7 +1642,8 @@ class FakeHygDb extends FakeAuditDb {
             medical_history_digest: typeof medical === 'string' ? medical : null,
             additional_notes_digest: typeof additional === 'string' ? additional : null,
             note_template_ref: typeof tplRef === 'string' ? tplRef : null,
-            note_fields_digest: typeof noteFields === 'string' ? noteFields : null,
+            slip_answers_digest: typeof slipAnswers === 'string' ? slipAnswers : null,
+            treatment_items_digest: typeof treatmentItems === 'string' ? treatmentItems : null,
           };
         });
       return { rows, rowCount: rows.length };

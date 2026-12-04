@@ -7,7 +7,7 @@
  *      visit type's opening line; unanswered prints nothing. A slip saved
  *      before the field parses. A staged note goes out of date when THIS field
  *      changes, with its own reason (any other answer the note prints reports
- *      `note_fields` — noteFieldsDigest.test.js).
+ *      `slip_answers` — stagedUnitDigests.test.js).
  *   2. COLLECT AT CHECKOUT. Carried on the checkout alert AND the TC handoff,
  *      as labels; on its own it makes the handoff available.
  *   3. The checkout snapshot carries the records the treatment needs.
@@ -88,7 +88,7 @@ function stagedRow(kind, composed) {
     kind,
     existingTxDigest: composed.payload.existingTxDigest || null,
     medicalHistoryDigest: composed.payload.medicalHistoryDigest || null,
-    noteFieldsDigest: composed.payload.noteFieldsDigest || null,
+    slipAnswersDigest: composed.payload.slipAnswersDigest || null,
     preview: composed.preview,
   };
 }
@@ -154,7 +154,7 @@ test('1: a slip saved before this field (no key at all) parses, unanswered and w
   );
 });
 
-test('1: a staged note goes out of date when the medical history changes, with ITS OWN reason — another printed answer reports note_fields', () => {
+test('1: a staged note goes out of date when the medical history changes, with ITS OWN reason — another printed answer reports slip_answers', () => {
   const before = visit({ visitType: 'adult_prophy_recall', medicalHistory: { status: 'no_changes' } });
   const note = stagedRow('note', compose('note', before));
   const router = stagedRow('router', compose('router', before));
@@ -177,7 +177,7 @@ test('1: a staged note goes out of date when the medical history changes, with I
     frontDeskNote: 'Wants an early morning',
     hygieneFindings: 'Changed after staging',
   });
-  assert.equal(existingTxStale.staleReason(note, ctx(otherField)), 'note_fields');
+  assert.equal(existingTxStale.staleReason(note, ctx(otherField)), 'slip_answers');
   // A slip field this note does not print still leaves it current.
   const unprinted = visit({
     visitType: 'adult_prophy_recall',

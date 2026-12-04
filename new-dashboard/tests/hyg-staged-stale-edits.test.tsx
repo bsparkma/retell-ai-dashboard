@@ -1,14 +1,17 @@
 /**
- * The staged note's `note_fields` reason, as the visit page's tray says it.
+ * The `slip_answers` and `treatment_items` reasons, as the visit page's tray
+ * says them.
  *
- * The SERVER decides a staged note is out of date because a slip answer it
- * prints changed after it was staged (backend/services/hyg/existingTxStale.js).
- * The tray only reads the flag and the reason — so the one thing this side can
- * get wrong is not knowing the word. These pin that it does:
+ * The SERVER decides a staged unit is out of date because an answer it prints,
+ * or the treatment identified today, changed after it was staged
+ * (backend/services/hyg/existingTxStale.js). The tray only reads the flag and
+ * the reason — so the one thing this side can get wrong is not knowing the
+ * word. These pin that it does:
  *
- *   - the contract accepts `note_fields`;
- *   - the tray says it on the note's card, offers "Stage again", and holds the
- *     Send with a sentence that says why;
+ *   - the contract accepts both;
+ *   - the tray says each on the unit's card, offers "Stage again", and holds
+ *     the Send with a sentence that says why — and the two read differently
+ *     from each other and from the existing-treatment reason;
  *   - EVERY reason the contract knows renders a label in both places, so the
  *     next word added to the vocabulary cannot print as "undefined".
  *
@@ -81,28 +84,32 @@ function tray(props: Partial<React.ComponentProps<typeof StagedWritesTray>> = {}
 const REASONS = StagedWriteSchema.shape.staleReason.unwrap().options as readonly StaleReason[];
 
 describe("the staged-write contract", () => {
-  it("accepts the note_fields stale reason, and still refuses a word it does not know", () => {
-    expect(StagedWriteSchema.shape.staleReason.safeParse("note_fields").success).toBe(true);
-    expect(REASONS).toContain("note_fields");
-    expect(StagedWriteSchema.shape.staleReason.safeParse("note_answers").success).toBe(false);
-    // A whole staged write carrying it parses, as a visit response delivers it.
-    const parsed = StagedWriteSchema.safeParse(stagedWrite("note", { existingTxStale: true, staleReason: "note_fields" }));
-    expect(parsed.success).toBe(true);
+  it("accepts slip_answers and treatment_items, and still refuses a word it does not know", () => {
+    for (const reason of ["slip_answers", "treatment_items"] as const) {
+      expect(StagedWriteSchema.shape.staleReason.safeParse(reason).success).toBe(true);
+      expect(REASONS).toContain(reason);
+      // A whole staged write carrying it parses, as a visit response delivers it.
+      expect(StagedWriteSchema.safeParse(stagedWrite("note", { existingTxStale: true, staleReason: reason })).success).toBe(true);
+    }
+    // The name this reason had before it shipped is not a word any more.
+    expect(StagedWriteSchema.shape.staleReason.safeParse("note_fields").success).toBe(false);
+    // The order is the server's order of checks: the four older reasons, then these two.
+    expect(REASONS.slice(-2)).toEqual(["slip_answers", "treatment_items"]);
   });
 });
 
-describe("the tray, when a slip answer changed after the note was staged", () => {
+describe("the tray, when an answer the note prints changed after it was staged", () => {
   it("says the note is out of date and why, offers Stage again, and holds the Send", () => {
     const onStage = vi.fn();
     const onSend = vi.fn();
     tray({
-      staged: [stagedWrite("note", { existingTxStale: true, staleReason: "note_fields" }), stagedWrite("router")],
+      staged: [stagedWrite("note", { existingTxStale: true, staleReason: "slip_answers" }), stagedWrite("router")],
       onStage,
       onSend,
     });
 
     const line = screen.getByTestId("hyg-stale-note");
-    expect(line.textContent).toBe("Out of date — note answers changed. Stage againStage again");
+    expect(line.textContent).toBe("Out of date — an answer it prints changed. Stage againStage again");
     // The staged words stay visible, struck through and labelled.
     expect(screen.getByTestId("hyg-staged-preview-stale-note").textContent).toMatch(/Out of date — not what will be sent/);
     expect(screen.getByTestId("hyg-staged-preview-note").className).toMatch(/line-through/);
@@ -113,7 +120,7 @@ describe("the tray, when a slip answer changed after the note was staged", () =>
     const sendAll = screen.getByTestId("hyg-send-all") as HTMLButtonElement;
     expect(sendAll.disabled).toBe(true);
     expect(screen.getByTestId("hyg-send-all-reason").textContent).toBe(
-      "Stage the visit note again first — the note's answers changed after it was staged.",
+      "Stage the visit note again first — an answer it prints changed after it was staged.",
     );
     fireEvent.click(sendAll);
     expect(onSend).not.toHaveBeenCalled();
@@ -131,12 +138,12 @@ describe("the tray, when a slip answer changed after the note was staged", () =>
           state: "Failed",
           errorMessage: "Open Dental refused it",
           existingTxStale: true,
-          staleReason: "note_fields",
+          staleReason: "slip_answers",
         }),
       ],
     });
     expect(screen.getByTestId("hyg-stale-note").textContent).toBe(
-      "Out of date — note answers changed. Retry, then stage again",
+      "Out of date — an answer it prints changed. Retry, then stage again",
     );
     expect(screen.queryByTestId("hyg-restage-note")).toBeNull();
   });
@@ -145,6 +152,41 @@ describe("the tray, when a slip answer changed after the note was staged", () =>
     tray({ staged: [stagedWrite("note", { existingTxStale: false })] });
     expect(screen.queryByTestId("hyg-stale-note")).toBeNull();
     expect((screen.getByTestId("hyg-send-all") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("the tray, when the treatment identified today changed after staging", () => {
+  it("says so in its own words — not the existing-treatment words, and not the answer words", () => {
+    const onStage = vi.fn();
+    tray({
+      staged: [stagedWrite("note", { existingTxStale: true, staleReason: "treatment_items" })],
+      itemCount: 2,
+      onStage,
+    });
+    expect(screen.getByTestId("hyg-stale-note").textContent).toBe(
+      "Out of date — treatment identified today changed. Stage againStage again",
+    );
+    expect((screen.getByTestId("hyg-send-all") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("hyg-send-all-reason").textContent).toBe(
+      "Stage the visit note again first — the treatment identified today changed after it was staged.",
+    );
+    fireEvent.click(screen.getByTestId("hyg-restage-note"));
+    expect(onStage).toHaveBeenCalledWith("note");
+  });
+
+  it("the three reasons a hygienist could confuse read differently on the card and in the Send's reason", () => {
+    const seen = new Set<string>();
+    for (const reason of ["existing_tx", "slip_answers", "treatment_items"] as const) {
+      tray({ staged: [stagedWrite("note", { existingTxStale: true, staleReason: reason })] });
+      const card = screen.getByTestId("hyg-stale-note").textContent ?? "";
+      const send = screen.getByTestId("hyg-send-all-reason").textContent ?? "";
+      expect(seen.has(card)).toBe(false);
+      expect(seen.has(send)).toBe(false);
+      seen.add(card);
+      seen.add(send);
+      cleanup();
+    }
+    expect(seen.size).toBe(6);
   });
 });
 

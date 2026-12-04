@@ -44,35 +44,40 @@
  *                    PREVIEW_CHANGED rather than send words composed from a
  *                    template the office has since replaced. Checked only when
  *                    the caller passes the CURRENT ref (both callers do).
- *   note_fields    the NOTE prints the slip's ordinary answers — the visit
+ *   slip_answers   the NOTE prints the slip's ordinary answers — the visit
  *                    type, the graded rows, patient concerns, findings, RTC,
  *                    Done today, X-rays and PA details, products, the recall
  *                    interval, perio chart updated, SRP quads; on the generic
  *                    note, every line of the slip. Its payload carries
- *                    `noteFieldsDigest` (stagedWriteComposer.noteFieldsDigest,
+ *                    `slipAnswersDigest` (stagedWriteComposer.slipAnswersDigest,
  *                    the one function that says what is in it). An answer
- *                    saved after the note was staged makes it out of date, so
- *                    the send refuses PREVIEW_CHANGED rather than send the
- *                    words she approved without her later edit. A row staged
- *                    before the digest existed carries none and stays current.
+ *                    saved after staging makes it out of date, so the send
+ *                    refuses PREVIEW_CHANGED rather than send the words she
+ *                    approved without her later edit.
+ *   treatment_items  the NOTE prints the treatment identified today. Its
+ *                    payload carries `treatmentItemsDigest`
+ *                    (stagedWriteComposer.treatmentItemsDigest) of those
+ *                    lines. An item added, edited or removed after staging
+ *                    makes it out of date.
+ *                  A row staged before either digest existed carries none, is
+ *                  not compared for that reason, and stays current.
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
  *
  * ═════════════════════════════════════════════════════════════════════════════
- * THE ORDER OF REASONS, AND WHY note_fields IS LAST
+ * THE ORDER OF REASONS, AND WHY THE TWO NEW ONES ARE LAST
  * ═════════════════════════════════════════════════════════════════════════════
- * existing_tx, medical_history, additional_notes, note_template, note_fields.
- * One reason is reported, the first that applies. `note_fields` was added after
- * the other four and is checked after them, so every case that had a reason
- * before it existed reports the SAME reason now; it is only ever the answer
- * where the answer used to be "current". The five are independent — none of the
- * other four changes the slip digest, and it changes none of theirs — so the
+ * existing_tx, medical_history, additional_notes, note_template, then
+ * slip_answers, then treatment_items. One reason is reported, the first that
+ * applies. The last two were added after the other four and are checked after
+ * them, so every case that had a reason before they existed reports the SAME
+ * reason now; they are only ever the answer where the answer used to be
+ * "current". The six are independent — none changes another's digest — so the
  * order only decides which is named when two changed at once. Whichever is
- * named, the remedy is the same: stage the note again.
+ * named, the remedy is the same: stage it again.
  *
- * NOT COVERED, AND SAID SO: the ROUTER prints the same slip and the treatment
- * identified today, and the NOTE prints the treatment identified today; neither
- * is checked against those here. Only the existing-treatment answers are, for
- * both. The TC handoff is checked whole (above).
+ * NOT COVERED, AND SAID SO: the ROUTER prints the slip and the treatment
+ * identified today and is not checked against either here — only against the
+ * existing-treatment answers. The TC handoff is checked whole (above).
  */
 
 const contract = require('../../hyg/contract.gen.cjs');
@@ -83,18 +88,25 @@ const visitStore = require('./visitStore');
 
 const CARRIER_KINDS = Object.freeze(['note', 'router', 'tc-handoff']);
 const STALE_STATES = Object.freeze(['Staged', 'Failed']);
+/** The kinds whose payload carries `slipAnswersDigest` and `treatmentItemsDigest`. */
+const SLIP_AND_ITEM_KINDS = Object.freeze(['note']);
+
+/** Is this a digest a staged payload really carried? (Absent on a row staged before it existed.) */
+function carried(digest) {
+  return typeof digest === 'string' && digest !== '';
+}
 
 /**
  * Why ONE staged write's stored words are out of date, or null when current.
  *
  * @param {{ kind: string, existingTxDigest: string|null, medicalHistoryDigest: string|null,
  *           additionalNotesDigest?: string|null, noteTemplateRef?: string|null,
- *           noteFieldsDigest?: string|null,
+ *           slipAnswersDigest?: string|null, treatmentItemsDigest?: string|null,
  *           preview: string[] }} row  the stored row's digests and preview
  * @param {{ visit: Record<string, any>, existingTx: object, noteTemplateRef?: string|null }} ctx
  *   the visit as stored now (slip and items), existingTxStore.loadForSend's
  *   answer, and (TE-1) the CURRENT note template ref — currentNoteTemplateRef
- * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|'note_fields'|null}
+ * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|'slip_answers'|'treatment_items'|null}
  */
 function staleReason(row, { visit, existingTx, noteTemplateRef }) {
   if (row.kind === 'note' || row.kind === 'router') {
@@ -119,17 +131,21 @@ function staleReason(row, { visit, existingTx, noteTemplateRef }) {
     ) {
       return 'note_template';
     }
-    // The slip's ordinary answers, the note only, and LAST (see the header). A
-    // row staged before this digest existed carries none and stays current —
-    // its words are still the words she approved, and nothing recorded which
-    // answers they were composed from.
-    if (
-      row.kind === 'note' &&
-      typeof row.noteFieldsDigest === 'string' &&
-      row.noteFieldsDigest !== '' &&
-      row.noteFieldsDigest !== composer.noteFieldsDigest(visit.slip)
-    ) {
-      return 'note_fields';
+    // The slip's ordinary answers, then the treatment identified today — the
+    // two newest reasons, and LAST (see the header). A row staged before a
+    // digest existed carries none and is not compared for it: its words are
+    // still the words she approved, and nothing recorded what they were
+    // composed from.
+    if (SLIP_AND_ITEM_KINDS.includes(row.kind)) {
+      if (carried(row.slipAnswersDigest) && row.slipAnswersDigest !== composer.slipAnswersDigest(row.kind, visit.slip)) {
+        return 'slip_answers';
+      }
+      if (
+        carried(row.treatmentItemsDigest) &&
+        row.treatmentItemsDigest !== composer.treatmentItemsDigest(row.kind, visit.items)
+      ) {
+        return 'treatment_items';
+      }
     }
     return null;
   }
@@ -183,7 +199,8 @@ async function staleKinds(pool, visit) {
             payload->>'medicalHistoryDigest' AS medical_history_digest,
             payload->>'additionalNotesDigest' AS additional_notes_digest,
             payload->>'noteTemplateRef' AS note_template_ref,
-            payload->>'noteFieldsDigest' AS note_fields_digest
+            payload->>'slipAnswersDigest' AS slip_answers_digest,
+            payload->>'treatmentItemsDigest' AS treatment_items_digest
        FROM hyg_staged_write
       WHERE visit_id = $1 AND office = $2 AND kind = ANY($3::text[]) AND state = ANY($4::text[])`,
     [visit.visitId, visit.office, CARRIER_KINDS, STALE_STATES]
@@ -208,7 +225,8 @@ async function staleKinds(pool, visit) {
         medicalHistoryDigest: typeof row.medical_history_digest === 'string' ? row.medical_history_digest : null,
         additionalNotesDigest: typeof row.additional_notes_digest === 'string' ? row.additional_notes_digest : null,
         noteTemplateRef: typeof row.note_template_ref === 'string' ? row.note_template_ref : null,
-        noteFieldsDigest: typeof row.note_fields_digest === 'string' ? row.note_fields_digest : null,
+        slipAnswersDigest: typeof row.slip_answers_digest === 'string' ? row.slip_answers_digest : null,
+        treatmentItemsDigest: typeof row.treatment_items_digest === 'string' ? row.treatment_items_digest : null,
         preview: previews.get(row.kind) || [],
       },
       { visit, existingTx, noteTemplateRef }
