@@ -327,6 +327,12 @@ export default function HygVisit() {
   const slipEditSeq = useRef(0);
   /** An edit held back (SRP with no quad yet): on screen, deliberately not stored. */
   const heldSlip = useRef<HygSlip | null>(null);
+  /**
+   * The slip whose debounced save FAILED, until a later edit or save replaces
+   * it. Without this a failed autosave leaves nothing pending, and Stage could
+   * not tell that what is on screen never reached the server.
+   */
+  const unstoredSlip = useRef<HygSlip | null>(null);
   const [tab, setTab] = useState<"visit" | "ortho">("visit");
   const [orthoSending, setOrthoSending] = useState(false);
   const [orthoError, setOrthoError] = useState<string | null>(null);
@@ -805,6 +811,8 @@ export default function HygVisit() {
       setDraft(next);
       slipEditSeq.current += 1;
       heldSlip.current = null;
+      // Every save is the WHOLE slip, so this edit replaces one that failed to store.
+      unstoredSlip.current = null;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // SRP WITH NO QUAD YET IS HELD, NOT SENT. The server refuses that pair
       // (400) — rightly — and the moment between tapping SRP and tapping a quad
@@ -827,6 +835,8 @@ export default function HygVisit() {
             adopt(await saveSlip(office, aptNum, next));
           } catch (err) {
             if (err instanceof HygApiError) setError(err);
+            // Remembered for Stage, unless a newer edit is already waiting.
+            if (pendingSlip.current === null) unstoredSlip.current = next;
           } finally {
             setSaving(false);
           }
@@ -934,13 +944,46 @@ export default function HygVisit() {
     }
   }, [office, aptNum, adopt]);
 
+  /**
+   * Stage one unit — AFTER her last edit is stored.
+   *
+   * The server composes the staged words from the STORED slip. So a slip edit
+   * whose debounced save has not fired is stored FIRST, and one in flight is
+   * waited for — the order run(), the ortho send and the checkout alert use,
+   * step for step. Without it, typing in Findings and pressing Stage straight
+   * away staged the OLD words, and the queued save then flipped the fresh note
+   * to "Out of date" a moment later.
+   *
+   * UNLIKE run(), A SAVE THAT FAILS REFUSES THE STAGE. run() carries on because
+   * its actions do not read the slip; staging does nothing else. Staging words
+   * that lack what is on her screen would be the defect again, so the save's
+   * own error is shown (the page's banner), the edit stays pending for the next
+   * save or action, and nothing is staged.
+   */
   const onStage = useCallback(
     async (kind: StagedWriteKind) => {
       if (!isOfficeId(office) || !page) return;
       setBusy(true);
       setRefusal(null);
       try {
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+        if (saveInFlight.current) await saveInFlight.current;
+        // Also an autosave that already failed: it left nothing pending.
+        const unsaved = pendingSlip.current ?? unstoredSlip.current;
+        pendingSlip.current = null;
         if (!page.visit) await openVisit(office, aptNum, date);
+        if (unsaved) {
+          try {
+            adopt(await saveSlip(office, aptNum, unsaved));
+            unstoredSlip.current = null;
+          } catch (err) {
+            // Kept for the next save or action — unless she has typed since.
+            if (pendingSlip.current === null) pendingSlip.current = unsaved;
+            if (err instanceof HygApiError) setError(err);
+            return;
+          }
+        }
         adopt(await stageWrite(office, aptNum, kind));
       } catch (err) {
         // A refusal to stage is about the CONTENT — there is nothing of that
