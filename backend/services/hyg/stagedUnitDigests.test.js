@@ -88,9 +88,9 @@ function filled(visitType) {
       hte: { grades: ['WNL'], detail: '' },
       drs: { grades: ['Dr. Synthetic'], detail: '' },
       calculus: { grades: ['Slight'], detail: 'Lower ant' },
-      plaque: { grades: ['Mod'], detail: '' },
-      bleeding: { grades: ['Slight'], detail: '' },
-      perioClass: { grades: ['II'], detail: '' },
+      plaque: { grades: ['Moderate'], detail: '' },
+      bleeding: { grades: ['Minimal'], detail: '' },
+      perioClass: { grades: ['Mild'], detail: '' },
     },
     patientConcerns: 'Synthetic concern',
     hygieneFindings: 'Synthetic finding',
@@ -113,6 +113,11 @@ function filled(visitType) {
   };
 }
 
+// Every pick in `filled` and in EDITS is one of the row's REAL choices
+// (contract.NOTE_CONTROLS): since TE-3b a stored pick that is not among a row's
+// current choices is not printed, and a matrix of picks nothing prints would
+// prove nothing. The pick-that-is-not-a-choice case has its own test below.
+
 /**
  * One edit per family the note can read. `[name, (slip) => edited slip]`.
  * Every one changes an ANSWER; none touches the medical history, the
@@ -123,7 +128,7 @@ const EDITS = [
   ['a graded answer (detail)', (s) => ({ ...s, noteFields: { ...s.noteFields, calculus: { grades: ['Slight'], detail: 'U post' } } })],
   ['a graded answer (cleared)', (s) => ({ ...s, noteFields: { ...s.noteFields, plaque: { grades: [], detail: '' } } })],
   ['the examining doctor', (s) => ({ ...s, noteFields: { ...s.noteFields, drs: { grades: ['Dr. Other'], detail: '' } } })],
-  ['STE', (s) => ({ ...s, noteFields: { ...s.noteFields, ste: { grades: ['Abnormal'], detail: 'left buccal' } } })],
+  ['STE', (s) => ({ ...s, noteFields: { ...s.noteFields, ste: { grades: ['Inflammation/bleeding Mild'], detail: 'left buccal' } } })],
   ['patient concerns', (s) => ({ ...s, patientConcerns: 'A different synthetic concern' })],
   ['patient concerns (cleared)', (s) => ({ ...s, patientConcerns: '' })],
   ['findings', (s) => ({ ...s, hygieneFindings: 'A different synthetic finding' })],
@@ -348,6 +353,44 @@ test('an edit to something the note does not print leaves it current', () => {
     assert.deepEqual(compose('note', after).preview, compose('note', visit(tpl)).preview, name);
     assert.equal(reason(row, after), null, name);
   }
+});
+
+test('TE-3b: a stored pick that is not among the row\'s current choices is not printed — the digest is over what is STORED, so it still moves', () => {
+  // Every fixture pick is a real choice, so the matrix above exercises printing.
+  for (const [id, field] of Object.entries(filled('adult_prophy_recall').noteFields)) {
+    assert.deepEqual(contract.droppedGrades('adult_prophy_recall', id, field), [], `${id} is a real choice`);
+  }
+  const base = filled('adult_prophy_recall');
+  const stray = (pick) => ({ ...base, noteFields: { ...base.noteFields, calculus: { grades: [pick], detail: 'Lower ant' } } });
+  const before = visit(stray('Not a choice'));
+  const staged = compose('note', before);
+  const row = stagedRow('note', staged);
+  assert.ok(staged.preview.includes('Calculus: Lower ant'), 'the stray pick is not printed; her typed detail is');
+
+  // One stray pick swapped for another: the note prints the SAME words, and
+  // the digest still differs. A false "out of date", the preferred direction —
+  // never a missed change.
+  const other = visit(stray('Another non-choice'));
+  assert.deepEqual(compose('note', other).preview, staged.preview);
+  assert.equal(reason(row, other), 'slip_answers');
+  // A stray pick replaced by a real one prints differently, and is flagged.
+  const real = visit(stray('Heavy'));
+  assert.notDeepEqual(compose('note', real).preview, staged.preview);
+  assert.equal(reason(row, real), 'slip_answers');
+
+  // The choices themselves changing is the TEMPLATE changing: its own ref, its
+  // own reason — the slip digest does not move when only the template does.
+  const lines = contract.templateLines('adult_prophy_recall').map((l) =>
+    l.t === 'control' && l.id === 'calculus' ? { ...l, options: ['Not a choice', 'Slight'] } : { ...l }
+  );
+  const office = { ok: true, source: 'office', visitType: 'adult_prophy_recall', version: 4, lines };
+  const onOffice = compose('note', before, { noteTemplate: office });
+  assert.ok(onOffice.preview.includes('Calculus: Not a choice Lower ant'), 'the office made it a choice, so it prints');
+  assert.equal(onOffice.payload.slipAnswersDigest, staged.payload.slipAnswersDigest);
+  assert.equal(
+    existingTxStale.staleReason(row, { visit: before, existingTx: NONE, noteTemplateRef: 'adult_prophy_recall:v4' }),
+    'note_template'
+  );
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
