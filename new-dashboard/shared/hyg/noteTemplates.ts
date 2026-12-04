@@ -545,7 +545,8 @@ function assessment(
   return { t: "assessment", exam, fluoride, findings };
 }
 
-const PROPHY_PROCEDURE = "Polished, flossed, scaled as needed";
+/** The A: line's procedure sentence when a template leaves `procedure` absent. Exported for the editor (TE-2). */
+export const PROPHY_PROCEDURE = "Polished, flossed, scaled as needed";
 
 const SRP_UPPER_SITES =
   "Anesthetic sites: PSA, MSA, ASA, 30 short. Topical anesthetic gel benzocaine 20%.";

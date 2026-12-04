@@ -9,7 +9,7 @@
  *                                                whether the caller may edit
  *   GET  /:visitType/versions?office=            the kept versions: version,
  *                                                action, who, when — NO wording
- *   POST /:visitType?office=          { lines }  save a new version
+ *   POST /:visitType?office=          { lines, baseVersion? }  save a new version
  *   POST /:visitType/restore?office=  { version } make an earlier one current
  *   POST /:visitType/reset?office=    {}        back to CareIN's shipped template
  *   POST /:visitType/copy?office=     { targetOffice }  copy this office's
@@ -40,6 +40,13 @@
  *
  * HONEST SAVE: the store inserts, then reads the version back; the answer is
  * the effective template as it now stands. 500 SAVE_NOT_CONFIRMED otherwise.
+ *
+ * NO SILENT OVERWRITE (TE-2): a save may carry `baseVersion`, the version the
+ * editor loaded (null = CareIN's template). When it is no longer the office's
+ * current effective version the save is refused 409 NOTE_TEMPLATE_CHANGED with
+ * `currentVersion`, and nothing is written — checked inside the insert itself
+ * (noteTemplateStore INSERT_NEXT_IF_BASE). Absent = TE-1's behaviour exactly.
+ * Restore, reset and copy take no base version.
  *
  * AUDIT: one row per save / restore / reset / copy — action CREATE (a new
  * version is created; the audit_log.action CHECK admits no new verb),
@@ -121,11 +128,13 @@ const STORE_STATUS = Object.freeze({
   NOTHING_TO_COPY: 409,
   COPY_SAME_OFFICE: 400,
   VERSION_RACE: 409,
+  NOTE_TEMPLATE_CHANGED: 409,
   SAVE_NOT_CONFIRMED: 500,
 });
 
 function storeRefusal(res, out) {
   const extra = Array.isArray(out.reasons) ? { reasons: out.reasons } : {};
+  if (out.code === 'NOTE_TEMPLATE_CHANGED') extra.currentVersion = out.currentVersion;
   return fail(res, STORE_STATUS[out.code] || 500, out.message, out.code, extra);
 }
 
@@ -235,7 +244,9 @@ router.post(
         problems: problems.map((p) => p.code),
       });
     }
-    const out = await store.save(pool, { office, visitType, lines: body.lines, actor });
+    // `baseVersion` absent stays undefined (TE-1's unguarded save); null and a
+    // number are both real answers ("I loaded CareIN's template" / "I loaded vN").
+    const out = await store.save(pool, { office, visitType, lines: body.lines, actor, baseVersion: body.baseVersion });
     if (!out.ok) return storeRefusal(res, out);
     if (!(await auditVersion(req, res, { office, visitType, version: out.version, prior: out.prior, actionSlug: 'save' }))) {
       return undefined;

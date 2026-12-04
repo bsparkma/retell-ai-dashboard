@@ -22,11 +22,12 @@
  * licence entered here cannot miss on a typo. The panel sends a name and a
  * licence and nothing else.
  *
- * CAN EDIT HYGIENE NOTE TEMPLATES (TE-1). A second collapsed panel per row,
- * shown when the door offers it: one checkbox. A practice admin always can (on
- * and locked); a disabled account's grant is ignored (and cannot be turned on);
- * only an admin reaches this page at all. The panel sends `{ granted }` and
- * nothing else.
+ * CAN EDIT HYGIENE NOTE TEMPLATES (TE-1). One checkbox ON EACH ROW (TE-2:
+ * visible without opening anything), shown when the door offers it. A practice
+ * admin always can (on and locked, "Admins always can"); a disabled account's
+ * grant is ignored (and cannot be turned on); only an admin reaches this page
+ * at all. The box sends `{ granted }` and nothing else. The row's "Note
+ * templates" toggle opens the one-sentence explanation.
  */
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -466,20 +467,46 @@ function SignaturePanel({
 }
 
 /**
- * "Can edit hygiene note templates" for one person (TE-1). Loads when opened.
- * Every change is the server's answer, read back — the box never shows a
- * grant the server did not confirm.
+ * "Can edit hygiene note templates" for one person (TE-1), shown DIRECTLY on
+ * the person's row (TE-2) — the grant is who can change every hygiene note, so
+ * it must be visible without opening anything. Loads with the row. Every change
+ * is the server's answer, read back — the box never shows a grant the server
+ * did not confirm.
+ *
+ * The row carries the checkbox, its locked state in a few words ("Admins
+ * always can", "Disabled: ignored") and any refusal. The "Note templates"
+ * toggle still opens the one-sentence explanation under the row.
  */
-function TemplateEditPanel({
+type TemplateEditState = TemplateEditResponse["templateEdit"];
+
+function templateEditHint(loaded: TemplateEditState): string {
+  if (loaded.viaRole) return "Practice admins can always edit note templates.";
+  if (loaded.disabled) return "This account is disabled, so any grant is ignored.";
+  if (loaded.granted && !loaded.effective) return "This role cannot record hygiene visits, so the grant has no effect.";
+  if (loaded.granted) return "Can save, restore, reset and copy this practice's hygiene note templates.";
+  return "Only admins, and people given this, can change hygiene note templates.";
+}
+
+/** The few words beside a box that cannot be changed, or that does nothing. */
+function templateEditStatus(loaded: TemplateEditState): string | null {
+  if (loaded.viaRole) return "Admins always can";
+  if (loaded.disabled) return "Disabled: ignored";
+  if (loaded.granted && !loaded.effective) return "No effect for this role";
+  return null;
+}
+
+function TemplateEditInline({
   getTemplateEdit,
   saveTemplateEdit,
   user,
+  onLoaded,
 }: {
   getTemplateEdit: (email: string) => Promise<TemplateEditResponse>;
   saveTemplateEdit: (email: string, input: TemplateEditGrantInput) => Promise<TemplateEditResponse>;
   user: TenantUser;
+  onLoaded: (state: TemplateEditState | null) => void;
 }) {
-  const [loaded, setLoaded] = useState<TemplateEditResponse["templateEdit"] | null>(null);
+  const [loaded, setLoaded] = useState<TemplateEditState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -497,8 +524,12 @@ function TemplateEditPanel({
       live = false;
     };
     // Role and status change what the box means (admin = always on, disabled =
-    // ignored): re-read when either changes under an open panel.
+    // ignored): re-read when either changes.
   }, [getTemplateEdit, user.email, user.role, user.status]);
+
+  useEffect(() => {
+    onLoaded(loaded);
+  }, [loaded, onLoaded]);
 
   const save = async (granted: boolean) => {
     setBusy(true);
@@ -521,8 +552,8 @@ function TemplateEditPanel({
   }
   if (!loaded) {
     return (
-      <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
+      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground" data-testid={`template-edit-loading-${user.email}`}>
+        <Loader2 className="h-3 w-3 animate-spin" /> Note templates…
       </div>
     );
   }
@@ -530,30 +561,27 @@ function TemplateEditPanel({
   const checked = loaded.viaRole || loaded.granted;
   // An admin is always on and locked. A disabled account can be turned OFF but not on.
   const locked = busy || loaded.viaRole || (loaded.disabled && !loaded.granted);
-  let hint: string;
-  if (loaded.viaRole) hint = "Practice admins can always edit note templates.";
-  else if (loaded.disabled) hint = "This account is disabled, so any grant is ignored.";
-  else if (loaded.granted && !loaded.effective) hint = "This role cannot record hygiene visits, so the grant has no effect.";
-  else if (loaded.granted) hint = "Can save, restore, reset and copy this practice's hygiene note templates.";
-  else hint = "Only admins, and people given this, can change hygiene note templates.";
+  const status = templateEditStatus(loaded);
 
   return (
-    <div className="space-y-1.5 py-1" data-testid={`template-edit-panel-${user.email}`}>
-      <label className="flex items-center gap-2 text-sm text-foreground">
+    <div className="mt-1" data-testid={`template-edit-panel-${user.email}`}>
+      <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
         <input
           type="checkbox"
-          className="h-4 w-4"
+          className="h-3.5 w-3.5"
           checked={checked}
           disabled={locked}
           onChange={(e) => void save(e.target.checked)}
           data-testid={`template-edit-checkbox-${user.email}`}
         />
         Can edit hygiene note templates
-        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {status && (
+          <span className="text-muted-foreground" data-testid={`template-edit-status-${user.email}`}>
+            ({status})
+          </span>
+        )}
+        {busy && <Loader2 className="h-3 w-3 animate-spin" />}
       </label>
-      <p className="text-xs text-muted-foreground" data-testid={`template-edit-hint-${user.email}`}>
-        {hint}
-      </p>
       {refusal && <RefusalNote refusal={refusal} testId={`template-edit-refusal-${user.email}`} />}
     </div>
   );
@@ -579,6 +607,8 @@ function UserRow({
   // Collapsed by default; opening it is what loads the signature.
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [templateEditOpen, setTemplateEditOpen] = useState(false);
+  // The grant as the server last answered it (null until the row's box loads).
+  const [templateEdit, setTemplateEdit] = useState<TemplateEditState | null>(null);
   const getTemplateEdit = door.getTemplateEdit;
   const saveTemplateEdit = door.saveTemplateEdit;
 
@@ -636,6 +666,14 @@ function UserRow({
             {templateEditOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             <FileText className="h-3 w-3" /> Note templates
           </button>
+        )}
+        {getTemplateEdit && saveTemplateEdit && (
+          <TemplateEditInline
+            getTemplateEdit={getTemplateEdit}
+            saveTemplateEdit={saveTemplateEdit}
+            user={user}
+            onLoaded={setTemplateEdit}
+          />
         )}
         {refusal && <RefusalNote refusal={refusal} testId={`refusal-${user.email}`} />}
       </td>
@@ -718,7 +756,9 @@ function UserRow({
     {templateEditOpen && getTemplateEdit && saveTemplateEdit && (
       <tr className="bg-muted/30" data-testid={`template-edit-row-${user.email}`}>
         <td colSpan={6} className="px-3 pb-3 pt-1">
-          <TemplateEditPanel getTemplateEdit={getTemplateEdit} saveTemplateEdit={saveTemplateEdit} user={user} />
+          <p className="py-1 text-xs text-muted-foreground" data-testid={`template-edit-hint-${user.email}`}>
+            {templateEdit ? templateEditHint(templateEdit) : "Loading…"}
+          </p>
         </td>
       </tr>
     )}

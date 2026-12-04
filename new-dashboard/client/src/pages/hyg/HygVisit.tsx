@@ -103,7 +103,7 @@ import {
   stepPerioSend,
   unstageWrite,
   updateTreatmentItem,
-  loadNoteTemplateMap,
+  loadNoteTemplates,
   type HygVisitMutation,
   type HygVisitPage,
   type NoteTemplateMap,
@@ -274,18 +274,29 @@ export default function HygVisit() {
    * (which controls and fields it shows, which chips say "(draft)"). Null until
    * loaded, and on a failed read — the form then shows the shipped templates.
    * The server composes the staged note from the real template either way.
+   *
+   * TE-2: a failed read is no longer quiet. `noteTemplatesFailed` makes the
+   * form SAY its fields may not match the note, and `canEditTemplates` (the
+   * server's answer) is what offers "Edit this template".
    */
   const [noteTemplates, setNoteTemplates] = useState<NoteTemplateMap | null>(null);
+  const [noteTemplatesFailed, setNoteTemplatesFailed] = useState(false);
+  const [canEditTemplates, setCanEditTemplates] = useState(false);
   // Bumped when the server says the template changed under a staged note, so
   // the form re-reads it instead of showing the old template's rows.
   const [templatesGen, setTemplatesGen] = useState(0);
   useEffect(() => {
     // Never show one office's template on another office's visit while loading.
     setNoteTemplates(null);
+    setNoteTemplatesFailed(false);
+    setCanEditTemplates(false);
     if (!isOfficeId(office)) return undefined;
     const controller = new AbortController();
-    void loadNoteTemplateMap(office, controller.signal).then((map) => {
-      if (!controller.signal.aborted) setNoteTemplates(map);
+    void loadNoteTemplates(office, controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
+      setNoteTemplates(res.status === "loaded" ? res.map : null);
+      setNoteTemplatesFailed(res.status === "failed");
+      setCanEditTemplates(res.status === "loaded" && res.canEdit);
     });
     return () => controller.abort();
   }, [office, templatesGen]);
@@ -1235,6 +1246,8 @@ export default function HygVisit() {
                 suggestion={suggestion}
                 onChange={onSlipChange}
                 templates={noteTemplates}
+                templatesFailed={noteTemplatesFailed}
+                templateEditorOffice={canEditTemplates && isOfficeId(office) ? office : null}
               />
               {/* HN-2: every visit type, between the note fields and the Router.
                   Locked once a note is staged or sent (see additionalNotesLocked).
