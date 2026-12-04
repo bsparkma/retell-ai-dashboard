@@ -6,7 +6,8 @@
  *   1. MEDICAL HISTORY. "No changes" and "these changes" print right after the
  *      visit type's opening line; unanswered prints nothing. A slip saved
  *      before the field parses. A staged note goes out of date when THIS field
- *      changes — and only this slip field.
+ *      changes, with its own reason (any other answer the note prints reports
+ *      `slip_answers` — stagedUnitDigests.test.js).
  *   2. COLLECT AT CHECKOUT. Carried on the checkout alert AND the TC handoff,
  *      as labels; on its own it makes the handoff available.
  *   3. The checkout snapshot carries the records the treatment needs.
@@ -87,6 +88,7 @@ function stagedRow(kind, composed) {
     kind,
     existingTxDigest: composed.payload.existingTxDigest || null,
     medicalHistoryDigest: composed.payload.medicalHistoryDigest || null,
+    slipAnswersDigest: composed.payload.slipAnswersDigest || null,
     preview: composed.preview,
   };
 }
@@ -152,7 +154,7 @@ test('1: a slip saved before this field (no key at all) parses, unanswered and w
   );
 });
 
-test('1: a staged note goes out of date when the medical history changes — and ONLY that slip field', () => {
+test('1: a staged note goes out of date when the medical history changes, with ITS OWN reason — another printed answer reports slip_answers', () => {
   const before = visit({ visitType: 'adult_prophy_recall', medicalHistory: { status: 'no_changes' } });
   const note = stagedRow('note', compose('note', before));
   const router = stagedRow('router', compose('router', before));
@@ -166,15 +168,23 @@ test('1: a staged note goes out of date when the medical history changes — and
   assert.equal(existingTxStale.staleReason(note, ctx(cleared)), 'medical_history');
   assert.equal(existingTxStale.staleReason(router, ctx(changed)), null, 'the Router never prints it');
 
-  // Any OTHER slip field: the note keeps the words it was staged with (the
-  // general slip fix is a separate item, deliberately not this one).
+  // Any OTHER slip answer the note prints: out of date too, under the general
+  // reason (PREMISE UPDATE — this used to assert null, the defect: the staged
+  // words were sent and the later edit never reached the chart).
   const otherField = visit({
     visitType: 'adult_prophy_recall',
     medicalHistory: { status: 'no_changes' },
     frontDeskNote: 'Wants an early morning',
     hygieneFindings: 'Changed after staging',
   });
-  assert.equal(existingTxStale.staleReason(note, ctx(otherField)), null);
+  assert.equal(existingTxStale.staleReason(note, ctx(otherField)), 'slip_answers');
+  // A slip field this note does not print still leaves it current.
+  const unprinted = visit({
+    visitType: 'adult_prophy_recall',
+    medicalHistory: { status: 'no_changes' },
+    frontDeskNote: 'Wants an early morning',
+  });
+  assert.equal(existingTxStale.staleReason(note, ctx(unprinted)), null);
 
   // A note staged BEFORE this field existed (no digest) reads out of date only
   // once there is an answer it does not print.

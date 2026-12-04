@@ -26,9 +26,7 @@
  * CHECKOUT V2: TWO MORE REASONS, AND ONLY TWO
  * ═════════════════════════════════════════════════════════════════════════════
  *   medical_history  the NOTE prints the medical-history answer; its payload
- *                    carries `medicalHistoryDigest` of that one line. This is
- *                    the ONLY slip field a staged note is checked against —
- *                    the general slip-currency fix is a separate item.
+ *                    carries `medicalHistoryDigest` of that one line.
  *   handoff          the TC HANDOFF's preview now prints what TC receives (the
  *                    items, the existing answers, the records, the collect
  *                    list). It is checked by RECOMPOSING it from what is stored
@@ -46,7 +44,63 @@
  *                    PREVIEW_CHANGED rather than send words composed from a
  *                    template the office has since replaced. Checked only when
  *                    the caller passes the CURRENT ref (both callers do).
+ *   slip_answers   the NOTE and the ROUTER print the slip's ordinary answers.
+ *                    The note: the visit type, the graded rows, patient
+ *                    concerns, findings, RTC, Done today, X-rays and PA
+ *                    details, products, the recall interval, perio chart
+ *                    updated, SRP quads; on the generic note, every line of
+ *                    the slip. The Router: every line of the slip, whatever
+ *                    the visit type, and the record statuses. Each payload
+ *                    carries `slipAnswersDigest`
+ *                    (stagedWriteComposer.slipAnswersDigest — the one function
+ *                    that says what is in it, per kind). An answer saved after
+ *                    staging makes the unit out of date, so the send refuses
+ *                    PREVIEW_CHANGED rather than send the words she approved
+ *                    without her later edit.
+ *   treatment_items  the NOTE and the ROUTER print the treatment identified
+ *                    today (the Router also lists the records it needs). Each
+ *                    payload carries `treatmentItemsDigest`
+ *                    (stagedWriteComposer.treatmentItemsDigest) of what it
+ *                    printed. An item added, edited or removed after staging
+ *                    makes the unit out of date.
+ *                  A row staged before either digest existed carries none, is
+ *                  not compared for that reason, and stays current.
  * The flag keeps its old name, `existingTxStale`; `staleReason` says which.
+ *
+ * ═════════════════════════════════════════════════════════════════════════════
+ * THE ORDER OF REASONS, AND WHY THE TWO NEW ONES ARE LAST
+ * ═════════════════════════════════════════════════════════════════════════════
+ * existing_tx, medical_history, additional_notes, note_template, then
+ * slip_answers, then treatment_items. (The Router has no medical history,
+ * Additional notes or template: existing_tx, slip_answers, treatment_items.)
+ * One reason is reported, the first that applies. The last two were added
+ * after the other four and are checked after them, so every case that had a
+ * reason before they existed reports the SAME reason now; they are only ever
+ * the answer where the answer used to be "current". The reasons are
+ * independent — none changes another's digest — so the order only decides
+ * which is named when two changed at once. Whichever is named, the remedy is
+ * the same: stage it again.
+ *
+ * ═════════════════════════════════════════════════════════════════════════════
+ * WHY THE ROUTER IS CHECKED BY DIGEST, NOT RECOMPOSED LIKE THE HANDOFF
+ * ═════════════════════════════════════════════════════════════════════════════
+ * The Router's preview is four blocks: the slip's lines, the treatment
+ * identified today, the existing treatment, and the records. Each is covered:
+ * the slip's lines and the record statuses by `slipAnswersDigest`; the
+ * treatment lines and which records it needs by `treatmentItemsDigest`; the
+ * existing treatment by `existingTxDigest`. Nothing else is printed, and
+ * nothing printed depends on the clock, on who is looking or on a counter.
+ *
+ * Recomposing and comparing the whole preview would be as complete, and was
+ * not chosen, for two reasons. It cannot say WHICH thing changed without these
+ * digests anyway. And it would judge every Router staged before this existed —
+ * a row with no record of what it was composed from — where a digest that is
+ * absent is simply not compared, the rule every other reason here follows.
+ *
+ * STILL NOT COVERED, AND SAID SO: the typed-name block's staff roster is not
+ * re-checked after staging; and the send's second check (after a row is
+ * claimed) reads the visit loaded when the request began, so a slip or item
+ * save that lands DURING a send is not seen by it.
  */
 
 const contract = require('../../hyg/contract.gen.cjs');
@@ -57,17 +111,25 @@ const visitStore = require('./visitStore');
 
 const CARRIER_KINDS = Object.freeze(['note', 'router', 'tc-handoff']);
 const STALE_STATES = Object.freeze(['Staged', 'Failed']);
+/** The kinds whose payload carries `slipAnswersDigest` and `treatmentItemsDigest`. */
+const SLIP_AND_ITEM_KINDS = Object.freeze(['note', 'router']);
+
+/** Is this a digest a staged payload really carried? (Absent on a row staged before it existed.) */
+function carried(digest) {
+  return typeof digest === 'string' && digest !== '';
+}
 
 /**
  * Why ONE staged write's stored words are out of date, or null when current.
  *
  * @param {{ kind: string, existingTxDigest: string|null, medicalHistoryDigest: string|null,
  *           additionalNotesDigest?: string|null, noteTemplateRef?: string|null,
+ *           slipAnswersDigest?: string|null, treatmentItemsDigest?: string|null,
  *           preview: string[] }} row  the stored row's digests and preview
  * @param {{ visit: Record<string, any>, existingTx: object, noteTemplateRef?: string|null }} ctx
  *   the visit as stored now (slip and items), existingTxStore.loadForSend's
  *   answer, and (TE-1) the CURRENT note template ref — currentNoteTemplateRef
- * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|null}
+ * @returns {'existing_tx'|'medical_history'|'handoff'|'additional_notes'|'note_template'|'slip_answers'|'treatment_items'|null}
  */
 function staleReason(row, { visit, existingTx, noteTemplateRef }) {
   if (row.kind === 'note' || row.kind === 'router') {
@@ -91,6 +153,22 @@ function staleReason(row, { visit, existingTx, noteTemplateRef }) {
       (row.noteTemplateRef || null) !== (noteTemplateRef || null)
     ) {
       return 'note_template';
+    }
+    // The slip's ordinary answers, then the treatment identified today — the
+    // two newest reasons, and LAST (see the header). A row staged before a
+    // digest existed carries none and is not compared for it: its words are
+    // still the words she approved, and nothing recorded what they were
+    // composed from.
+    if (SLIP_AND_ITEM_KINDS.includes(row.kind)) {
+      if (carried(row.slipAnswersDigest) && row.slipAnswersDigest !== composer.slipAnswersDigest(row.kind, visit.slip)) {
+        return 'slip_answers';
+      }
+      if (
+        carried(row.treatmentItemsDigest) &&
+        row.treatmentItemsDigest !== composer.treatmentItemsDigest(row.kind, visit.items)
+      ) {
+        return 'treatment_items';
+      }
     }
     return null;
   }
@@ -143,7 +221,9 @@ async function staleKinds(pool, visit) {
     `SELECT kind, state, payload->>'existingTxDigest' AS existing_tx_digest,
             payload->>'medicalHistoryDigest' AS medical_history_digest,
             payload->>'additionalNotesDigest' AS additional_notes_digest,
-            payload->>'noteTemplateRef' AS note_template_ref
+            payload->>'noteTemplateRef' AS note_template_ref,
+            payload->>'slipAnswersDigest' AS slip_answers_digest,
+            payload->>'treatmentItemsDigest' AS treatment_items_digest
        FROM hyg_staged_write
       WHERE visit_id = $1 AND office = $2 AND kind = ANY($3::text[]) AND state = ANY($4::text[])`,
     [visit.visitId, visit.office, CARRIER_KINDS, STALE_STATES]
@@ -168,6 +248,8 @@ async function staleKinds(pool, visit) {
         medicalHistoryDigest: typeof row.medical_history_digest === 'string' ? row.medical_history_digest : null,
         additionalNotesDigest: typeof row.additional_notes_digest === 'string' ? row.additional_notes_digest : null,
         noteTemplateRef: typeof row.note_template_ref === 'string' ? row.note_template_ref : null,
+        slipAnswersDigest: typeof row.slip_answers_digest === 'string' ? row.slip_answers_digest : null,
+        treatmentItemsDigest: typeof row.treatment_items_digest === 'string' ? row.treatment_items_digest : null,
         preview: previews.get(row.kind) || [],
       },
       { visit, existingTx, noteTemplateRef }
