@@ -14813,10 +14813,10 @@ var require_zod = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.z = void 0;
-    var z25 = __importStar(require_external());
-    exports2.z = z25;
+    var z26 = __importStar(require_external());
+    exports2.z = z26;
     __exportStar(require_external(), exports2);
-    exports2.default = z25;
+    exports2.default = z26;
   }
 });
 
@@ -15017,12 +15017,16 @@ __export(contract_entry_exports, {
   NurtureTrackKey: () => NurtureTrackKey,
   NurtureTrackUnavailableReason: () => NurtureTrackUnavailableReason,
   NurtureType: () => NurtureType,
+  OFFICE_LOGO_CONTENT_TYPES: () => OFFICE_LOGO_CONTENT_TYPES,
+  OFFICE_LOGO_MAX_BYTES: () => OFFICE_LOGO_MAX_BYTES,
+  OFFICE_LOGO_MAX_SIDE: () => OFFICE_LOGO_MAX_SIDE,
   OPEN_CASE_STATUSES: () => OPEN_CASE_STATUSES,
   OPPORTUNITIES_WINDOW_DEFAULT_MONTHS: () => OPPORTUNITIES_WINDOW_DEFAULT_MONTHS,
   OPPORTUNITIES_WINDOW_MAX_MONTHS: () => OPPORTUNITIES_WINDOW_MAX_MONTHS,
   OPPORTUNITIES_WINDOW_MIN_MONTHS: () => OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent: () => OdTextConsent,
   OfficeId: () => OfficeId,
+  OfficeLogoContentType: () => OfficeLogoContentType,
   PLAN_ACCEPT_CONSENT_MAX: () => PLAN_ACCEPT_CONSENT_MAX,
   PLAN_ACCEPT_DRAFT_CONSENT: () => PLAN_ACCEPT_DRAFT_CONSENT,
   PLAN_ACCEPT_DRAFT_MARKER: () => PLAN_ACCEPT_DRAFT_MARKER,
@@ -15048,6 +15052,7 @@ __export(contract_entry_exports, {
   PLAN_PAGE_EXPIRY_DAYS_MAX: () => PLAN_PAGE_EXPIRY_DAYS_MAX,
   PLAN_PAGE_EXPIRY_DAYS_MIN: () => PLAN_PAGE_EXPIRY_DAYS_MIN,
   PLAN_PAGE_HISTORY_MAX: () => PLAN_PAGE_HISTORY_MAX,
+  PLAN_PAGE_LOGO_CSS: () => PLAN_PAGE_LOGO_CSS,
   PLAN_PAGE_PRESENTS_FROM: () => PLAN_PAGE_PRESENTS_FROM,
   PLAN_PAGE_PUBLIC_PATH: () => PLAN_PAGE_PUBLIC_PATH,
   PLAN_PAGE_REVOKE_REASONS: () => PLAN_PAGE_REVOKE_REASONS,
@@ -15151,6 +15156,8 @@ __export(contract_entry_exports, {
   TC_INTAKE_KIND_LABELS: () => TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS: () => TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS: () => TC_NOTIFICATION_LEVEL_LABELS,
+  TC_OFFICE_LOGO_ERROR: () => TC_OFFICE_LOGO_ERROR,
+  TC_OFFICE_LOGO_ERROR_CODES: () => TC_OFFICE_LOGO_ERROR_CODES,
   TC_PLAN_ACCEPT_ERROR_CODES: () => TC_PLAN_ACCEPT_ERROR_CODES,
   TC_PLAN_PAGE_ERROR: () => TC_PLAN_PAGE_ERROR,
   TC_PLAN_PAGE_ERROR_CODES: () => TC_PLAN_PAGE_ERROR_CODES,
@@ -15286,6 +15293,10 @@ __export(contract_entry_exports, {
   TcNotificationSource: () => TcNotificationSource,
   TcNurtureEnrollment: () => TcNurtureEnrollment,
   TcObjection: () => TcObjection,
+  TcOfficeLogo: () => TcOfficeLogo,
+  TcOfficeLogoRemoveRequest: () => TcOfficeLogoRemoveRequest,
+  TcOfficeLogoSaveResponse: () => TcOfficeLogoSaveResponse,
+  TcOfficeLogosResponse: () => TcOfficeLogosResponse,
   TcPlanAcceptConsentApproveRequest: () => TcPlanAcceptConsentApproveRequest,
   TcPlanAcceptConsentSaveRequest: () => TcPlanAcceptConsentSaveRequest,
   TcPlanAcceptConsentState: () => TcPlanAcceptConsentState,
@@ -15374,7 +15385,7 @@ __export(contract_entry_exports, {
   Urgency: () => Urgency,
   Uuid: () => Uuid,
   VoiceHandoffDetail: () => VoiceHandoffDetail,
-  ZodError: () => import_zod24.ZodError,
+  ZodError: () => import_zod25.ZodError,
   addBusinessDays: () => addBusinessDays,
   allPresetViolations: () => allPresetViolations,
   amortizeMonthlyCents: () => amortizeMonthlyCents,
@@ -15450,6 +15461,8 @@ __export(contract_entry_exports, {
   nurtureTouch: () => nurtureTouch,
   nurtureTrack: () => nurtureTrack,
   odToothText: () => odToothText,
+  officeLogoExtension: () => officeLogoExtension,
+  officeLogoInspect: () => officeLogoInspect,
   openQuestionCount: () => openQuestionCount,
   orderConsultBlockKeys: () => orderConsultBlockKeys,
   orderRequestedItems: () => orderRequestedItems,
@@ -15551,7 +15564,7 @@ __export(contract_entry_exports, {
   videoUrlProblem: () => videoUrlProblem,
   wrapToChars: () => wrapToChars,
   wrapToWidth: () => wrapToWidth,
-  z: () => import_zod24.z
+  z: () => import_zod25.z
 });
 module.exports = __toCommonJS(contract_entry_exports);
 
@@ -22843,6 +22856,38 @@ function itemPatientText(item) {
 
 // shared/tc/planPage.ts
 var import_zod22 = __toESM(require_zod(), 1);
+
+// shared/hyg/teeth.ts
+var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
+var LOWER_PRIMARY = "TSRQPONMLK".split("");
+var PRIMARY_OFFSET = 100;
+var PRIMARY_LETTERS = [...UPPER_PRIMARY, ...LOWER_PRIMARY];
+function isPrimaryTooth(tooth) {
+  return tooth > PRIMARY_OFFSET && tooth <= PRIMARY_OFFSET + PRIMARY_LETTERS.length;
+}
+function toothLabel(tooth) {
+  if (tooth > PRIMARY_OFFSET) {
+    return PRIMARY_LETTERS[tooth - PRIMARY_OFFSET - 1] ?? String(tooth);
+  }
+  return String(tooth);
+}
+function primaryToNumber(letter) {
+  return PRIMARY_OFFSET + PRIMARY_LETTERS.indexOf(letter) + 1;
+}
+function toothText(tooth) {
+  return isPrimaryTooth(tooth) ? toothLabel(tooth) : `#${toothLabel(tooth)}`;
+}
+function teethText(teeth) {
+  return teeth.map(toothText).join(", ");
+}
+function odToothText(tooth) {
+  const t = tooth.trim();
+  if (t === "") return "";
+  if (/^[A-T]$/.test(t)) return t;
+  return `#${t}`;
+}
+
+// shared/tc/planPage.ts
 var PLAN_PAGE_EXPIRY_DAYS_DEFAULT = 30;
 var PLAN_PAGE_EXPIRY_DAYS_MIN = 7;
 var PLAN_PAGE_EXPIRY_DAYS_MAX = 90;
@@ -22952,6 +22997,13 @@ var TcPlanPageContent = import_zod22.z.object({
   ifWeWait: import_zod22.z.array(PlanWaitBlock).max(CONSULT_BLOCKS_MAX),
   gallery: import_zod22.z.array(import_zod22.z.object({ galleryId: Uuid2, category: Text(200), description: Text(4e3) }).strict()).max(CONSULT_GALLERY_PICKS_MAX),
   nextSteps: import_zod22.z.object({ block: PlanTextBlock.nullable(), line: Text(CONSULT_NEXT_STEP_MAX) }).strict().nullable(),
+  /**
+   * (CB-P2) "What we found": the consult's findings, each the builder's own
+   * shape and rules (TcConsultFinding: 1–300 characters, the teeth). Absent
+   * on a snapshot sent before CB-P2, and absent (never empty) when the
+   * section is off or has no finding.
+   */
+  findings: import_zod22.z.array(TcConsultFinding).min(1).max(CONSULT_FINDINGS_MAX).optional(),
   /** The estimate (and the link) is valid until this instant. */
   expiresAt: Iso
 }).strict();
@@ -23084,6 +23136,7 @@ function buildPlanPageContent(input) {
       }
     ] : []
   ) : [];
+  const findings = on.has("found") ? (consult.findings ?? []).map((f) => ({ text: f.text, teeth: [...f.teeth] })) : [];
   const nextBlock = on.has("next_step") ? textBlock(blocksOf("next_steps")[0]) : null;
   const nextLine = on.has("next_step") ? consult.nextStep.trim() : "";
   const content = {
@@ -23097,6 +23150,7 @@ function buildPlanPageContent(input) {
     ifWeWait,
     gallery,
     nextSteps: nextBlock || nextLine ? { block: nextBlock, line: nextLine } : null,
+    ...findings.length ? { findings } : {},
     expiresAt: input.expiresAt
   };
   return { ok: true, content: TcPlanPageContent.parse(content) };
@@ -23134,15 +23188,29 @@ function telHref(phone) {
   const digits = phone.replace(/[^\d+]/g, "");
   return digits.replace(/\D/g, "").length >= 7 ? `tel:${digits}` : null;
 }
-function renderPlanPageDocument(content, { imageSrc, after = "" }) {
+var PLAN_PAGE_LOGO_CSS = ".logo{display:block;max-width:220px;max-height:80px;width:auto;height:auto;margin:0 0 10px;object-fit:contain}";
+function findingTeeth(teeth) {
+  if (!teeth.length) return "";
+  return `${teeth.length === 1 ? "tooth" : "teeth"} ${teethText(teeth)}`;
+}
+function renderPlanPageDocument(content, { imageSrc, after = "", logoSrc = null }) {
   const c = content;
   const parts = [];
+  const logo = logoSrc ? `<style>${PLAN_PAGE_LOGO_CSS}</style><img class="logo" src="${esc(logoSrc)}" alt="">` : "";
   parts.push(
-    `<header><p class="office">${esc(c.office.name)}</p><h1>Your treatment plan</h1></header>`
+    `<header>${logo}<p class="office">${esc(c.office.name)}</p><h1>Your treatment plan</h1></header>`
   );
   if (c.personalNote) parts.push(`<section class="note" data-section="note">${esc(c.personalNote)}</section>`);
   if (c.welcome) {
     parts.push(`<section data-section="welcome"><h2>${esc(c.welcome.title)}</h2>${paragraphs2(c.welcome.paragraphs)}</section>`);
+  }
+  if (c.findings && c.findings.length) {
+    parts.push(
+      `<section data-section="found"><h2>What we found</h2><ul>` + c.findings.map((f) => {
+        const teeth = findingTeeth(f.teeth);
+        return `<li>${esc(f.text)}${teeth ? ` <span class="tooth">(${esc(teeth)})</span>` : ""}</li>`;
+      }).join("") + "</ul></section>"
+    );
   }
   if (c.education) {
     const v = c.education.video;
@@ -23459,38 +23527,124 @@ var PLAN_ALERT_TITLE = "CareIN";
 var PLAN_ALERT_VIEWED_BODY = "A patient opened their treatment plan";
 var PLAN_ALERT_ACCEPTED_BODY = "A patient accepted their treatment plan";
 
-// ../backend/tc/contract.entry.ts
-var import_zod24 = __toESM(require_zod());
-
-// shared/hyg/teeth.ts
-var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
-var LOWER_PRIMARY = "TSRQPONMLK".split("");
-var PRIMARY_OFFSET = 100;
-var PRIMARY_LETTERS = [...UPPER_PRIMARY, ...LOWER_PRIMARY];
-function isPrimaryTooth(tooth) {
-  return tooth > PRIMARY_OFFSET && tooth <= PRIMARY_OFFSET + PRIMARY_LETTERS.length;
+// shared/tc/officeLogo.ts
+var import_zod24 = __toESM(require_zod(), 1);
+var OFFICE_LOGO_MAX_BYTES = 500 * 1024;
+var OFFICE_LOGO_MAX_SIDE = 4096;
+var OFFICE_LOGO_CONTENT_TYPES = ["image/png", "image/jpeg", "image/webp"];
+var OfficeLogoContentType = import_zod24.z.enum(OFFICE_LOGO_CONTENT_TYPES);
+var TC_OFFICE_LOGO_ERROR_CODES = [
+  "OFFICE_LOGO_INVALID_UPLOAD",
+  // 400 — not exactly one file in a multipart field named "file" (and nothing else)
+  "OFFICE_LOGO_TOO_LARGE",
+  // 413 — over OFFICE_LOGO_MAX_BYTES
+  "OFFICE_LOGO_TYPE_NOT_ALLOWED",
+  // 415 — the bytes are not a PNG, JPEG or WEBP image (an SVG never is)
+  "OFFICE_LOGO_UNREADABLE",
+  // 415 — its size could not be read, or it is over OFFICE_LOGO_MAX_SIDE a side
+  "OFFICE_LOGO_STORAGE_UNAVAILABLE",
+  // 503 — logo storage is not set up in this environment; nothing was saved
+  "NO_OFFICE_LOGO"
+  // 404 — the office has no logo
+];
+var TC_OFFICE_LOGO_ERROR = {
+  OFFICE_LOGO_INVALID_UPLOAD: "OFFICE_LOGO_INVALID_UPLOAD",
+  OFFICE_LOGO_TOO_LARGE: "OFFICE_LOGO_TOO_LARGE",
+  OFFICE_LOGO_TYPE_NOT_ALLOWED: "OFFICE_LOGO_TYPE_NOT_ALLOWED",
+  OFFICE_LOGO_UNREADABLE: "OFFICE_LOGO_UNREADABLE",
+  OFFICE_LOGO_STORAGE_UNAVAILABLE: "OFFICE_LOGO_STORAGE_UNAVAILABLE",
+  NO_OFFICE_LOGO: "NO_OFFICE_LOGO"
+};
+var TcOfficeLogo = import_zod24.z.object({
+  /** Changes on every upload (also the page's cache-busting version). */
+  logoId: import_zod24.z.string().uuid(),
+  contentType: OfficeLogoContentType,
+  byteSize: import_zod24.z.number().int().min(1).max(OFFICE_LOGO_MAX_BYTES),
+  updatedAt: import_zod24.z.string().datetime({ offset: true }),
+  updatedBy: import_zod24.z.string().max(320)
+}).strict();
+var TcOfficeLogosResponse = import_zod24.z.object({
+  success: import_zod24.z.literal(true),
+  /** False: logo storage is not set up in this environment (an upload would be refused). */
+  storageConfigured: import_zod24.z.boolean(),
+  offices: import_zod24.z.array(import_zod24.z.object({ office: import_zod24.z.string().min(1).max(32), logo: TcOfficeLogo.nullable() }).strict()).max(50)
+}).strict();
+var TcOfficeLogoSaveResponse = import_zod24.z.object({
+  success: import_zod24.z.literal(true),
+  office: import_zod24.z.string().min(1).max(32),
+  logo: TcOfficeLogo.nullable()
+}).strict();
+var TcOfficeLogoRemoveRequest = import_zod24.z.object({}).strict();
+var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+function ascii(b, at, len) {
+  let s = "";
+  for (let i = at; i < at + len && i < b.length; i += 1) s += String.fromCharCode(b[i]);
+  return s;
 }
-function toothLabel(tooth) {
-  if (tooth > PRIMARY_OFFSET) {
-    return PRIMARY_LETTERS[tooth - PRIMARY_OFFSET - 1] ?? String(tooth);
+function u16be(b, at) {
+  return b[at] << 8 | b[at + 1];
+}
+function u32be(b, at) {
+  return (b[at] << 24 >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3];
+}
+function pngSize(b) {
+  if (b.length < 24 || ascii(b, 12, 4) !== "IHDR") return { width: 0, height: 0 };
+  return { width: u32be(b, 16), height: u32be(b, 20) };
+}
+function jpegSize(b) {
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 255) {
+      i += 1;
+      continue;
+    }
+    const marker = b[i + 1];
+    if (marker === 255) {
+      i += 1;
+      continue;
+    }
+    if (marker === 216 || marker === 1 || marker >= 208 && marker <= 215) {
+      i += 2;
+      continue;
+    }
+    if (marker === 217 || marker === 218) break;
+    const len = u16be(b, i + 2);
+    if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+      return { width: u16be(b, i + 7), height: u16be(b, i + 5) };
+    }
+    if (len < 2) break;
+    i += 2 + len;
   }
-  return String(tooth);
+  return { width: 0, height: 0 };
 }
-function primaryToNumber(letter) {
-  return PRIMARY_OFFSET + PRIMARY_LETTERS.indexOf(letter) + 1;
+function webpSize(b) {
+  const chunk = ascii(b, 12, 4);
+  const at = (k) => b[k] ?? 0;
+  if (chunk === "VP8X" && b.length >= 30) {
+    return { width: 1 + (at(24) | at(25) << 8 | at(26) << 16), height: 1 + (at(27) | at(28) << 8 | at(29) << 16) };
+  }
+  if (chunk === "VP8L" && b.length >= 25 && at(20) === 47) {
+    return { width: 1 + (at(21) | (at(22) & 63) << 8), height: 1 + (at(22) >> 6 | at(23) << 2 | (at(24) & 15) << 10) };
+  }
+  if (chunk === "VP8 " && b.length >= 30 && at(23) === 157 && at(24) === 1 && at(25) === 42) {
+    return { width: (at(26) | at(27) << 8) & 16383, height: (at(28) | at(29) << 8) & 16383 };
+  }
+  return { width: 0, height: 0 };
 }
-function toothText(tooth) {
-  return isPrimaryTooth(tooth) ? toothLabel(tooth) : `#${toothLabel(tooth)}`;
+function officeLogoInspect(bytes) {
+  const b = bytes;
+  if (!b || b.length < 16) return null;
+  if (PNG_SIGNATURE.every((v, i) => b[i] === v)) return { contentType: "image/png", ...pngSize(b) };
+  if (b[0] === 255 && b[1] === 216 && b[2] === 255) return { contentType: "image/jpeg", ...jpegSize(b) };
+  if (ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 4) === "WEBP") return { contentType: "image/webp", ...webpSize(b) };
+  return null;
 }
-function teethText(teeth) {
-  return teeth.map(toothText).join(", ");
+function officeLogoExtension(contentType) {
+  return contentType === "image/png" ? "png" : contentType === "image/jpeg" ? "jpg" : "webp";
 }
-function odToothText(tooth) {
-  const t = tooth.trim();
-  if (t === "") return "";
-  if (/^[A-T]$/.test(t)) return t;
-  return `#${t}`;
-}
+
+// ../backend/tc/contract.entry.ts
+var import_zod25 = __toESM(require_zod());
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   ACCENT_MIN_CONTRAST,
@@ -23687,12 +23841,16 @@ function odToothText(tooth) {
   NurtureTrackKey,
   NurtureTrackUnavailableReason,
   NurtureType,
+  OFFICE_LOGO_CONTENT_TYPES,
+  OFFICE_LOGO_MAX_BYTES,
+  OFFICE_LOGO_MAX_SIDE,
   OPEN_CASE_STATUSES,
   OPPORTUNITIES_WINDOW_DEFAULT_MONTHS,
   OPPORTUNITIES_WINDOW_MAX_MONTHS,
   OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent,
   OfficeId,
+  OfficeLogoContentType,
   PLAN_ACCEPT_CONSENT_MAX,
   PLAN_ACCEPT_DRAFT_CONSENT,
   PLAN_ACCEPT_DRAFT_MARKER,
@@ -23718,6 +23876,7 @@ function odToothText(tooth) {
   PLAN_PAGE_EXPIRY_DAYS_MAX,
   PLAN_PAGE_EXPIRY_DAYS_MIN,
   PLAN_PAGE_HISTORY_MAX,
+  PLAN_PAGE_LOGO_CSS,
   PLAN_PAGE_PRESENTS_FROM,
   PLAN_PAGE_PUBLIC_PATH,
   PLAN_PAGE_REVOKE_REASONS,
@@ -23821,6 +23980,8 @@ function odToothText(tooth) {
   TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS,
+  TC_OFFICE_LOGO_ERROR,
+  TC_OFFICE_LOGO_ERROR_CODES,
   TC_PLAN_ACCEPT_ERROR_CODES,
   TC_PLAN_PAGE_ERROR,
   TC_PLAN_PAGE_ERROR_CODES,
@@ -23956,6 +24117,10 @@ function odToothText(tooth) {
   TcNotificationSource,
   TcNurtureEnrollment,
   TcObjection,
+  TcOfficeLogo,
+  TcOfficeLogoRemoveRequest,
+  TcOfficeLogoSaveResponse,
+  TcOfficeLogosResponse,
   TcPlanAcceptConsentApproveRequest,
   TcPlanAcceptConsentSaveRequest,
   TcPlanAcceptConsentState,
@@ -24120,6 +24285,8 @@ function odToothText(tooth) {
   nurtureTouch,
   nurtureTrack,
   odToothText,
+  officeLogoExtension,
+  officeLogoInspect,
   openQuestionCount,
   orderConsultBlockKeys,
   orderRequestedItems,
