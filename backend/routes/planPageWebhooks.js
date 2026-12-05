@@ -855,7 +855,16 @@ async function renderPlan(req, res, { live, session, token, at }) {
  */
 async function logoSrcFor(req, live, token) {
   if (!logoAssets.isConfigured()) return null;
-  const row = await tenantDb.withTenantDb(req, (pool) => logoStore.rowFor(pool, live.row.office_id));
+  // The logo is cosmetic and not part of the snapshot: a failed lookup (a DB
+  // error, or this image running before its migration) must never cost the
+  // patient their plan — it draws the header without a logo instead.
+  let row;
+  try {
+    row = await tenantDb.withTenantDb(req, (pool) => logoStore.rowFor(pool, live.row.office_id));
+  } catch {
+    console.warn(`[plan-page] logo lookup failed office=${live.row.office_id}; drawing without a logo`);
+    return null;
+  }
   if (!row) return null;
   return `${COOKIE_PATH}/p/logo?t=${encodeURIComponent(token)}&v=${encodeURIComponent(String(row.logo_id))}`;
 }
