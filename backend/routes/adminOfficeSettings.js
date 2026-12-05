@@ -27,6 +27,8 @@
  *   /hyg-offices[/:office]                         hyg  ┘
  *   GET /runbook-switches                          tc   nurture, scheduled sending (EL-2d),
  *                                                       opportunities — READ-ONLY
+ *   /office-logos[/remove|/image]                  tc   (CB-P2) the office logo on the
+ *                                                       patient plan page — routes/officeLogos.js
  *
  * NO NEW WRITE MECHANICS. Every write above is the existing persist() path
  * (registry.setPlatformSetting's dual-write + office_setting read-back), with
@@ -77,6 +79,9 @@ const TC_SWITCH_PATHS = [
 router.use(TC_SWITCH_PATHS, requireModule('tc'));
 router.use('/hyg-offices', requireModule('hyg'));
 router.use('/runbook-switches', requireModule('tc'));
+// (CB-P2) The office logo shown on TC's patient plan page: the same gate as the
+// switches above (admin.all at the mount, then the tc module).
+router.use('/office-logos', requireModule('tc'), require('./officeLogos'));
 
 /**
  * The read-only keys, in the order the page shows them. (EL-2d) the scheduled

@@ -2,7 +2,10 @@
 
 /**
  * Print-template logos in Azure Blob (CO-3) — the R4 referral-attachment
- * pattern (services/tc/referralAttachmentStore.js), against its OWN container:
+ * pattern (services/tc/referralAttachmentStore.js), against its OWN container.
+ * (CB-P2) The OFFICE logo shown on the patient's plan page lives here too
+ * (putOfficeLogo), under its own office-scoped key; same container, same
+ * refusals, same read path (getLogo):
  *
  *   - CONFIGURED BY NAME, NO SECRETS. TC's storage account
  *     (`TC_BLOB_ACCOUNT_URL`), container `TC_PRINT_ASSETS_BLOB_CONTAINER`
@@ -87,6 +90,35 @@ async function putLogo({ tenantSlug, office, data, contentType }) {
   return { key };
 }
 
+/**
+ * (CB-P2) Store an OFFICE logo (the plan page's header). The key is
+ * tenant/<slug>/tc/office-logo-<office>/<uuid>.<png|jpg|webp> — office-scoped,
+ * never a filename. Resolves only once the service confirmed the write.
+ * @param {{ tenantSlug: string, office: string, data: Buffer, contentType: 'image/png'|'image/jpeg'|'image/webp' }} args
+ * @returns {Promise<{ key: string }>}
+ */
+async function putOfficeLogo({ tenantSlug, office, data, contentType }) {
+  const { buildBlobKey } = require('../blobStore');
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/webp' ? 'webp' : null;
+  if (!ext) throw new Error('[printAssetStore] not a logo content type');
+  const key = buildBlobKey({
+    tenantSlug,
+    module: 'tc',
+    entity: `office-logo-${String(office).replace(/_/g, '-')}`,
+    ext,
+    id: crypto.randomUUID(),
+  });
+  try {
+    await getContainerClient()
+      .getBlockBlobClient(key)
+      .uploadData(data, { blobHTTPHeaders: { blobContentType: contentType } });
+  } catch (err) {
+    if (isMissingContainer(err)) throw unavailable(`container '${containerName()}' does not exist`);
+    throw err;
+  }
+  return { key };
+}
+
 /** Read a logo's bytes back. Throws PRINT_LOGO_STORAGE_UNAVAILABLE when storage is not there. */
 async function getLogo(key) {
   try {
@@ -107,4 +139,4 @@ function setContainerClientForTests(client) {
   containerClient = client;
 }
 
-module.exports = { UNAVAILABLE_MESSAGE, isConfigured, containerName, putLogo, getLogo, resetForTests, setContainerClientForTests };
+module.exports = { UNAVAILABLE_MESSAGE, isConfigured, containerName, putLogo, putOfficeLogo, getLogo, resetForTests, setContainerClientForTests };
