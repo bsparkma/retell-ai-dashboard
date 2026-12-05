@@ -398,7 +398,10 @@ and case); `token_hash` and `unsubscribe_token_hash` (SHA-256 hex, UNIQUE —
 the tokens themselves are in the email only); `recipient_address`
 (lowercased; the case's email, corrected only for a typo); **`content`**
 (jsonb object — the frozen snapshot, `TcPlanPageContent` in
-`shared/tc/planPage.ts`; PHI; never presenter notes, never a gallery title);
+`shared/tc/planPage.ts`; PHI; never presenter notes, never a gallery title;
+since CB-P2 an OPTIONAL `findings` key — "What we found", the consult's
+findings as the builder stores them, present only when the section is on and
+has a finding, so a version sent earlier parses and draws unchanged);
 `consult_version`; `sent_by`, `sent_at`; `expires_at` (7–90 days after
 `sent_at`, CHECK); `revoked_by`, `revoked_at`, `revoke_reason` (`revoked` |
 `superseded`, all three or none); `first_viewed_at`, `last_viewed_at`,
@@ -507,3 +510,34 @@ Coordinator side: `tc_plan_page.acceptance` (READ, the printable record),
 `tc_plan_page.activity` (READ, the alert feed), `tc_plan_accept_consent`
 (READ, UPDATE, refusals by slug) and `tc_plan_accept_consent.approve`. Never
 the typed name, the note or the wording.
+
+## The office logo (CB-P2, `1797200000000_tc_office_logos`)
+
+One image per office, uploaded in Admin → Office settings and shown at the top
+of the patient plan page. Full design:
+`docs/reports/feature-tc-plan-page-findings-logo.md`.
+
+**`tc_office_logos`** — at most one row per office (`office_id` PK, format
+CHECK): `logo_id` (uuid, UNIQUE, new on every upload — the page's cache
+version and the audit resource id), `blob_key` (CHECK
+`tenant/<slug>/tc/office-logo-<office>/<uuid>.<png|jpg|webp>`; the bytes live in
+the private `print-assets` Blob container, `services/tc/printAssetStore.js`
+`putOfficeLogo`), `content_type` (CHECK `image/png`, `image/jpeg`,
+`image/webp` — the type found in the BYTES at upload, never SVG), `byte_size`
+(1–512000), `updated_by`, `updated_at`. A replace overwrites the row; a
+remove deletes it (the old blob stays in the container, unreferenced). Not
+part of any snapshot: the page reads the VERSION ROW's office's row at view
+time.
+
+**Grants.** `carein_app`: SELECT, INSERT, DELETE, UPDATE of the logo columns
+(never `office_id`). **down()** refuses while any office has a logo.
+
+**Routes.** `/api/admin/office-settings/office-logos` (admin.all + tc):
+`GET /`, `POST /?office=` (multipart `file`), `POST /remove?office=` `{}`,
+`GET /image?office=`. Public: `GET /api/webhooks/plan-page/p/logo?t=&v=` —
+a live link with its session; `Cache-Control: private, max-age=300`.
+
+**Audit.** `tc_office_logo` — CREATE (`logo_none`), UPDATE (`logo_set`),
+DELETE (`logo_set`), resource = the logo id, with the office. Public side:
+`tc_plan.page_logo_view` UNAUTHORIZED for a request without a session (a
+served logo is not PHI and is not audited). No filename, no key.
