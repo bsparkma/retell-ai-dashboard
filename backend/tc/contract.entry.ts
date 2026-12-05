@@ -72,6 +72,11 @@ export * from "../../new-dashboard/shared/tc/emailLibrary";
 // CB-T: the consult's case types and content blocks — vocabulary, plain-text
 // rules, the approval hash, CareIN's shipped library and the office merge.
 export * from "../../new-dashboard/shared/tc/consultContent";
+// CB-P1: the patient plan page — its frozen snapshot, the one builder and the
+// one renderer the public page and the coordinator's preview share, and the
+// plan's money math (moved from the dashboard so both sides compute alike).
+export * from "../../new-dashboard/shared/tc/planMoney";
+export * from "../../new-dashboard/shared/tc/planPage";
 // The routes compose small request shapes (status-transition bodies, complete/
 // reschedule payloads) from contract pieces; export the SAME zod instance so
 // those shapes and the contract schemas share one library version.

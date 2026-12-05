@@ -12,44 +12,19 @@
  * snapshot slide — the legacy OD pull is omitted entirely.
  */
 import { CalendarCheck, CheckCircle2, Clock, Heart, MessageCircleQuestion, Shield, Smile, Star } from "lucide-react";
-import type { OfficeId, TcCase, TcCaseItem, TcCasePhase, TcGalleryCase } from "@shared/tc/contract";
+import type { OfficeId, TcCase, TcCasePhase, TcGalleryCase } from "@shared/tc/contract";
 import { formatCents } from "../money";
 import type { CashDiscountCents, MonthlyOptionCents } from "../lib/financing";
 import { TcMediaPair } from "../gallery/GalleryGrid";
+import { itemPatientText } from "@shared/tc/planMoney";
 
 // ── Derivations ─────────────────────────────────────────────────────────────
 
-/**
- * The case total the patient is asked to invest: the sum of per-item
- * patientPortionCents when itemized, else the case-level caseValueCents.
- */
-export function casePatientPortionCents(c: TcCase): number {
-  const itemized = c.phases.reduce(
-    (sum, p) => sum + p.items.reduce((s, i) => s + i.patientPortionCents, 0),
-    0,
-  );
-  return itemized > 0 ? itemized : c.caseValueCents;
-}
-
-/**
- * The 2–4 monthly options worth showing a patient: eligible only, promo terms
- * first, then cheapest monthly payment.
- */
-export function pickPresentationOptions(options: MonthlyOptionCents[]): MonthlyOptionCents[] {
-  return options
-    .filter((o) => o.eligible && o.monthlyCents > 0)
-    .sort((a, b) => {
-      if (a.isPromo !== b.isPromo) return a.isPromo ? -1 : 1;
-      return a.monthlyCents - b.monthlyCents;
-    })
-    .slice(0, 4);
-}
-
-/** Patient-facing display text for an item: patientDescription over the clinical name. */
-export function itemPatientText(item: TcCaseItem): string {
-  const desc = item.patientDescription.trim();
-  return desc || item.procedureName;
-}
+// CB-P1: casePatientPortionCents, pickPresentationOptions and itemPatientText
+// moved, unchanged, to shared/tc/planMoney.ts so the patient plan page's
+// snapshot (built on the server) uses the deck's exact figures and wording.
+// Re-exported so every caller is unchanged; itemPatientText is used below too.
+export { casePatientPortionCents, itemPatientText, pickPresentationOptions } from "@shared/tc/planMoney";
 
 // ── Shared shell ────────────────────────────────────────────────────────────
 
