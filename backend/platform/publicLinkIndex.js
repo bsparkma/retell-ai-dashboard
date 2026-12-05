@@ -58,12 +58,16 @@ const acsConfig = require('../config/acsEmail');
  * referral email (routes/referralPageWebhooks.js). It expires like a
  * referral_link, and is resolved with NO legacy fallback (every one of them
  * was registered at mint).
- * @typedef {'referral_link' | 'unsubscribe' | 'referral_page'} LinkKind
+ * 'plan_page' (CB-P1): the "View your plan securely" link a coordinator emails
+ * a patient (routes/planPageWebhooks.js). It expires with the quote (7–90
+ * days), and is resolved with NO legacy fallback (every one is registered at
+ * mint, control migration 1790100000000).
+ * @typedef {'referral_link' | 'unsubscribe' | 'referral_page' | 'plan_page'} LinkKind
  */
-const KINDS = Object.freeze(['referral_link', 'unsubscribe', 'referral_page']);
+const KINDS = Object.freeze(['referral_link', 'unsubscribe', 'referral_page', 'plan_page']);
 
 /** The kinds that must carry an expiry (the table's expiry CHECK). */
-const EXPIRING_KINDS = Object.freeze(['referral_link', 'referral_page']);
+const EXPIRING_KINDS = Object.freeze(['referral_link', 'referral_page', 'plan_page']);
 
 /** The module a public link's tenant must be entitled to. */
 const REQUIRED_MODULE = 'tc';

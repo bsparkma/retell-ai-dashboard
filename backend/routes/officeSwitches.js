@@ -19,6 +19,8 @@
  *   PUT    /tc-referral-patient-email-offices/:office
  *   GET    /tc-referral-secure-page-offices           the secure referral page (SP-1a)
  *   PUT    /tc-referral-secure-page-offices/:office
+ *   GET    /tc-plan-page-offices                      the patient plan page (CB-P1)
+ *   PUT    /tc-plan-page-offices/:office
  *
  * THE DOORS. This router carries no gate of its own; each mount brings one:
  *
@@ -62,6 +64,7 @@ const tcAutoCheckout = require('../config/tcAutoCheckout');
 const tcReferralEmail = require('../config/tcReferralEmail');
 const tcReferralPatientEmail = require('../config/tcReferralPatientEmail');
 const tcReferralSecurePage = require('../config/tcReferralSecurePage');
+const tcPlanPage = require('../config/tcPlanPage');
 const { realOffices } = require('../config/tcOfficeSwitch');
 const { sessionTenantSlug } = require('../platform/sessionTenant');
 const odOffices = require('../config/odOffices');
@@ -593,6 +596,65 @@ router.put('/tc-referral-secure-page-offices/:office', async (req, res) => {
           ? 409
           : 500;
     return fail(res, status, 'Could not save the referral secure page switch', code);
+  }
+});
+
+// ── TC patient plan page switch (CB-P1) — the same shape again ──────────────
+// ON: a coordinator can send a patient a secure link to their treatment plan.
+
+/** @param {string|null} tenantSlug the SESSION tenant (MT-2b) */
+function tcPlanPagePayload(tenantSlug) {
+  return {
+    offices: realOffices(tenantSlug).map((office) => tcPlanPage.officeState(tenantSlug, office)),
+    settingKey: tcPlanPage.settingKey,
+  };
+}
+
+/** GET /tc-plan-page-offices — refreshed from the control plane before answering. */
+router.get('/tc-plan-page-offices', async (req, res) => {
+  const refreshed = await tcPlanPage.refreshFromDb(sessionTenantSlug(req));
+  return res.json({ success: true, ...tcPlanPagePayload(sessionTenantSlug(req)), controlPlaneError: refreshed.error });
+});
+
+/**
+ * PUT /tc-plan-page-offices/:office   { enabled: boolean }
+ *
+ * Writes, re-reads from the database, answers with what was stored. Audited
+ * to the acting user's own (session) tenant, `priorState` on|off.
+ */
+router.put('/tc-plan-page-offices/:office', async (req, res) => {
+  const office = String(req.params.office || '');
+  const enabled = req.body ? req.body.enabled : undefined;
+  if (typeof enabled !== 'boolean') {
+    return fail(res, 400, 'enabled must be true or false', 'INVALID_BODY');
+  }
+  if (!realOffices(sessionTenantSlug(req)).includes(office)) {
+    return fail(res, 404, 'No such office', 'INVALID_OFFICE');
+  }
+
+  try {
+    await tcPlanPage.refreshFromDb(sessionTenantSlug(req));
+    const before = tcPlanPage.officeState(sessionTenantSlug(req), office);
+    await tcPlanPage.persist(sessionTenantSlug(req), office, enabled, actorEmail(req));
+    await audit(req, {
+      action: 'UPDATE',
+      resourceType: 'platform_setting',
+      resourceId: tcPlanPage.settingKey,
+      result: 'SUCCESS',
+      office,
+      priorState: before.enabled ? 'on' : 'off',
+    });
+    return res.json({ success: true, ...tcPlanPagePayload(sessionTenantSlug(req)) });
+  } catch (err) {
+    const code = err && err.code ? err.code : 'TC_PLAN_PAGE_SWITCH_WRITE_FAILED';
+    console.error('[platform] plan page switch write failed:', err && err.message ? err.message : err);
+    const status =
+      code === 'INVALID_OFFICE' || code === 'INVALID_BODY'
+        ? 400
+        : code === 'OFFICE_SETTING_TENANT_NOT_WRITABLE'
+          ? 409
+          : 500;
+    return fail(res, status, 'Could not save the plan page switch', code);
   }
 });
 

@@ -245,16 +245,25 @@ test('the closed vocabulary: the CHECK literal, the backfill and officeSettingKe
   // 1790000000000, which adds tc_nurture_send_enabled — also born in
   // office_setting, so the frozen backfill still names the MT-2a ten, and
   // 1789900000000's literal is everything but the twelfth.
+  // CB-P1 (disclosed edit): the newest migration that sets the CHECK is now
+  // 1790100000000, which adds tc_plan_page_enabled — also born in
+  // office_setting. 1789900000000's literal is everything but the twelfth and
+  // thirteenth; 1790000000000's is everything but the thirteenth.
   const literal = [...constraints.office_setting_key_vocabulary.check.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-  const ADDED_AFTER_MT2A = ['tc_referral_secure_page_enabled', 'tc_nurture_send_enabled'];
+  const ADDED_AFTER_MT2A = ['tc_referral_secure_page_enabled', 'tc_nurture_send_enabled', 'tc_plan_page_enabled'];
   const mt2a = keys.OFFICE_SETTING_KEYS.filter((k) => !ADDED_AFTER_MT2A.includes(k));
   assert.deepEqual([...literal].sort(), [...mt2a].sort());
   assert.deepEqual([...backfillMigration.ALL_KEYS].sort(), [...mt2a].sort());
   const sp1a = [...require('../migrations/1789900000000_referral_secure_page_control').KEY_CHECK.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...sp1a].sort(), keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled').sort());
-  const latest = [...require('../migrations/1790000000000_tc_nurture_send_control').KEY_CHECK.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(
+    [...sp1a].sort(),
+    keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled' && k !== 'tc_plan_page_enabled').sort()
+  );
+  const el2d = [...require('../migrations/1790000000000_tc_nurture_send_control').KEY_CHECK.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...el2d].sort(), keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_plan_page_enabled').sort());
+  const latest = [...require('../migrations/1790100000000_tc_plan_page_control').KEY_CHECK.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual([...latest].sort(), [...keys.OFFICE_SETTING_KEYS].sort());
-  assert.equal(keys.OFFICE_SETTING_KEYS.length, 12);
+  assert.equal(keys.OFFICE_SETTING_KEYS.length, 13);
   for (const stays of ['tc_email_enabled', 'tc_sms_enabled', 'call_retention_days']) {
     assert.equal(keys.isOfficeSettingKey(stays), false, `${stays} stays global`);
   }
