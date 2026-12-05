@@ -753,11 +753,79 @@ export const TcPlanPageSummary = z
   .strict();
 export type TcPlanPageSummary = z.infer<typeof TcPlanPageSummary>;
 
+/**
+ * (CB-A) The preferred-time choices on "Request my appointment". Slugs are
+ * stored (tc_plan_page_acceptances.preferred_times, CHECKed to this list by
+ * tenant migration 1797100000000); the labels are what the patient and the TC
+ * read.
+ */
+export const PLAN_ACCEPT_TIMES = ["mornings", "afternoons", "early_week", "late_week"] as const;
+export const PlanAcceptTime = z.enum(PLAN_ACCEPT_TIMES);
+export type PlanAcceptTime = z.infer<typeof PlanAcceptTime>;
+export const PLAN_ACCEPT_TIME_LABELS: Record<PlanAcceptTime, string> = {
+  mornings: "Mornings",
+  afternoons: "Afternoons",
+  early_week: "Early in the week",
+  late_week: "Later in the week",
+};
+
+/**
+ * (CB-A) A patient's acceptance of ONE sent version, as the coordinator sees
+ * it. Immutable once written. `typedName` and `note` are the patient's own
+ * words: shown to the TC, never audited or logged.
+ */
+export const TcPlanPageAcceptanceSummary = z
+  .object({
+    acceptanceId: Uuid,
+    version: z.number().int().min(1),
+    acceptedAt: Iso,
+    typedName: Text(120),
+    deviceLabel: Text(80),
+    preferredTimes: z.array(PlanAcceptTime).max(PLAN_ACCEPT_TIMES.length),
+    note: Text(300),
+    consentVersion: z.number().int().min(1),
+    /** The status the case was in when the patient accepted. */
+    caseStatusBefore: Text(40),
+    /** Did the acceptance move the case to Accepted (false: it was already past it, or terminal). */
+    caseMoved: z.boolean(),
+  })
+  .strict();
+export type TcPlanPageAcceptanceSummary = z.infer<typeof TcPlanPageAcceptanceSummary>;
+
+/** (CB-A) The two plan events a TC may file a ready-made chart note for (review-then-send, AT-2). */
+export const PLAN_CHART_EVENTS = ["sent", "accepted"] as const;
+export const PlanChartEvent = z.enum(PLAN_CHART_EVENTS);
+export type PlanChartEvent = z.infer<typeof PlanChartEvent>;
+
+/** (CB-A) A chart-note item made for one plan event: the activity item id the "Log to chart" dialog opens. */
+export const TcPlanChartItem = z
+  .object({
+    itemId: z.string().regex(/^case_event:[0-9a-f-]{36}$/),
+    /** Already written to the Open Dental chart through Log to chart. */
+    onChart: z.boolean(),
+  })
+  .strict();
+export type TcPlanChartItem = z.infer<typeof TcPlanChartItem>;
+
+/** (CB-A) One sent version with its acceptance and its chart-note items. */
+export const TcPlanPageVersion = TcPlanPageSummary.extend({
+  acceptance: TcPlanPageAcceptanceSummary.nullable(),
+  chartItems: z
+    .object({ sent: TcPlanChartItem.nullable(), accepted: TcPlanChartItem.nullable() })
+    .strict(),
+}).strict();
+export type TcPlanPageVersion = z.infer<typeof TcPlanPageVersion>;
+
 /** GET …/plan-pages — the office's switch and the case's sent versions, newest first. */
 export const TcPlanPageStatus = z
   .object({
     enabled: z.boolean(),
-    pages: z.array(TcPlanPageSummary).max(PLAN_PAGE_HISTORY_MAX),
+    /**
+     * (CB-A) Whether "Accept this plan" is offered on this office's pages: the
+     * tc_plan_accept_enabled switch, and approved financial-consent wording.
+     */
+    accept: z.object({ enabled: z.boolean(), consentApproved: z.boolean() }).strict(),
+    pages: z.array(TcPlanPageVersion).max(PLAN_PAGE_HISTORY_MAX),
   })
   .strict();
 export type TcPlanPageStatus = z.infer<typeof TcPlanPageStatus>;
