@@ -170,9 +170,46 @@ const STRICT_CSP_DIRECTIVES = Object.freeze([
 ]);
 
 /**
- * The CSP header value. @param {Record<string, string>} [overrides] directive → value (replaces, keeps order; new ones appended)
+ * The directive names an override may use. Valueless directives
+ * (upgrade-insecure-requests, block-all-mixed-content) are deliberately absent.
+ */
+const CSP_DIRECTIVE_NAMES = Object.freeze([
+  'default-src',
+  'script-src',
+  'script-src-elem',
+  'script-src-attr',
+  'style-src',
+  'style-src-elem',
+  'style-src-attr',
+  'img-src',
+  'font-src',
+  'connect-src',
+  'media-src',
+  'object-src',
+  'frame-src',
+  'child-src',
+  'worker-src',
+  'manifest-src',
+  'form-action',
+  'frame-ancestors',
+  'base-uri',
+  'sandbox',
+  'report-to',
+  'report-uri',
+]);
+
+/**
+ * The CSP header value. Throws on an unknown directive name, or a value that
+ * is not a non-empty string or contains ';' or a line break (a header
+ * injection or a smuggled directive).
+ * @param {Record<string, string>} [overrides] directive → value (replaces, keeps order; new ones appended)
  */
 function buildCsp(overrides = {}) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new TypeError('buildCsp: overrides must be an object');
+  for (const [k, v] of Object.entries(overrides)) {
+    if (!CSP_DIRECTIVE_NAMES.includes(k)) throw new TypeError(`buildCsp: unknown directive ${JSON.stringify(k)}`);
+    if (typeof v !== 'string' || !v.trim() || /[;\r\n]/.test(v)) throw new TypeError(`buildCsp: invalid value for ${k}`);
+  }
   const seen = new Set();
   const parts = STRICT_CSP_DIRECTIVES.map(([k, v]) => {
     seen.add(k);
@@ -270,6 +307,7 @@ module.exports = {
   setSessionCookie,
   clearSessionCookie,
   STRICT_CSP_DIRECTIVES,
+  CSP_DIRECTIVE_NAMES,
   buildCsp,
   buildSecurityHeaders,
   msOf,

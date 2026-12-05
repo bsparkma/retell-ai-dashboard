@@ -42,8 +42,8 @@ const POLICY = Object.freeze({
   codeTtlMs: referralPageCode.CODE_TTL_MS,
   codeResendMs: MIN,
   codesPerHour: 5,
-  /** Must equal the `attempts < 5` bound in referralPageStore.claimTry. */
-  wrongTriesMax: 5,
+  /** The store's own declared bound (referralPageStore.wrongTriesMax, its claimTry SQL); the engine refuses a mismatch. */
+  wrongTriesMax: pageStore.wrongTriesMax,
   killsToLock: 3,
   killWindowMs: DAY,
   /** Three codes killed within killWindowMs lock the token for this long (PM ruling: 24 hours). */

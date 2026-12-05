@@ -89,6 +89,15 @@ function sessionOpensToken(token, session) {
 
 // ── codes ───────────────────────────────────────────────────────────────────
 
+/**
+ * (SA-1 review round 1) The most tries one code may take: the `attempts < 5`
+ * bound in claimTry below (and the table's attempts 0–5 CHECK). The shared
+ * engine refuses to start unless the adapter's policy.wrongTriesMax equals
+ * this; secureAccess.test.js pins that this number and the SQL literal agree.
+ * Change BOTH or neither.
+ */
+const WRONG_TRIES_MAX = 5;
+
 /** Every code issued for a token, oldest first. */
 async function listCodes(q, hash) {
   const res = await q.query(`SELECT ${CODE_COLS.join(', ')} FROM tc_referral_page_codes WHERE token_hash = $1 ORDER BY created_at ASC`, [hash]);
@@ -224,6 +233,7 @@ async function attachments(q, office, referralId) {
 }
 
 module.exports = {
+  wrongTriesMax: WRONG_TRIES_MAX,
   TOKEN_COLS,
   CODE_COLS,
   SESSION_COLS,

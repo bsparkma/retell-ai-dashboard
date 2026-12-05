@@ -160,7 +160,11 @@ Each item below is its own decision, and most of them are RED by §8.3:
    - new audit resource types (`tc_plan.page_*`);
    - a neutral page;
    - an all-clients ceiling tuned for patients.
-9. **An adapter-generic `withTx`.** The engine takes it from the adapter. A non-TC subject would need a non-`routes/tc` transaction helper, and `platform/` would be the natural home.
+9. **Behaviour the review found still unpinned.** No test covers these yet. The reviewer's list:
+   - a lapsed `locked_until` reopening the token: K9 pins the stamp and the existing C test checks +24 h 1 m from a view, but there is no direct test of "lock lapsed → code flow works again";
+   - the all-clients ceiling: only the verify path is covered (L, fix 2), not code requests, files or actions;
+   - CSRF byte-quirk parity on `POST /p/findings`: K3 pins the 503 on sign-out only, and findings uses the same check after multer.
+10. **An adapter-generic `withTx`.** The engine takes it from the adapter. A non-TC subject would need a non-`routes/tc` transaction helper, and `platform/` would be the natural home.
 
 ## 6. Gates (exact counts, on `refactor/shared-secure-access`, Node 22.23.5, pnpm 10.4.1 via corepack)
 
@@ -177,3 +181,43 @@ Each item below is its own decision, and most of them are RED by §8.3:
 The Node 22 deserialize flake (`Unable to deserialize cloned data`) did not occur in either backend run, so no isolation re-run was needed. The new tests account for +21 backend tests (11 characterization + 10 engine).
 
 **Whitespace check (code commits, before this report was added):** `git diff --shortstat origin/develop...HEAD` is 1736 insertions / 324 deletions. With `--ignore-all-space --ignore-blank-lines` it is 1734 / 322. All files are LF.
+
+## 7. Review round 1 (security review: PASS, lane RED, zero behaviour difference found)
+
+The reviewer asked for four weak spots in the contract to be closed before a second adapter arrives. Each is closed in one commit with no change to referral page behaviour and no edit to any existing test.
+
+1. **`sessionOpensToken` must return exactly `true`.**
+   - `engine.sessionFor` now checks `!== true`. A Promise, `{}`, `1` or `'yes'` opens nothing (R1).
+   - The referral rule already returns a boolean.
+2. **Engine fields win, and a clash is refused.**
+   - The engine's insert fields are fixed lists:
+     - `RESERVED_CODE_FIELDS`: codeId, tokenHash, salt, codeHash, at, expiresAt;
+     - `RESERVED_SESSION_FIELDS`: sessionId, salt, secretHash, trusted, at, expiresAt.
+   - If `codeFields` / `sessionFields` return one of them, or anything that is not a plain object (a Promise, null, an array), it **throws at the call**.
+   - The check runs before the database is touched (code) and before the transaction (session), so a bad adapter writes nothing and cannot use up a code (R2).
+   - The engine's keys are also spread last.
+   - The referral adapter's fields (office, recipient, unsubscribeHash) do not clash.
+3. **The try bound is declared by the store and checked at boot.**
+   - `referralPageStore.wrongTriesMax = 5` sits beside `claimTry`, with a comment tying it to the `attempts < 5` SQL literal. The SQL is unchanged.
+   - The referral adapter's `POLICY.wrongTriesMax` now reads from that value.
+   - `assertAdapter` refuses construction unless `store.wrongTriesMax === policy.wrongTriesMax`, as an integer. Mismatch, undeclared and `'5'` are all refused (R3).
+   - A source-pin test checks that the SQL contains exactly one `AND attempts < N AND` and that N equals the declared bound.
+4. **Construction checks every function key, and `buildCsp` is strict.**
+   - `FUNCTION_ADAPTER_KEYS` (loadSubject, isEnabled, sessionOpensToken, codeFields, sessionFields, auditTarget, withTx) must be `typeof 'function'`.
+   - `STRING_ADAPTER_KEYS` (linkKind, anonActor, logTag, csrfLabel, liveLocal) must be non-empty strings.
+   - Both checks run at construction (R4).
+   - `buildCsp` overrides accept only known directive names (`CSP_DIRECTIVE_NAMES`; valueless directives excluded) and non-blank string values without `;`, CR or LF. Anything else throws, directly or through `buildSecurityHeaders` (R4).
+
+**Re-run counts:**
+
+| Suite | Result |
+| --- | --- |
+| characterization | 11/11 |
+| `secureAccess.test.js` | 17/17 (10 → 17) |
+| `tcReferralSecurePage` | 32/32 |
+| `tcReferralPageFindings` | 28/28 |
+| `tcReferralHub` | 35/35 |
+| `moduleGateWiring` | 14/14 |
+| full `node --test` | **5719 tests: 5716 pass, 0 fail, 3 skipped** (+7, all R tests) |
+
+No deserialize flake.

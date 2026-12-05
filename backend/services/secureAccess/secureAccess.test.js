@@ -6,6 +6,10 @@
  *   P  the primitives produce exactly what SP-1a produced (hashes, CSRF,
  *      cookie strings, headers, code-list arithmetic, the sliding counter)
  *   V  a half-built adapter is refused at construction, not at a request
+ *   R  review round 1: the contract's weak spots are closed — only a boolean
+ *      true opens a token, adapter fields cannot override engine fields, the
+ *      store's declared try bound must equal the policy's, every function
+ *      key is checked at boot, and buildCsp refuses unknown or unsafe input
  *   T  a TOY second subject (an in-memory store, nothing referral-shaped)
  *      runs the whole code → session → sign-out flow through the engine —
  *      the proof that the engine knows nothing about referrals
@@ -20,7 +24,14 @@ const test = require('node:test');
 const { createHash, scryptSync } = require('node:crypto');
 
 const tenantDb = require('../../platform/tenantDb');
-const { createSecureAccess, REQUIRED_ADAPTER_KEYS } = require('.');
+const {
+  createSecureAccess,
+  REQUIRED_ADAPTER_KEYS,
+  FUNCTION_ADAPTER_KEYS,
+  STRING_ADAPTER_KEYS,
+  RESERVED_CODE_FIELDS,
+  RESERVED_SESSION_FIELDS,
+} = require('.');
 const p = require('./primitives');
 
 const realWithTenantDb = tenantDb.withTenantDb;
@@ -148,6 +159,7 @@ test('V: a half-built adapter is refused at construction', () => {
 /** An in-memory store honouring the contract, with nothing referral-shaped in it. */
 class ToyStore {
   constructor() {
+    this.wrongTriesMax = 5;
     this.tokens = new Map();
     this.codes = [];
     this.sessions = new Map();
@@ -317,4 +329,146 @@ test('T: resolve refuses a malformed token before any lookup', async () => {
   const access = createSecureAccess(toyAdapter(store));
   tenantDb.withTenantDb = async () => assert.fail('no tenant lookup for a malformed token');
   assert.deepEqual(await access.resolve({ headers: {} }, 'short', NOW), { state: 'neutral', tenant: false });
+});
+
+// ── R: review round 1 ───────────────────────────────────────────────────────
+
+/** A verified session cookie for `live` through the engine (toy subject). */
+async function toySession(access, live) {
+  const { code } = await access.issueCode({ headers: {} }, live, NOW);
+  const v = await access.verifyCode({ headers: {} }, { live, at: NOW, entered: code, trusted: false, onVerified: async () => {} });
+  assert.equal(v.outcome, 'verified');
+  return { headers: { cookie: `__Secure-toy-plan=${v.cookieValue}` } };
+}
+
+test('R1: sessionOpensToken must return exactly true — a Promise, an object or 1 does not open a token', async () => {
+  tenantDb.withTenantDb = async (_req, fn) => fn({});
+  for (const [label, answer, opens] of [
+    ['true', () => true, true],
+    ['Promise<true>', async () => true, false],
+    ['{}', () => ({}), false],
+    ['1', () => 1, false],
+    ["'yes'", () => 'yes', false],
+  ]) {
+    const store = new ToyStore();
+    const access = createSecureAccess({ ...toyAdapter(store), sessionOpensToken: answer });
+    const { live } = toyLive(store);
+    const req = await toySession(access, live);
+    const s = await access.sessionFor(req, live, NOW);
+    assert.equal(s != null, opens, label);
+  }
+});
+
+test('R2: codeFields / sessionFields naming an engine field throw at the call, before anything is written', async () => {
+  tenantDb.withTenantDb = async (_req, fn) => fn({});
+  for (const key of RESERVED_CODE_FIELDS) {
+    const store = new ToyStore();
+    const access = createSecureAccess({ ...toyAdapter(store), codeFields: (live) => ({ planId: live.row.plan_id, [key]: 'evil' }) });
+    const { live } = toyLive(store);
+    await assert.rejects(access.issueCode({ headers: {} }, live, NOW), new RegExp(`codeFields may not set engine field\\(s\\): ${key}`), key);
+    assert.equal(store.codes.length, 0, `${key}: no code written`);
+  }
+  for (const key of RESERVED_SESSION_FIELDS) {
+    const store = new ToyStore();
+    const access = createSecureAccess({ ...toyAdapter(store), sessionFields: (live) => ({ planId: live.row.plan_id, [key]: 'evil' }) });
+    const { live } = toyLive(store);
+    const { code } = await access.issueCode({ headers: {} }, live, NOW);
+    let audited = 0;
+    await assert.rejects(
+      access.verifyCode({ headers: {} }, { live, at: NOW, entered: code, trusted: false, onVerified: async () => (audited += 1) }),
+      new RegExp(`sessionFields may not set engine field\\(s\\): ${key}`),
+      key
+    );
+    assert.equal(store.sessions.size, 0, `${key}: no session`);
+    assert.equal(store.codes[0].used_at, null, `${key}: the code was not consumed`);
+    assert.equal(audited, 0);
+  }
+  for (const [label, bad] of [
+    ['a Promise', async () => ({})],
+    ['null', () => null],
+    ['an array', () => []],
+  ]) {
+    const store = new ToyStore();
+    const access = createSecureAccess({ ...toyAdapter(store), codeFields: bad });
+    await assert.rejects(access.issueCode({ headers: {} }, toyLive(store).live, NOW), /codeFields must return a plain object/, label);
+  }
+});
+
+test('R2: with legal extra fields, the engine still sets its own (it spreads last)', async () => {
+  tenantDb.withTenantDb = async (_req, fn) => fn({});
+  const store = new ToyStore();
+  const seen = [];
+  const insertCode = store.insertCode.bind(store);
+  store.insertCode = async (q, c) => {
+    seen.push(c);
+    return insertCode(q, c);
+  };
+  const access = createSecureAccess(toyAdapter(store));
+  const { live } = toyLive(store, 'plan-Z');
+  const { codeId } = await access.issueCode({ headers: {} }, live, NOW);
+  assert.equal(seen[0].codeId, codeId);
+  assert.equal(seen[0].tokenHash, live.hash);
+  assert.equal(seen[0].planId, 'plan-Z');
+});
+
+test('R3: the store must declare its try bound and it must equal policy.wrongTriesMax', () => {
+  const ok = toyAdapter(new ToyStore());
+  assert.doesNotThrow(() => createSecureAccess(ok), 'match');
+  const store4 = new ToyStore();
+  store4.wrongTriesMax = 4;
+  assert.throws(() => createSecureAccess(toyAdapter(store4)), /store\.wrongTriesMax \(4\) must equal adapter\.policy\.wrongTriesMax \(5\)/, 'mismatch');
+  const undeclared = new ToyStore();
+  delete undeclared.wrongTriesMax;
+  assert.throws(() => createSecureAccess(toyAdapter(undeclared)), /store\.wrongTriesMax \(undefined\)/, 'undeclared');
+  const asString = new ToyStore();
+  asString.wrongTriesMax = '5';
+  assert.throws(() => createSecureAccess(toyAdapter(asString)), /must equal/, 'a string 5 is not 5');
+  assert.throws(() => createSecureAccess({ ...ok, policy: { ...ok.policy, wrongTriesMax: 5.5 } }), /wrongTriesMax must be an integer/);
+});
+
+test('R3: the referral store declares 5, its claimTry SQL says attempts < 5, and the referral adapter agrees', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pageStore = require('../../routes/tc/referralPageStore');
+  const { POLICY, referralPageAdapter } = require('../../routes/referralPageAccess');
+  const src = fs.readFileSync(path.join(__dirname, '../../routes/tc/referralPageStore.js'), 'utf8');
+  const sqlBounds = [...src.matchAll(/AND attempts < (\d+) AND/g)].map((m) => Number(m[1]));
+  assert.deepEqual(sqlBounds, [pageStore.wrongTriesMax], 'one bound in the SQL, equal to the declared one');
+  assert.equal(pageStore.wrongTriesMax, 5);
+  assert.equal(POLICY.wrongTriesMax, 5);
+  assert.doesNotThrow(() => createSecureAccess(referralPageAdapter));
+});
+
+test('R4: every function key and every string key is checked at construction', () => {
+  const ok = toyAdapter(new ToyStore());
+  for (const k of FUNCTION_ADAPTER_KEYS) {
+    for (const bad of ['not a function', {}, 1, true]) {
+      assert.throws(() => createSecureAccess({ ...ok, [k]: bad }), new RegExp(`adapter\\.${k} must be a function`), `${k}=${JSON.stringify(bad)}`);
+    }
+  }
+  for (const k of STRING_ADAPTER_KEYS) {
+    for (const bad of ['', 1, {}, () => 'x']) {
+      assert.throws(() => createSecureAccess({ ...ok, [k]: bad }), new RegExp(`adapter\\.${k}`), `${k}`);
+    }
+  }
+});
+
+test('R4: buildCsp refuses an unknown directive and any value with ";", a line break, or not a string', () => {
+  assert.doesNotThrow(() => p.buildCsp({ 'img-src': "'self' data:", 'connect-src': "'self'" }));
+  for (const [label, o] of [
+    ['unknown name', { 'img-srcx': "'self'" }],
+    ['valueless directive', { 'upgrade-insecure-requests': "'self'" }],
+    ['semicolon (smuggled directive)', { 'img-src': "'self'; script-src *" }],
+    ['CR', { 'img-src': "'self'\rX-Evil: 1" }],
+    ['LF', { 'img-src': "'self'\nX-Evil: 1" }],
+    ['empty', { 'img-src': '' }],
+    ['blank', { 'img-src': '   ' }],
+    ['number', { 'img-src': 1 }],
+    ['array value', { 'img-src': ["'self'"] }],
+    ['array overrides', [['img-src', "'self'"]]],
+    ['null overrides', null],
+  ]) {
+    assert.throws(() => p.buildCsp(o), /buildCsp/, label);
+    assert.throws(() => p.buildSecurityHeaders({ csp: o === null ? 0 : o }), /buildCsp/, `${label} via buildSecurityHeaders`);
+  }
 });

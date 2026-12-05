@@ -33,8 +33,8 @@
  *   csrfLabel       the fixed label the CSRF value is derived under
  *   policy          { codeTtlMs, codeResendMs, codesPerHour, wrongTriesMax,
  *                     killsToLock, killWindowMs, lockMs, sessionTtlMs,
- *                     sessionTtlTrustedMs } — wrongTriesMax MUST equal the
- *                   bound the store's claimTry statement enforces
+ *                     sessionTtlTrustedMs } — wrongTriesMax MUST equal
+ *                   store.wrongTriesMax (refused at construction otherwise)
  *   store           the subject's own SQL (tokens / codes / sessions):
  *                     findToken(q, hash), lockToken(q, { hash, until }),
  *                     listCodes(q, hash), insertCode(q, row), deleteCode(q, id),
@@ -42,6 +42,8 @@
  *                     killCode(q, { codeId, at }), useCode(q, { codeId, at }),
  *                     insertSession(q, row), findSession(q, id),
  *                     deleteSession(q, id)
+ *                   and DECLARES store.wrongTriesMax: the bound its own
+ *                   claimTry statement enforces (an integer)
  *                   Token rows carry expires_at and locked_until; code rows
  *                   code_id, salt, code_hash, created_at, expires_at,
  *                   killed_at, used_at; session rows session_id, salt,
@@ -49,9 +51,12 @@
  *   loadSubject     async (pool, tokenRow) → the subject, or null (gone)
  *   isEnabled       async (req, tokenRow) → true only when the subject's
  *                   switch is ON; a throw reads as OFF
- *   sessionOpensToken (tokenRow, sessionRow) → may this session open this token
- *   codeFields      (live) → the subject's extra insertCode fields
- *   sessionFields   (live) → the subject's extra insertSession fields
+ *   sessionOpensToken (tokenRow, sessionRow) → may this session open this
+ *                   token; ONLY a synchronous boolean `true` opens it (a
+ *                   Promise, an object or any other truthy value does not)
+ *   codeFields      (live) → the subject's extra insertCode fields (a plain
+ *                   object; naming a key the engine sets THROWS — fail closed)
+ *   sessionFields   (live) → the subject's extra insertSession fields (same rule)
  *   auditTarget     (tokenRow) → { resourceId, office } for audit rows
  *   withTx          (req, fn(client)) → a transaction on the request's tenant
  *   liveLocal       the res.locals flag that hands a live hit back to the
@@ -97,6 +102,23 @@ const REQUIRED_POLICY_KEYS = Object.freeze([
   'sessionTtlMs',
   'sessionTtlTrustedMs',
 ]);
+/** Adapter keys that must be functions — checked at construction (boot), never first at a request. */
+const FUNCTION_ADAPTER_KEYS = Object.freeze([
+  'loadSubject',
+  'isEnabled',
+  'sessionOpensToken',
+  'codeFields',
+  'sessionFields',
+  'auditTarget',
+  'withTx',
+]);
+/** Adapter keys that must be non-empty strings. */
+const STRING_ADAPTER_KEYS = Object.freeze(['linkKind', 'anonActor', 'logTag', 'csrfLabel', 'liveLocal']);
+/** The insertCode fields the ENGINE sets; an adapter's codeFields may not name them. */
+const RESERVED_CODE_FIELDS = Object.freeze(['codeId', 'tokenHash', 'salt', 'codeHash', 'at', 'expiresAt']);
+/** The insertSession fields the ENGINE sets; an adapter's sessionFields may not name them. */
+const RESERVED_SESSION_FIELDS = Object.freeze(['sessionId', 'salt', 'secretHash', 'trusted', 'at', 'expiresAt']);
+
 const REQUIRED_STORE_KEYS = Object.freeze([
   'findToken',
   'lockToken',
@@ -120,10 +142,33 @@ function assertAdapter(a) {
   for (const k of REQUIRED_POLICY_KEYS) {
     if (!Number.isFinite(a.policy[k]) || a.policy[k] <= 0) throw new TypeError(`secureAccess: adapter.policy.${k} must be a positive number`);
   }
+  for (const k of FUNCTION_ADAPTER_KEYS) if (typeof a[k] !== 'function') throw new TypeError(`secureAccess: adapter.${k} must be a function`);
+  for (const k of STRING_ADAPTER_KEYS) if (typeof a[k] !== 'string' || !a[k]) throw new TypeError(`secureAccess: adapter.${k} must be a non-empty string`);
   for (const k of REQUIRED_STORE_KEYS) if (typeof a.store[k] !== 'function') throw new TypeError(`secureAccess: adapter.store.${k} must be a function`);
+  // The try bound lives in the store's own SQL; the engine's arithmetic must agree with it.
+  if (!Number.isInteger(a.policy.wrongTriesMax)) throw new TypeError('secureAccess: adapter.policy.wrongTriesMax must be an integer');
+  if (a.store.wrongTriesMax !== a.policy.wrongTriesMax) {
+    throw new TypeError(
+      `secureAccess: adapter.store.wrongTriesMax (${String(a.store.wrongTriesMax)}) must equal adapter.policy.wrongTriesMax (${a.policy.wrongTriesMax}) — the bound the store's claimTry enforces`
+    );
+  }
   if (typeof a.cookie.name !== 'string' || !a.cookie.name || typeof a.cookie.path !== 'string' || !a.cookie.path.startsWith('/')) {
     throw new TypeError('secureAccess: adapter.cookie needs a name and an absolute path');
   }
+}
+
+/**
+ * An adapter's extra insert fields: a plain object naming none of the keys
+ * the engine sets. Anything else THROWS — the caller fails closed (503) and
+ * nothing is written. @param {string} which @param {unknown} fields @param {readonly string[]} reserved
+ */
+function extraFields(which, fields, reserved) {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || typeof fields.then === 'function') {
+    throw new TypeError(`secureAccess: adapter.${which} must return a plain object`);
+  }
+  const clash = Object.keys(fields).filter((k) => reserved.includes(k));
+  if (clash.length) throw new TypeError(`secureAccess: adapter.${which} may not set engine field(s): ${clash.join(', ')}`);
+  return fields;
 }
 
 /**
@@ -198,7 +243,8 @@ function createSecureAccess(adapter) {
     const s = await tenantDb.withTenantDb(req, (pool) => store.findSession(pool, c.id));
     if (!s || !(p.msOf(s.expires_at) > at.getTime())) return null;
     if (!p.constantTimeEqualHex(p.sessionSecretHash(s.salt, c.secret), s.secret_hash)) return null;
-    if (!adapter.sessionOpensToken(live.row, s)) return null;
+    // Only a synchronous boolean true opens a token: a Promise or an object is truthy, never consent.
+    if (adapter.sessionOpensToken(live.row, s) !== true) return null;
     return { row: s, secret: c.secret, csrf: csrfFor(c.secret) };
   }
 
@@ -245,11 +291,13 @@ function createSecureAccess(adapter) {
     const code = p.newCode();
     const salt = p.newSalt();
     const codeId = randomUUID();
+    // Checked BEFORE the database is touched; the engine's own keys are spread last as well.
+    const fields = extraFields('codeFields', adapter.codeFields(live), RESERVED_CODE_FIELDS);
     await tenantDb.withTenantDb(req, async (pool) =>
       store.insertCode(pool, {
+        ...fields,
         codeId,
         tokenHash: live.hash,
-        ...adapter.codeFields(live),
         salt,
         codeHash: await p.hashCode(code, salt),
         at: at.toISOString(),
@@ -308,12 +356,14 @@ function createSecureAccess(adapter) {
     const secret = p.newSessionSecret();
     const salt = p.newSalt();
     const ttlMs = trusted ? policy.sessionTtlTrustedMs : policy.sessionTtlMs;
+    // Checked BEFORE the transaction: a bad adapter cannot consume the code.
+    const fields = extraFields('sessionFields', adapter.sessionFields(live), RESERVED_SESSION_FIELDS);
     const made = await adapter.withTx(req, async (client) => {
       const used = await store.useCode(client, { codeId: current.code_id, at: at.toISOString() });
       if (!used) return false;
       await store.insertSession(client, {
+        ...fields,
         sessionId,
-        ...adapter.sessionFields(live),
         salt,
         secretHash: p.sessionSecretHash(salt, secret),
         trusted,
@@ -429,5 +479,9 @@ module.exports = {
   REQUIRED_ADAPTER_KEYS,
   REQUIRED_POLICY_KEYS,
   REQUIRED_STORE_KEYS,
+  FUNCTION_ADAPTER_KEYS,
+  STRING_ADAPTER_KEYS,
+  RESERVED_CODE_FIELDS,
+  RESERVED_SESSION_FIELDS,
   primitives: p,
 };
