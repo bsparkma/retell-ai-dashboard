@@ -22,37 +22,72 @@
  *
  * Honest states: "Sent" only after the server says the email was accepted and
  * the version stored. Nothing here writes to Open Dental.
+ *
+ * CB-A — ACCEPT. A version the patient accepted online shows when, the name
+ * they typed, the device, the times that suit them and whether the case moved
+ * to Accepted. Each version offers a ready-made chart note for "plan sent" and,
+ * once accepted, "plan accepted": the button opens the EXISTING "Log to chart"
+ * dialog (AT-2) on that note — the TC reads it, may edit it, and only their
+ * Confirm writes it, through the existing human-approved path (the office's
+ * "CareIN TC" type, the case's office and patient). "Viewed" stays in CareIN.
+ * An accepted version opens its printable "Accepted plan" record in a new tab
+ * (the browser's Print / Save as PDF).
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Eye, Loader2, Send, ShieldOff } from "lucide-react";
+import { CheckCircle2, Eye, FileText, Loader2, NotebookPen, Send, ShieldOff } from "lucide-react";
 import type { OfficeId, TcCase } from "@shared/tc/contract";
 import {
   PLAN_PAGE_EXPIRY_CHOICES,
   PLAN_PAGE_EXPIRY_DAYS_DEFAULT,
   planPageRecipientEdited,
+  PLAN_ACCEPT_TIME_LABELS,
+  type PlanChartEvent,
+  type TcPlanChartItem,
+  type TcPlanPageAcceptanceSummary,
   type TcPlanPageStatus,
   type TcPlanPageSummary,
 } from "@shared/tc/planPage";
 import { Button } from "@/components/ui/button";
 import {
   getPlanPages,
+  makePlanChartItem,
+  openPlanAcceptRecord,
   previewPlanPage,
   revokePlanPage,
   sendPlanPage,
   TcApiError,
   tcErrorMessage,
 } from "@/features/tc/api";
+import { LogToChartDialog } from "@/features/tc/caseview/LogToChartDialog";
 
-/** The four calls, as a seam for the tests. */
+/** The calls, as a seam for the tests. (CB-A's two are optional: the real ones by default.) */
 export interface PlanPageApi {
   get: typeof getPlanPages;
   preview: typeof previewPlanPage;
   send: typeof sendPlanPage;
   revoke: typeof revokePlanPage;
+  chartItem?: typeof makePlanChartItem;
+  record?: typeof openPlanAcceptRecord;
 }
 
 /** The real calls (the Consult Builder page passes these). */
-export const PLAN_PAGE_API: PlanPageApi = { get: getPlanPages, preview: previewPlanPage, send: sendPlanPage, revoke: revokePlanPage };
+export const PLAN_PAGE_API: PlanPageApi = {
+  get: getPlanPages,
+  preview: previewPlanPage,
+  send: sendPlanPage,
+  revoke: revokePlanPage,
+  // CB-A's two, read lazily: a test mocking the api module without them is not broken on import.
+  chartItem: (...a) => Promise.resolve().then(() => makePlanChartItem(...a)),
+  record: (...a) => Promise.resolve().then(() => openPlanAcceptRecord(...a)),
+};
+
+/** How long an opened record's object URL lives (the new tab has loaded it by then). */
+const RECORD_URL_LIFETIME_MS = 5 * 60 * 1000;
+
+const CHART_LABELS: Record<PlanChartEvent, string> = {
+  sent: "Chart note: plan sent",
+  accepted: "Chart note: plan accepted",
+};
 
 const STATE_LABELS: Record<TcPlanPageSummary["state"], string> = {
   live: "Link works",
@@ -96,6 +131,10 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
   const [busy, setBusy] = useState<null | "preview" | "send" | string>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** CB-A: the Log-to-chart dialog's item, when open. */
+  const [chartItemId, setChartItemId] = useState<string | null>(null);
+  /** CB-A: the last record opened (a link, in case the browser blocked the new tab). */
+  const [recordUrl, setRecordUrl] = useState<string | null>(null);
 
   const load = useCallback(() => {
     let cancelled = false;
@@ -198,6 +237,45 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
     }
   };
 
+  /** CB-A: make (or find) the ready-made note item, then open the existing Log-to-chart dialog on it. */
+  const openChartNote = async (pageId: string, event: PlanChartEvent) => {
+    setBusy(`chart:${pageId}:${event}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const r = await (api.chartItem ?? PLAN_PAGE_API.chartItem ?? makePlanChartItem)(office, tcCase.caseId, pageId, event);
+      setChartItemId(r.itemId);
+    } catch (e: unknown) {
+      setError(tcErrorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** CB-A: the printable record, in a new tab (and as a link here). */
+  const openRecord = async (pageId: string) => {
+    setBusy(`record:${pageId}`);
+    setError(null);
+    try {
+      const url = await (api.record ?? PLAN_PAGE_API.record ?? openPlanAcceptRecord)(office, tcCase.caseId, pageId);
+      setRecordUrl(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), RECORD_URL_LIFETIME_MS);
+      window.open(url, "_blank", "noopener");
+    } catch (e: unknown) {
+      setError(tcErrorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const acceptLine = (() => {
+    const a = status?.accept;
+    if (!status?.enabled || !a?.enabled) return null;
+    return a.consentApproved
+      ? "Patients can accept this plan online. You will be alerted when they open it and when they accept."
+      : "Online acceptance is switched on, but this office's financial consent wording is not approved yet, so patients are not offered it.";
+  })();
+
   return (
     <section data-testid="plan-page-panel" className="bg-card rounded-xl border border-border p-5 shadow-sm space-y-4">
       <div>
@@ -222,6 +300,12 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
       {status && !status.enabled && (
         <p data-testid="plan-page-off" className="text-sm text-muted-foreground">
           Sending plans to patients is switched off for this office. An admin can turn it on in Office settings.
+        </p>
+      )}
+
+      {acceptLine && (
+        <p data-testid="plan-page-accept-line" className="text-xs text-muted-foreground">
+          {acceptLine}
         </p>
       )}
 
@@ -376,11 +460,105 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
                   <dt>Views</dt>
                   <dd data-testid={`plan-page-views-${p.version}`}>{p.viewCount}</dd>
                 </dl>
+                <AcceptanceBlock version={p.version} acceptance={p.acceptance ?? null} />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {/* (F3) The chart-note buttons are "Accept this plan"'s: none while the office's accept switch is off. */}
+                  {(["sent", "accepted"] as const)
+                    .filter(() => status.accept?.enabled === true)
+                    .filter((ev) => ev === "sent" || (p.acceptance ?? null) !== null)
+                    .map((ev) => {
+                      const item: TcPlanChartItem | null = p.chartItems?.[ev] ?? null;
+                      return item?.onChart ? (
+                        <span
+                          key={ev}
+                          data-testid={`plan-page-chart-${ev}-${p.version}`}
+                          className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {ev === "sent" ? "Plan sent" : "Plan accepted"}: on the chart
+                        </span>
+                      ) : (
+                        <Button
+                          key={ev}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy !== null}
+                          onClick={() => void openChartNote(p.pageId, ev)}
+                          data-testid={`plan-page-chart-${ev}-${p.version}`}
+                        >
+                          {busy === `chart:${p.pageId}:${ev}` ? <Loader2 className="w-4 h-4 animate-spin" /> : <NotebookPen className="w-4 h-4" />}
+                          {CHART_LABELS[ev]}
+                        </Button>
+                      );
+                    })}
+                  {p.acceptance && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() => void openRecord(p.pageId)}
+                      data-testid={`plan-page-record-${p.version}`}
+                    >
+                      {busy === `record:${p.pageId}` ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+                      Accepted plan record
+                    </Button>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
+          {recordUrl && (
+            <p data-testid="plan-page-record-link" className="text-xs text-muted-foreground">
+              The record opened in a new tab (use Print, then Save as PDF).{" "}
+              <a href={recordUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                Open it again
+              </a>
+            </p>
+          )}
         </div>
       )}
+
+      {chartItemId && (
+        <LogToChartDialog
+          office={office}
+          caseId={tcCase.caseId}
+          itemId={chartItemId}
+          open={chartItemId !== null}
+          onOpenChange={(o) => {
+            if (!o) setChartItemId(null);
+          }}
+          onWritten={() => {
+            setChartItemId(null);
+            setNotice("Written to the patient's chart.");
+            load();
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/** CB-A: what the patient did on one version, for the TC. Their own words, shown as text. */
+function AcceptanceBlock({ version, acceptance }: { version: number; acceptance: TcPlanPageAcceptanceSummary | null }) {
+  if (!acceptance) return null;
+  const times = acceptance.preferredTimes.map((t) => PLAN_ACCEPT_TIME_LABELS[t]).join(", ");
+  return (
+    <div
+      data-testid={`plan-page-accepted-${version}`}
+      className="mt-2 rounded-md border border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/30 p-2 text-xs space-y-1"
+    >
+      <p className="font-semibold text-emerald-800 dark:text-emerald-300">
+        Accepted online {when(acceptance.acceptedAt)} · typed name: {acceptance.typedName}
+      </p>
+      <p className="text-muted-foreground">
+        {acceptance.caseMoved
+          ? "The case moved to Accepted. A “Schedule this patient” follow-up is on the case."
+          : `The case was already ${acceptance.caseStatusBefore.replace(/_/g, " ")}, so it was not moved. A “Schedule this patient” follow-up is on the case.`}
+      </p>
+      <p className="text-muted-foreground">Preferred times: {times || "No preference given"}</p>
+      {acceptance.note && <p className="text-muted-foreground">Note from the patient: {acceptance.note}</p>}
+      <p className="text-muted-foreground">Device: {acceptance.deviceLabel}</p>
+    </div>
   );
 }

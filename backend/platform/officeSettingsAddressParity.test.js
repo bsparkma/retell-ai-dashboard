@@ -85,10 +85,13 @@ test('K: the address is a field inside tc_email_identity — still ten per-offic
   // sender's switch, also not an address.
   // CB-P1 (disclosed edit): thirteen — the thirteenth is the patient plan
   // page's switch, also not an address.
-  assert.equal(OFFICE_SETTING_KEYS.length, 13);
+  // CB-A (disclosed edit): fourteen — the fourteenth is "Accept this plan"'s
+  // switch, also not an address.
+  assert.equal(OFFICE_SETTING_KEYS.length, 14);
   assert.equal(OFFICE_SETTING_KEYS[10], 'tc_referral_secure_page_enabled');
   assert.equal(OFFICE_SETTING_KEYS[11], 'tc_nurture_send_enabled');
   assert.equal(OFFICE_SETTING_KEYS[12], 'tc_plan_page_enabled');
+  assert.equal(OFFICE_SETTING_KEYS[13], 'tc_plan_accept_enabled');
   assert.equal(KIND.tc_email_identity, 'identity');
   assert.ok(!OFFICE_SETTING_KEYS.some((k) => /address/i.test(k)));
   assert.ok(emailIdentity.STORED_FIELDS.includes('practiceAddress'));

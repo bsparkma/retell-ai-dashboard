@@ -46,6 +46,7 @@ import {
 import { PracticeSection } from "@/features/tc/settings/PracticeSection";
 import { TeamSection } from "@/features/tc/settings/TeamSection";
 import { NotificationsSection } from "@/features/tc/settings/NotificationsSection";
+import { PlanAcceptConsentCard } from "@/features/tc/settings/PlanAcceptConsentCard";
 import { ReferralsSection } from "@/features/tc/settings/ReferralsSection";
 import { EmailIdentitySection } from "@/features/tc/settings/EmailIdentitySection";
 import { ProvidersSection } from "@/features/tc/settings/ProvidersSection";
@@ -252,7 +253,14 @@ function renderStaticSection(key: TcSettingsSectionKey, office: OfficeId) {
     case "providers":
       return <ProvidersSection office={office} />;
     case "consult_content":
-      return <ConsultContentSection office={office} />;
+      // CB-A: the financial-consent wording for online acceptance sits with the
+      // patient-facing wording it is shown beside (same edit permission).
+      return (
+        <>
+          <ConsultContentSection office={office} />
+          <PlanAcceptConsentCard office={office} />
+        </>
+      );
     default:
       return null;
   }

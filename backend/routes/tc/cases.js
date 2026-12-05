@@ -795,9 +795,25 @@ router.delete(
         error: 'This case has referrals, so it cannot be deleted. Cancel or close them instead.',
         code: 'CASE_HAS_REFERRALS',
       });
+    // CB-A: a patient's online acceptance of a plan on this case names it (and
+    // its sent page) through RESTRICT foreign keys — the record of what a
+    // patient agreed to must not vanish with a case delete. Same shape as the
+    // referrals refusal: checked first, and the constraint mapped too.
+    const refusedForAcceptance = () =>
+      res.status(409).json({
+        success: false,
+        error: 'The patient accepted a treatment plan on this case online, so it cannot be deleted. Mark the case lost or closed instead.',
+        code: 'CASE_HAS_ACCEPTED_PLAN',
+      });
+    const ACCEPTANCE_FKS = new Set(['tc_plan_page_acceptances_case_fk', 'tc_plan_page_acceptances_page_fk']);
     let deleted;
     try {
       deleted = await tenantDb.withTenantDb(req, async (pool) => {
+        const accepted = await pool.query(
+          'SELECT acceptance_id FROM tc_plan_page_acceptances WHERE office_id = $1 AND case_id = $2 LIMIT 1',
+          [req.tcOffice, caseId]
+        );
+        if (accepted.rows.length > 0) return 'accepted';
         const named = await pool.query(
           'SELECT referral_id FROM tc_referrals WHERE office_id = $1 AND tc_case_id = $2 LIMIT 1',
           [req.tcOffice, caseId]
@@ -810,8 +826,10 @@ router.delete(
       });
     } catch (err) {
       if (err && err.code === '23503' && err.constraint === 'tc_referrals_case_fk') return refusedForReferrals();
+      if (err && err.code === '23503' && ACCEPTANCE_FKS.has(err.constraint)) return refusedForAcceptance();
       throw err;
     }
+    if (deleted === 'accepted') return refusedForAcceptance();
     if (deleted === null) return refusedForReferrals();
     if (deleted.rows.length === 0) return notFound(res, 'case');
 

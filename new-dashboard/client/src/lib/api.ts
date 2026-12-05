@@ -457,7 +457,8 @@ export type TcOfficeSwitchPath =
   | "tc-referral-email-offices"
   | "tc-referral-patient-email-offices"
   | "tc-referral-secure-page-offices"
-  | "tc-plan-page-offices";
+  | "tc-plan-page-offices"
+  | "tc-plan-accept-offices";
 
 /** GET /api/admin/office-settings/runbook-switches — nurture + opportunities, read-only. */
 export interface RunbookSwitchState {
@@ -2377,6 +2378,19 @@ export const api = {
   async setTcPlanPageOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
     return request<TcReferralsSwitchState>(
       `/platform/tc-plan-page-offices/${encodeURIComponent(office)}`,
+      { method: "PUT", body: JSON.stringify({ enabled }) },
+    );
+  },
+
+  /** Every office's "Accept this plan" switch (CB-A). */
+  async getTcPlanAcceptOffices(): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>("/platform/tc-plan-accept-offices");
+  },
+
+  /** Turn "Accept this plan" on or off for ONE office. Returns the state as stored. */
+  async setTcPlanAcceptOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>(
+      `/platform/tc-plan-accept-offices/${encodeURIComponent(office)}`,
       { method: "PUT", body: JSON.stringify({ enabled }) },
     );
   },

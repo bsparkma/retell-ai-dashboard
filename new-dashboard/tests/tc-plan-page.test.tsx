@@ -34,6 +34,7 @@ import {
   type PlanPageBuildInput,
   type TcPlanPageStatus,
   type TcPlanPageSummary,
+  type TcPlanPageVersion,
 } from "@shared/tc/planPage";
 import { CaseStatus } from "@shared/tc/contract";
 import { PlanPagePanel, type PlanPageApi } from "@/features/tc/consult/PlanPagePanel";
@@ -284,7 +285,10 @@ describe("R — the renderer", () => {
 
 const CASE = { caseId: "33333333-3333-4333-8333-333333333333", email: " stedi.test2@example.test " };
 
-function summary(over: Partial<TcPlanPageSummary> = {}): TcPlanPageSummary {
+/** (CB-A fix round 1) The widened status shape: "Accept this plan" off, as CB-P1 behaves. */
+const ACCEPT_OFF = { enabled: false, consentApproved: false };
+
+function summary(over: Partial<TcPlanPageSummary> = {}): TcPlanPageVersion {
   return {
     pageId: "44444444-4444-4444-8444-444444444444",
     version: 1,
@@ -299,6 +303,8 @@ function summary(over: Partial<TcPlanPageSummary> = {}): TcPlanPageSummary {
     lastViewedAt: null,
     viewCount: 0,
     state: "live",
+    acceptance: null,
+    chartItems: { sent: null, accepted: null },
     ...over,
   };
 }
@@ -322,18 +328,18 @@ function fakeApi(status: TcPlanPageStatus): PlanPageApi & { calls: { get: unknow
     send: vi.fn(async (...a: unknown[]) => {
       calls.send.push(a);
       const page = summary();
-      return { page, movedToPresented: true, status: { enabled: true, pages: [page] } };
+      return { page, movedToPresented: true, status: { enabled: true, accept: ACCEPT_OFF, pages: [page] } };
     }) as unknown as PlanPageApi["send"],
     revoke: vi.fn(async (...a: unknown[]) => {
       calls.revoke.push(a);
-      return { enabled: true, pages: [summary({ state: "revoked", revokeReason: "revoked", revokedAt: "2026-12-08T16:00:00.000Z", revokedBy: "tc@carein.ai" })] };
+      return { enabled: true, accept: ACCEPT_OFF, pages: [summary({ state: "revoked", revokeReason: "revoked", revokedAt: "2026-12-08T16:00:00.000Z", revokedBy: "tc@carein.ai" })] };
     }) as unknown as PlanPageApi["revoke"],
   };
 }
 
 describe("P — Send to patient", () => {
   it("shows the case email (trimmed, editable) and a 30-day default; Send waits for a preview", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
     const email = (await screen.findByTestId("plan-page-email")) as HTMLInputElement;
     expect(email.value).toBe("stedi.test2@example.test");
@@ -343,7 +349,7 @@ describe("P — Send to patient", () => {
   });
 
   it("the preview frame IS the rendered snapshot, sandboxed; changing the expiry asks for a new preview", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
     fireEvent.click(await screen.findByTestId("plan-page-preview"));
     const frame = (await screen.findByTestId("plan-page-frame")) as HTMLIFrameElement;
@@ -357,7 +363,7 @@ describe("P — Send to patient", () => {
   });
 
   it("sends the corrected address, the expiry and the consult version; then shows the version and Revoke", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
     fireEvent.change(await screen.findByTestId("plan-page-email"), { target: { value: "stedi.test2@example.test" } });
     fireEvent.change(screen.getByTestId("plan-page-expiry"), { target: { value: "60" } });
@@ -392,13 +398,13 @@ describe("P — Send to patient", () => {
   });
 
   it("says when the office has it switched off, and offers nothing to send", async () => {
-    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={fakeApi({ enabled: false, pages: [] })} />);
+    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={fakeApi({ enabled: false, accept: ACCEPT_OFF, pages: [] })} />);
     expect(await screen.findByTestId("plan-page-off")).toBeTruthy();
     expect(screen.queryByTestId("plan-page-send")).toBeNull();
   });
 
   it("waits for a saved consult; shows a server refusal in words and does not claim a send", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     const { rerender } = render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={0} saved={false} api={api} />);
     expect(((await screen.findByTestId("plan-page-preview")) as HTMLButtonElement).disabled).toBe(true);
     rerender(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved={false} api={api} />);
@@ -416,7 +422,7 @@ describe("P — Send to patient", () => {
     expect(screen.queryByTestId("plan-page-version-1")).toBeNull();
   });
   it("Y: an address other than the one on file stops at a confirm; Cancel sends nothing, Confirm sends with confirmRecipient", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
     fireEvent.change(await screen.findByTestId("plan-page-email"), { target: { value: "stedi.other@example.test" } });
     fireEvent.click(screen.getByTestId("plan-page-preview"));
@@ -439,7 +445,7 @@ describe("P — Send to patient", () => {
   });
 
   it("Y: the address on file in other case or spacing is not an edit — no confirm, no confirmRecipient", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
     fireEvent.change(await screen.findByTestId("plan-page-email"), { target: { value: "  STEDI.TEST2@example.test " } });
     fireEvent.click(screen.getByTestId("plan-page-preview"));
@@ -451,7 +457,7 @@ describe("P — Send to patient", () => {
   });
 
   it("D: a plan that changed since the preview drops the preview and asks, in plain words, for a new one", async () => {
-    const api = fakeApi({ enabled: true, pages: [] });
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
     api.send = vi.fn(async () => {
       throw new TcApiError("The plan changed since the preview.", 409, "PLAN_CHANGED_SINCE_PREVIEW", null, []);
     }) as unknown as PlanPageApi["send"];

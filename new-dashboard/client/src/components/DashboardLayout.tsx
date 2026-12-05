@@ -64,6 +64,7 @@ import { NewVersionBanner } from "@/components/NewVersionBanner";
 import { CheckoutArrivalBanner } from "@/features/tc/checkout/CheckoutArrivalBanner";
 import { useUnreadTitle } from "@/features/tc/notifications/useUnreadTitle";
 import { useSignoffWatch } from "@/features/tc/referrals/useSignoffWatch";
+import { usePlanPageWatch } from "@/features/tc/consult/usePlanPageWatch";
 import { useReferralsOn } from "@/features/tc/referrals/useReferralsOn";
 import type { OfficeId } from "@shared/tc/contract";
 import { TcGlobalSearch } from "@/features/tc/search/TcGlobalSearch";
@@ -491,6 +492,13 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const checkout = useCheckoutWatch(watchScopeFor("tc.full"));
   // CO-8: "(n) CareIN" in the tab title while arrivals / hygiene messages are unacknowledged.
   useUnreadTitle(checkout.unread);
+
+  /**
+   * CB-A: "A patient opened / accepted their treatment plan" — a toast and a
+   * desktop alert (fixed words, no name) for whoever holds tc.full, app-wide
+   * like Checkout. Offices whose plan page is off contribute nothing.
+   */
+  usePlanPageWatch(watchScopeFor("tc.full"));
 
   /**
    * Item 53: the sign-off waiting-count badge (on the Referrals item) and the

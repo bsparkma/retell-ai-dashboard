@@ -119,9 +119,10 @@ test('control: the office_setting key CHECK names officeSettingKeys; the index k
   // this migration, so THIS literal is the vocabulary minus that one key
   // (officeSettingsSeed.test.js pins the newest migration's literal == all of them).
   // CB-P1 (disclosed edit): 1790100000000 adds tc_plan_page_enabled after it too.
+  // CB-A (disclosed edit): and 1790200000000 adds tc_plan_accept_enabled.
   assert.deepEqual(
     inList(key).sort(),
-    keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled' && k !== 'tc_plan_page_enabled').sort()
+    keys.OFFICE_SETTING_KEYS.filter((k) => !['tc_nurture_send_enabled', 'tc_plan_page_enabled', 'tc_plan_accept_enabled'].includes(k)).sort()
   );
   assert.equal(keys.KIND.tc_referral_secure_page_enabled, 'switch');
   const [kind] = checks(up, 'public_link_index_kind_check');

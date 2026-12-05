@@ -63,6 +63,8 @@ const TC_PATHS = [
   "tc-referral-secure-page-offices",
   // CB-P1 (disclosed edit): the patient plan page switch.
   "tc-plan-page-offices",
+  // CB-A (disclosed edit): the "Accept this plan" switch.
+  "tc-plan-accept-offices",
 ];
 
 function tcOffice(office: string, enabled: boolean, settingKey: string) {
@@ -184,13 +186,14 @@ describe("/admin/office-settings", () => {
       "tc-referral-patient-email",
       "tc-referral-secure-page",
       "tc-plan-page",
+      "tc-plan-accept",
     ]) {
       expect(await screen.findByTestId(`${prefix}-office-roland`)).toBeTruthy();
     }
     expect(await screen.findByTestId("hyg-office-roland")).toBeTruthy();
     expect(await screen.findByTestId("runbook-switches")).toBeTruthy();
 
-    await waitFor(() => expect(calls.length).toBe(10)); // SP-1a, CB-P1 (disclosed edits): one more switch each
+    await waitFor(() => expect(calls.length).toBe(11)); // SP-1a, CB-P1, CB-A (disclosed edits): one more switch each
     expect(calls.map(([m, p]) => `${m} ${p}`).sort()).toEqual(
       [...TC_PATHS, "hyg-offices", "runbook-switches"].map((p) => `GET /api/admin/office-settings/${p}`).sort(),
     );
@@ -236,7 +239,7 @@ describe("/admin/office-settings", () => {
   it("does not show the global settings: email and SMS sending, call retention", async () => {
     renderPage();
     await screen.findByTestId("tc-checkout-office-roland");
-    await waitFor(() => expect(calls.length).toBe(10)); // SP-1a, CB-P1 (disclosed edits): one more switch each
+    await waitFor(() => expect(calls.length).toBe(11)); // SP-1a, CB-P1, CB-A (disclosed edits): one more switch each
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/retention/i);
     expect(text).not.toMatch(/\bSMS\b/);
@@ -248,7 +251,7 @@ describe("/admin/office-settings", () => {
     authState.modules = ["tc"];
     renderPage();
     expect(await screen.findByTestId("tc-checkout-office-roland")).toBeTruthy();
-    await waitFor(() => expect(calls.length).toBe(9)); // SP-1a, CB-P1 (disclosed edits): one more TC switch each
+    await waitFor(() => expect(calls.length).toBe(10)); // SP-1a, CB-P1, CB-A (disclosed edits): one more TC switch each
     expect(calls.some(([, p]) => p.endsWith("/hyg-offices"))).toBe(false);
     expect(screen.queryByTestId("hygiene-panel")).toBeNull();
     cleanup();

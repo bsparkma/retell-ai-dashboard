@@ -132,7 +132,7 @@ var require_util = __commonJS({
     exports2.getElementAtPath = getElementAtPath;
     exports2.promiseAllObject = promiseAllObject;
     exports2.randomString = randomString;
-    exports2.esc = esc2;
+    exports2.esc = esc3;
     exports2.isObject = isObject;
     exports2.isPlainObject = isPlainObject;
     exports2.shallowClone = shallowClone;
@@ -295,7 +295,7 @@ var require_util = __commonJS({
       }
       return str2;
     }
-    function esc2(str2) {
+    function esc3(str2) {
       return JSON.stringify(str2);
     }
     exports2.captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {
@@ -14813,10 +14813,10 @@ var require_zod = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.z = void 0;
-    var z24 = __importStar(require_external());
-    exports2.z = z24;
+    var z25 = __importStar(require_external());
+    exports2.z = z25;
     __exportStar(require_external(), exports2);
-    exports2.default = z24;
+    exports2.default = z25;
   }
 });
 
@@ -15023,6 +15023,24 @@ __export(contract_entry_exports, {
   OPPORTUNITIES_WINDOW_MIN_MONTHS: () => OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent: () => OdTextConsent,
   OfficeId: () => OfficeId,
+  PLAN_ACCEPT_CONSENT_MAX: () => PLAN_ACCEPT_CONSENT_MAX,
+  PLAN_ACCEPT_DRAFT_CONSENT: () => PLAN_ACCEPT_DRAFT_CONSENT,
+  PLAN_ACCEPT_DRAFT_MARKER: () => PLAN_ACCEPT_DRAFT_MARKER,
+  PLAN_ACCEPT_MOVES_FROM: () => PLAN_ACCEPT_MOVES_FROM,
+  PLAN_ACCEPT_NAME_MAX: () => PLAN_ACCEPT_NAME_MAX,
+  PLAN_ACCEPT_NAME_MIN: () => PLAN_ACCEPT_NAME_MIN,
+  PLAN_ACCEPT_NOTE_MAX: () => PLAN_ACCEPT_NOTE_MAX,
+  PLAN_ACCEPT_NO_FOLLOWUP: () => PLAN_ACCEPT_NO_FOLLOWUP,
+  PLAN_ACCEPT_RECORD_CSP: () => PLAN_ACCEPT_RECORD_CSP,
+  PLAN_ACCEPT_TIMES: () => PLAN_ACCEPT_TIMES,
+  PLAN_ACCEPT_TIME_LABELS: () => PLAN_ACCEPT_TIME_LABELS,
+  PLAN_ACTIVITY_KINDS: () => PLAN_ACTIVITY_KINDS,
+  PLAN_ACTIVITY_MAX: () => PLAN_ACTIVITY_MAX,
+  PLAN_ACTIVITY_WINDOW_HOURS: () => PLAN_ACTIVITY_WINDOW_HOURS,
+  PLAN_ALERT_ACCEPTED_BODY: () => PLAN_ALERT_ACCEPTED_BODY,
+  PLAN_ALERT_TITLE: () => PLAN_ALERT_TITLE,
+  PLAN_ALERT_VIEWED_BODY: () => PLAN_ALERT_VIEWED_BODY,
+  PLAN_CHART_EVENTS: () => PLAN_CHART_EVENTS,
   PLAN_PAGE_CSS: () => PLAN_PAGE_CSS,
   PLAN_PAGE_ESTIMATE_NOTE: () => PLAN_PAGE_ESTIMATE_NOTE,
   PLAN_PAGE_EXPIRY_CHOICES: () => PLAN_PAGE_EXPIRY_CHOICES,
@@ -15051,6 +15069,9 @@ __export(contract_entry_exports, {
   PRINT_TEMPLATE_TYPE_KEYS: () => PRINT_TEMPLATE_TYPE_KEYS,
   PatientInterestLevel: () => PatientInterestLevel,
   PerioStatus: () => PerioStatus,
+  PlanAcceptTime: () => PlanAcceptTime,
+  PlanActivityKind: () => PlanActivityKind,
+  PlanChartEvent: () => PlanChartEvent,
   PlanPageRevokeReason: () => PlanPageRevokeReason,
   PlanPageState: () => PlanPageState,
   PreauthEventType: () => PreauthEventType,
@@ -15130,6 +15151,7 @@ __export(contract_entry_exports, {
   TC_INTAKE_KIND_LABELS: () => TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS: () => TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS: () => TC_NOTIFICATION_LEVEL_LABELS,
+  TC_PLAN_ACCEPT_ERROR_CODES: () => TC_PLAN_ACCEPT_ERROR_CODES,
   TC_PLAN_PAGE_ERROR: () => TC_PLAN_PAGE_ERROR,
   TC_PLAN_PAGE_ERROR_CODES: () => TC_PLAN_PAGE_ERROR_CODES,
   TC_PROVIDER_NAME_MAX: () => TC_PROVIDER_NAME_MAX,
@@ -15264,11 +15286,19 @@ __export(contract_entry_exports, {
   TcNotificationSource: () => TcNotificationSource,
   TcNurtureEnrollment: () => TcNurtureEnrollment,
   TcObjection: () => TcObjection,
+  TcPlanAcceptConsentApproveRequest: () => TcPlanAcceptConsentApproveRequest,
+  TcPlanAcceptConsentSaveRequest: () => TcPlanAcceptConsentSaveRequest,
+  TcPlanAcceptConsentState: () => TcPlanAcceptConsentState,
+  TcPlanAcceptForm: () => TcPlanAcceptForm,
+  TcPlanActivity: () => TcPlanActivity,
+  TcPlanChartItem: () => TcPlanChartItem,
+  TcPlanPageAcceptanceSummary: () => TcPlanPageAcceptanceSummary,
   TcPlanPageContent: () => TcPlanPageContent,
   TcPlanPagePreviewRequest: () => TcPlanPagePreviewRequest,
   TcPlanPageSendRequest: () => TcPlanPageSendRequest,
   TcPlanPageStatus: () => TcPlanPageStatus,
   TcPlanPageSummary: () => TcPlanPageSummary,
+  TcPlanPageVersion: () => TcPlanPageVersion,
   TcPreauthCase: () => TcPreauthCase,
   TcPreauthStartCaseRequest: () => TcPreauthStartCaseRequest,
   TcProviderEntry: () => TcProviderEntry,
@@ -15344,7 +15374,7 @@ __export(contract_entry_exports, {
   Urgency: () => Urgency,
   Uuid: () => Uuid,
   VoiceHandoffDetail: () => VoiceHandoffDetail,
-  ZodError: () => import_zod23.ZodError,
+  ZodError: () => import_zod24.ZodError,
   addBusinessDays: () => addBusinessDays,
   allPresetViolations: () => allPresetViolations,
   amortizeMonthlyCents: () => amortizeMonthlyCents,
@@ -15429,6 +15459,14 @@ __export(contract_entry_exports, {
   pickNextTouch: () => pickNextTouch,
   pickPresentationOptions: () => pickPresentationOptions,
   plainTextProblem: () => plainTextProblem,
+  planAcceptConsentHash: () => planAcceptConsentHash,
+  planAcceptConsentIsDraft: () => planAcceptConsentIsDraft,
+  planAcceptConsentProblem: () => planAcceptConsentProblem,
+  planAcceptDeviceLabel: () => planAcceptDeviceLabel,
+  planAcceptRefusalSlug: () => planAcceptRefusalSlug,
+  planAcceptTimesInOrder: () => planAcceptTimesInOrder,
+  planAcceptTimesText: () => planAcceptTimesText,
+  planChartNoteText: () => planChartNoteText,
   planPageContentHash: () => planPageContentHash,
   planPageDate: () => planPageDate,
   planPageEscape: () => planPageEscape,
@@ -15481,6 +15519,8 @@ __export(contract_entry_exports, {
   referralViewedDate: () => referralViewedDate,
   relativeLuminance: () => relativeLuminance,
   renderEmail: () => renderEmail,
+  renderPlanAcceptRecordDocument: () => renderPlanAcceptRecordDocument,
+  renderPlanAcceptSection: () => renderPlanAcceptSection,
   renderPlanPageDocument: () => renderPlanPageDocument,
   resolveNotificationLevel: () => resolveNotificationLevel,
   safeUrl: () => safeUrl,
@@ -15511,7 +15551,7 @@ __export(contract_entry_exports, {
   videoUrlProblem: () => videoUrlProblem,
   wrapToChars: () => wrapToChars,
   wrapToWidth: () => wrapToWidth,
-  z: () => import_zod23.z
+  z: () => import_zod24.z
 });
 module.exports = __toCommonJS(contract_entry_exports);
 
@@ -23190,9 +23230,47 @@ var TcPlanPageSummary = import_zod22.z.object({
   viewCount: NonNegInt,
   state: PlanPageState
 }).strict();
+var PLAN_ACCEPT_TIMES = ["mornings", "afternoons", "early_week", "late_week"];
+var PlanAcceptTime = import_zod22.z.enum(PLAN_ACCEPT_TIMES);
+var PLAN_ACCEPT_TIME_LABELS = {
+  mornings: "Mornings",
+  afternoons: "Afternoons",
+  early_week: "Early in the week",
+  late_week: "Later in the week"
+};
+var TcPlanPageAcceptanceSummary = import_zod22.z.object({
+  acceptanceId: Uuid2,
+  version: import_zod22.z.number().int().min(1),
+  acceptedAt: Iso,
+  typedName: Text(120),
+  deviceLabel: Text(80),
+  preferredTimes: import_zod22.z.array(PlanAcceptTime).max(PLAN_ACCEPT_TIMES.length),
+  note: Text(300),
+  consentVersion: import_zod22.z.number().int().min(1),
+  /** The status the case was in when the patient accepted. */
+  caseStatusBefore: Text(40),
+  /** Did the acceptance move the case to Accepted (false: it was already past it, or terminal). */
+  caseMoved: import_zod22.z.boolean()
+}).strict();
+var PLAN_CHART_EVENTS = ["sent", "accepted"];
+var PlanChartEvent = import_zod22.z.enum(PLAN_CHART_EVENTS);
+var TcPlanChartItem = import_zod22.z.object({
+  itemId: import_zod22.z.string().regex(/^case_event:[0-9a-f-]{36}$/),
+  /** Already written to the Open Dental chart through Log to chart. */
+  onChart: import_zod22.z.boolean()
+}).strict();
+var TcPlanPageVersion = TcPlanPageSummary.extend({
+  acceptance: TcPlanPageAcceptanceSummary.nullable(),
+  chartItems: import_zod22.z.object({ sent: TcPlanChartItem.nullable(), accepted: TcPlanChartItem.nullable() }).strict()
+}).strict();
 var TcPlanPageStatus = import_zod22.z.object({
   enabled: import_zod22.z.boolean(),
-  pages: import_zod22.z.array(TcPlanPageSummary).max(PLAN_PAGE_HISTORY_MAX)
+  /**
+   * (CB-A) Whether "Accept this plan" is offered on this office's pages: the
+   * tc_plan_accept_enabled switch, and approved financial-consent wording.
+   */
+  accept: import_zod22.z.object({ enabled: import_zod22.z.boolean(), consentApproved: import_zod22.z.boolean() }).strict(),
+  pages: import_zod22.z.array(TcPlanPageVersion).max(PLAN_PAGE_HISTORY_MAX)
 }).strict();
 function canonicalJson(v) {
   if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
@@ -23217,8 +23295,172 @@ function planPageExpiresAt(at, days) {
   return new Date(at.getTime() + days * 24 * 60 * 60 * 1e3).toISOString();
 }
 
+// shared/tc/planAccept.ts
+var import_zod23 = __toESM(require_zod(), 1);
+var esc2 = planPageEscape;
+var PLAN_ACCEPT_CONSENT_MAX = 4e3;
+var PLAN_ACCEPT_NAME_MIN = 2;
+var PLAN_ACCEPT_NAME_MAX = 120;
+var PLAN_ACCEPT_NOTE_MAX = 300;
+var PLAN_ACCEPT_DRAFT_MARKER = "[DRAFT - NOT APPROVED]";
+var PLAN_ACCEPT_DRAFT_CONSENT = `${PLAN_ACCEPT_DRAFT_MARKER} Replace this text with your office's own approved financial consent before turning on online acceptance.
+
+I have read this treatment plan and its estimate. I understand the figures are an estimate, not a guarantee of insurance payment, and that I am responsible for any amount my insurance does not pay. I understand the plan may change if my dentist finds something new, and that the office will review any change with me first.`;
+var PLAN_ACCEPT_MOVES_FROM = [
+  "hygiene_review",
+  "diagnosed",
+  "pending_tc",
+  "pending_pt",
+  "presented",
+  "considering",
+  "nurture"
+];
+var PLAN_ACCEPT_NO_FOLLOWUP = ["scheduled", "started", "completed"];
+var TC_PLAN_ACCEPT_ERROR_CODES = [
+  "PLAN_ACCEPT_CONSENT_CONFLICT",
+  // 409 — the wording was saved since this was opened
+  "PLAN_ACCEPT_CONSENT_INVALID",
+  // 400 — the wording is empty, too long or not plain text
+  "PLAN_ACCEPT_CONSENT_DRAFT",
+  // 400 — the shipped placeholder cannot be approved
+  "PLAN_ACCEPT_CONSENT_CHANGED",
+  // 409 — what was approved is not what is stored now
+  "PLAN_ACCEPT_NOT_ACCEPTED"
+  // 404 on the record route (no acceptance on that version); 409 on the chart-item route
+];
+function planAcceptRefusalSlug(code) {
+  return code.toLowerCase();
+}
+function planAcceptConsentHash(text) {
+  return sha256Hex(`plan-accept-consent:v1
+${text}`);
+}
+function planAcceptConsentProblem(text) {
+  if (text.trim() === "") return "The wording is empty";
+  if (text.length > PLAN_ACCEPT_CONSENT_MAX) return `The wording is longer than ${PLAN_ACCEPT_CONSENT_MAX} characters`;
+  return plainTextProblem(text);
+}
+function draftNormal(text) {
+  return text.toLowerCase().replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D-]/g, "-").replace(/\s+/g, " ").replace(/ ?- ?/g, "-").trim();
+}
+var DRAFT_BODY = draftNormal("Replace this text with your office's own approved financial consent");
+var DRAFT_MARKER_NORMAL = draftNormal(PLAN_ACCEPT_DRAFT_MARKER);
+function planAcceptConsentIsDraft(text) {
+  const n = draftNormal(text);
+  return n.includes(DRAFT_MARKER_NORMAL) || n.includes(DRAFT_BODY);
+}
+var TcPlanAcceptConsentSaveRequest = import_zod23.z.object({
+  text: import_zod23.z.string().max(PLAN_ACCEPT_CONSENT_MAX),
+  baseVersion: import_zod23.z.number().int().min(0)
+}).strict();
+var TcPlanAcceptConsentApproveRequest = import_zod23.z.object({
+  version: import_zod23.z.number().int().min(1),
+  contentHash: import_zod23.z.string().regex(/^[0-9a-f]{64}$/)
+}).strict();
+var TcPlanAcceptConsentState = import_zod23.z.object({
+  /** The stored wording, or the draft placeholder when the office has saved none. */
+  text: import_zod23.z.string().max(PLAN_ACCEPT_CONSENT_MAX),
+  /** 0 = nothing saved yet (the text is the placeholder). */
+  version: import_zod23.z.number().int().min(0),
+  contentHash: import_zod23.z.string().regex(/^[0-9a-f]{64}$/),
+  approved: import_zod23.z.boolean(),
+  approvedBy: import_zod23.z.string().max(320).nullable(),
+  approvedAt: import_zod23.z.string().nullable(),
+  updatedBy: import_zod23.z.string().max(320).nullable(),
+  updatedAt: import_zod23.z.string().nullable(),
+  isPlaceholder: import_zod23.z.boolean(),
+  /** The office's tc_plan_accept_enabled switch. */
+  acceptEnabled: import_zod23.z.boolean(),
+  /** May this person edit and approve it (tc.consult_content). */
+  canEdit: import_zod23.z.boolean()
+}).strict();
+var Many = import_zod23.z.preprocess((v) => v === void 0 ? [] : Array.isArray(v) ? v : [v], import_zod23.z.array(PlanAcceptTime).max(PLAN_ACCEPT_TIMES.length));
+var PERSON_TEXT_FORBIDDEN = /[<>\u0000-\u001F\u007F-\u009F\u200B-\u200D\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/;
+function personText(min, max) {
+  return import_zod23.z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(
+    import_zod23.z.string().min(min).max(max).refine((s) => !PERSON_TEXT_FORBIDDEN.test(s), "Plain text only")
+  );
+}
+var TcPlanAcceptForm = import_zod23.z.object({
+  t: import_zod23.z.string().min(1).max(200),
+  csrf: import_zod23.z.string().min(1).max(200),
+  consent: import_zod23.z.string().regex(/^[0-9a-f]{64}$/),
+  agree: import_zod23.z.literal("yes"),
+  name: personText(PLAN_ACCEPT_NAME_MIN, PLAN_ACCEPT_NAME_MAX),
+  times: Many,
+  note: import_zod23.z.preprocess((v) => v === void 0 ? "" : v, personText(0, PLAN_ACCEPT_NOTE_MAX))
+}).strict();
+function planAcceptTimesInOrder(times) {
+  return PLAN_ACCEPT_TIMES.filter((t) => times.includes(t));
+}
+function planAcceptTimesText(times) {
+  const ordered = planAcceptTimesInOrder(times);
+  return ordered.length ? ordered.map((t) => PLAN_ACCEPT_TIME_LABELS[t]).join(", ") : "No preference given";
+}
+function planAcceptDeviceLabel(userAgent) {
+  const ua = String(userAgent ?? "").slice(0, 512);
+  const device = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Linux|CrOS/.test(ua) ? "Linux" : "Other device";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\/|FxiOS/.test(ua) ? "Firefox" : /Chrome\/|CriOS/.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Other browser";
+  return `${device} \xB7 ${browser}`;
+}
+var ACCEPT_CSS = "<style>.accept{border:2px solid #0f766e;border-radius:10px;padding:16px;margin:0 0 24px}.accept .consent{white-space:pre-wrap;background:#f8fafc;border-radius:6px;padding:10px 12px;font-size:14px}.accept .check{display:flex;gap:10px;align-items:flex-start;margin:0 0 12px}.accept .check input{width:22px;height:22px;margin:2px 0 0;flex:none}.accept input.name{font-size:17px;letter-spacing:normal;max-width:none}.accept fieldset{border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:0 0 12px}.accept legend{font-weight:600;font-size:15px;padding:0 4px}.accept textarea{width:100%;font:inherit;font-size:15px;padding:8px;border:1px solid #cbd5e1;border-radius:6px;min-height:70px}.accept .thanks{font-size:18px;font-weight:600;color:#166534}</style>";
+function renderPlanAcceptSection(input) {
+  if (input.kind === "accepted") {
+    return ACCEPT_CSS + `<section class="accept" data-section="accept" id="accept"><h2>Thank you</h2><p class="thanks">You accepted this treatment plan.</p><p>We received it on ${esc2(planPageDate(input.acceptedAt))}. The office will call you to schedule your appointment.</p></section>`;
+  }
+  const v = input.values ?? { name: "", times: [], note: "" };
+  const box = (t) => `<label class="check"><input type="checkbox" name="times" value="${esc2(t)}"${v.times.includes(t) ? " checked" : ""}><span>${esc2(PLAN_ACCEPT_TIME_LABELS[t])}</span></label>`;
+  return ACCEPT_CSS + '<section class="accept" data-section="accept" id="accept"><h2>Accept this plan</h2>' + (input.error ? `<p class="err" role="alert">${esc2(input.error)}</p>` : "") + `<form method="post" action="${PLAN_PAGE_PUBLIC_PATH}/p/accept"><input type="hidden" name="t" value="${esc2(input.token)}"><input type="hidden" name="csrf" value="${esc2(input.csrf)}"><input type="hidden" name="consent" value="${esc2(input.consentHash)}"><p class="consent">${esc2(input.consentText)}</p><label class="check"><input type="checkbox" name="agree" value="yes" required><span>I accept this treatment plan and estimate</span></label><label for="accept-name">Your full name</label><input type="text" class="name" id="accept-name" name="name" autocomplete="name" minlength="${PLAN_ACCEPT_NAME_MIN}" maxlength="${PLAN_ACCEPT_NAME_MAX}" required value="${esc2(v.name)}"><fieldset><legend>Request my appointment (optional)</legend><p class="muted">When suits you best?</p>` + PLAN_ACCEPT_TIMES.map(box).join("") + `<label for="accept-note">Anything the office should know? (optional)</label><textarea id="accept-note" name="note" maxlength="${PLAN_ACCEPT_NOTE_MAX}">${esc2(v.note)}</textarea></fieldset><button type="submit">Accept this plan</button></form><p class="muted">Accepting does not book an appointment. The office will call you to schedule.</p></section>`;
+}
+var PLAN_ACCEPT_RECORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+function stamp(iso) {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  return new Date(t).toLocaleString("en-US", {
+    timeZone: "America/Chicago",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  });
+}
+function renderPlanAcceptRecordDocument(r) {
+  const record = `<section data-section="acceptance" style="border-top:2px solid #0f172a;padding-top:16px"><h2>Accepted plan record</h2><dl class="money"><dt>Plan version</dt><dd>${esc2(r.version)}</dd><dt>Sent</dt><dd>${esc2(stamp(r.sentAt))}</dd><dt>Accepted</dt><dd>${esc2(stamp(r.acceptedAt))}</dd><dt>Typed full name</dt><dd>${esc2(r.typedName)}</dd><dt>Device</dt><dd>${esc2(r.deviceLabel)}</dd><dt>Preferred times</dt><dd>${esc2(planAcceptTimesText(r.preferredTimes))}</dd></dl>` + (r.note ? `<h3>Note from the patient</h3><p class="note">${esc2(r.note)}</p>` : "") + `<h3>Financial consent shown (wording version ${esc2(r.consentVersion)})</h3><p class="note">${esc2(r.consentText)}</p><p class="muted">The patient ticked "I accept this treatment plan and estimate" and typed their full name.</p><p class="muted">Consent wording fingerprint: ${esc2(r.consentHash)}</p><p class="muted">To save a copy, use your browser's Print and choose Save as PDF.</p></section>`;
+  const doc = renderPlanPageDocument(r.content, { imageSrc: () => null, after: record });
+  return doc.replace(
+    '<meta charset="utf-8">',
+    `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${esc2(PLAN_ACCEPT_RECORD_CSP)}">`
+  );
+}
+function planChartNoteText(event, facts) {
+  if (event === "sent") {
+    return `Treatment plan sent to the patient by secure email link (plan version ${facts.version}) on ${stamp(facts.at)}.` + (facts.expiresAt ? ` Estimate valid until ${planPageDate(facts.expiresAt)}.` : "");
+  }
+  return `Patient accepted the treatment plan and estimate online (plan version ${facts.version}) on ${stamp(facts.at)}, after reading the office's financial consent (typed signature on file in CareIN). Preferred appointment times: ${planAcceptTimesText(facts.preferredTimes ?? [])}. The accepted plan record is in CareIN.`;
+}
+var PLAN_ACTIVITY_KINDS = ["viewed", "accepted"];
+var PlanActivityKind = import_zod23.z.enum(PLAN_ACTIVITY_KINDS);
+var PLAN_ACTIVITY_WINDOW_HOURS = 24;
+var PLAN_ACTIVITY_MAX = 40;
+var TcPlanActivity = import_zod23.z.object({
+  enabled: import_zod23.z.boolean(),
+  events: import_zod23.z.array(
+    import_zod23.z.object({
+      kind: PlanActivityKind,
+      pageId: import_zod23.z.string().uuid(),
+      caseId: import_zod23.z.string().uuid(),
+      version: import_zod23.z.number().int().min(1),
+      at: import_zod23.z.string()
+    }).strict()
+  ).max(PLAN_ACTIVITY_MAX)
+}).strict();
+var PLAN_ALERT_TITLE = "CareIN";
+var PLAN_ALERT_VIEWED_BODY = "A patient opened their treatment plan";
+var PLAN_ALERT_ACCEPTED_BODY = "A patient accepted their treatment plan";
+
 // ../backend/tc/contract.entry.ts
-var import_zod23 = __toESM(require_zod());
+var import_zod24 = __toESM(require_zod());
 
 // shared/hyg/teeth.ts
 var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
@@ -23451,6 +23693,24 @@ function odToothText(tooth) {
   OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent,
   OfficeId,
+  PLAN_ACCEPT_CONSENT_MAX,
+  PLAN_ACCEPT_DRAFT_CONSENT,
+  PLAN_ACCEPT_DRAFT_MARKER,
+  PLAN_ACCEPT_MOVES_FROM,
+  PLAN_ACCEPT_NAME_MAX,
+  PLAN_ACCEPT_NAME_MIN,
+  PLAN_ACCEPT_NOTE_MAX,
+  PLAN_ACCEPT_NO_FOLLOWUP,
+  PLAN_ACCEPT_RECORD_CSP,
+  PLAN_ACCEPT_TIMES,
+  PLAN_ACCEPT_TIME_LABELS,
+  PLAN_ACTIVITY_KINDS,
+  PLAN_ACTIVITY_MAX,
+  PLAN_ACTIVITY_WINDOW_HOURS,
+  PLAN_ALERT_ACCEPTED_BODY,
+  PLAN_ALERT_TITLE,
+  PLAN_ALERT_VIEWED_BODY,
+  PLAN_CHART_EVENTS,
   PLAN_PAGE_CSS,
   PLAN_PAGE_ESTIMATE_NOTE,
   PLAN_PAGE_EXPIRY_CHOICES,
@@ -23479,6 +23739,9 @@ function odToothText(tooth) {
   PRINT_TEMPLATE_TYPE_KEYS,
   PatientInterestLevel,
   PerioStatus,
+  PlanAcceptTime,
+  PlanActivityKind,
+  PlanChartEvent,
   PlanPageRevokeReason,
   PlanPageState,
   PreauthEventType,
@@ -23558,6 +23821,7 @@ function odToothText(tooth) {
   TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS,
+  TC_PLAN_ACCEPT_ERROR_CODES,
   TC_PLAN_PAGE_ERROR,
   TC_PLAN_PAGE_ERROR_CODES,
   TC_PROVIDER_NAME_MAX,
@@ -23692,11 +23956,19 @@ function odToothText(tooth) {
   TcNotificationSource,
   TcNurtureEnrollment,
   TcObjection,
+  TcPlanAcceptConsentApproveRequest,
+  TcPlanAcceptConsentSaveRequest,
+  TcPlanAcceptConsentState,
+  TcPlanAcceptForm,
+  TcPlanActivity,
+  TcPlanChartItem,
+  TcPlanPageAcceptanceSummary,
   TcPlanPageContent,
   TcPlanPagePreviewRequest,
   TcPlanPageSendRequest,
   TcPlanPageStatus,
   TcPlanPageSummary,
+  TcPlanPageVersion,
   TcPreauthCase,
   TcPreauthStartCaseRequest,
   TcProviderEntry,
@@ -23857,6 +24129,14 @@ function odToothText(tooth) {
   pickNextTouch,
   pickPresentationOptions,
   plainTextProblem,
+  planAcceptConsentHash,
+  planAcceptConsentIsDraft,
+  planAcceptConsentProblem,
+  planAcceptDeviceLabel,
+  planAcceptRefusalSlug,
+  planAcceptTimesInOrder,
+  planAcceptTimesText,
+  planChartNoteText,
   planPageContentHash,
   planPageDate,
   planPageEscape,
@@ -23909,6 +24189,8 @@ function odToothText(tooth) {
   referralViewedDate,
   relativeLuminance,
   renderEmail,
+  renderPlanAcceptRecordDocument,
+  renderPlanAcceptSection,
   renderPlanPageDocument,
   resolveNotificationLevel,
   safeUrl,
