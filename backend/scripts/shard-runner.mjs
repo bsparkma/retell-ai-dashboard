@@ -52,10 +52,35 @@
  * to have fixed anything.** The cure is Node ≥ 24.20 (or a v22 backport that
  * does not exist yet); until one of those, this is a smaller target.
  *
- * There is deliberately NO RETRY here. A retry that turns a genuine red into a
- * green is worse than the flake it hides, and a retry loud enough to be safe
- * (named in the summary, second failure still fails the job) is a bigger change
- * than this one — worth building only if sharding proves not to be enough.
+ * ═════════════════════════════════════════════════════════════════════════════
+ * ONE AUTOMATIC RE-RUN — FOR THE FLAKE ONLY, AND ALWAYS OUT LOUD
+ * ═════════════════════════════════════════════════════════════════════════════
+ * This file used to say "deliberately NO RETRY", on the grounds that a retry
+ * which turns a genuine red green is worse than the flake it hides, and that a
+ * retry safe enough to keep was worth building only if sharding proved not to be
+ * enough. It proved not to be enough: in one day (2026-12-04) the flake failed
+ * four CI runs and one staging deploy, every time shard 4 on
+ * `services/onDemandTranscription.test.js`, and every one needed a person to
+ * press re-run. So the safe version now exists, and these are its rules:
+ *
+ *   - A shard is re-run ONLY when its failure is EXACTLY the flake signature,
+ *     decided by `classifyShardFailure` in `scripts/lib/shardFlake.mjs` (the
+ *     rules are written out there and pinned by `test/shardRunnerFlake.test.mjs`):
+ *     non-zero exit; EVERY failing item is a top-level, file-level
+ *     `uncaughtException` whose error is the deserialize message (code, if
+ *     any, ERR_TEST_FAILURE); `# fail` equals that count; nothing cancelled.
+ *     One assertion, one failing subtest, one cancellation anywhere in the shard
+ *     — no retry, reported exactly as before.
+ *   - AT MOST ONCE per shard, same index/count. The retry's result is final:
+ *     green → the shard passes; red in ANY way (including the flake again) →
+ *     the run fails and BOTH attempts' output files are named.
+ *   - It is never silent. A re-run prints a `[shard-runner] shard N/T hit the
+ *     Node 22 IPC flake (<file>); re-ran once: PASS|FAIL` line before the
+ *     summary, in the summary, and in the GitHub step summary.
+ *   - No test file is ever skipped or excluded to dodge it.
+ *
+ * Both attempts' raw output is kept (`shard-N-of-T.log` and
+ * `shard-N-of-T.retry.log`) and both are streamed to the log in full.
  *
  * ═════════════════════════════════════════════════════════════════════════════
  * WHY `--test-shard` AND NOT A HAND-WRITTEN FILE LIST
@@ -103,7 +128,7 @@
  *      viewer truncates. On a CI runner they vanish with the job unless a
  *      workflow step uploads them — fixes 1 and 2 are what keep the CI LOG
  *      whole; the files are for local runs and any future upload step.
- * A green run prints exactly what it printed before.
+ * A green run prints exactly what it printed before (a re-run adds its line).
  *
  * Usage:  node scripts/shard-runner.mjs        (from backend/)
  *         TEST_SHARDS=6 node scripts/shard-runner.mjs
@@ -113,6 +138,8 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { shardOutcome, shouldRetry } from './lib/shardFlake.mjs';
 
 /**
  * Four is a balance, not a magic number: enough that no parent carries most of
@@ -148,11 +175,11 @@ function flushed(stream, text) {
 
 /** Where each shard's raw output is kept. Best effort: a failure here never fails the run. */
 const OUTPUT_DIR = process.env.SHARD_OUTPUT_DIR || join(tmpdir(), 'carein-shard-runner');
-/** @param {number} index @param {string} stdout @param {string} stderr @returns {string|null} */
-function keepShardOutput(index, stdout, stderr) {
+/** @param {number} index @param {string} stdout @param {string} stderr @param {string} [suffix] @returns {string|null} */
+function keepShardOutput(index, stdout, stderr, suffix = '') {
   try {
     mkdirSync(OUTPUT_DIR, { recursive: true });
-    const file = join(OUTPUT_DIR, `shard-${index}-of-${TOTAL}.log`);
+    const file = join(OUTPUT_DIR, `shard-${index}-of-${TOTAL}${suffix}.log`);
     writeFileSync(file, stderr ? `${stdout}\n--- stderr ---\n${stderr}` : stdout);
     return file;
   } catch (err) {
@@ -161,12 +188,15 @@ function keepShardOutput(index, stdout, stderr) {
   }
 }
 
-const started = Date.now();
-/** @type {{index: number, code: number|null, tests: number|null, pass: number|null, fail: number|null, skipped: number|null, file: string|null}[]} */
-const shards = [];
-
-for (let index = 1; index <= TOTAL; index++) {
-  await flushed(process.stdout, `\n═══ shard ${index}/${TOTAL} ═══\n`);
+/**
+ * Run one shard to completion, keep its output, and stream it — FLUSHED before
+ * returning: spawnSync blocks the event loop, so an unflushed write would sit
+ * queued behind every later shard (see "A RED RUN MUST KEEP ITS OWN EVIDENCE").
+ * Streamed after the fact rather than inherited, because the counters have to
+ * be read back out of it.
+ * @param {number} index @param {string} [suffix]
+ */
+async function runShard(index, suffix = '') {
   const run = spawnSync(
     process.execPath,
     ['--test', '--test-concurrency=1', `--test-shard=${index}/${TOTAL}`],
@@ -174,14 +204,52 @@ for (let index = 1; index <= TOTAL; index++) {
   );
   const stdout = run.stdout ?? '';
   const stderr = run.stderr ?? '';
-  const file = keepShardOutput(index, stdout, stderr);
-  // Streamed after the fact rather than inherited, because the counters have to
-  // be read back out of it. Each write is FLUSHED before the next shard starts:
-  // spawnSync blocks the event loop, so an unflushed write would sit queued
-  // behind every later shard (see "A RED RUN MUST KEEP ITS OWN EVIDENCE").
+  const file = keepShardOutput(index, stdout, stderr, suffix);
   await flushed(process.stdout, stdout);
   if (stderr) await flushed(process.stderr, stderr);
-  shards.push({ index, code: run.status, ...counters(stdout), file });
+  return { code: run.status, stdout, ...counters(stdout), file };
+}
+
+const started = Date.now();
+/**
+ * One entry per shard. The counters and exit code are the FINAL attempt's — the
+ * retry's when there was one — and `firstFile` keeps the first attempt's evidence.
+ * @type {{index: number, code: number|null, tests: number|null, pass: number|null, fail: number|null, skipped: number|null, file: string|null, firstFile: string|null, retryLine: string|null}[]}
+ */
+const shards = [];
+
+for (let index = 1; index <= TOTAL; index++) {
+  const label = `${index}/${TOTAL}`;
+  await flushed(process.stdout, `\n═══ shard ${label} ═══\n`);
+  const first = await runShard(index);
+
+  const decision = shouldRetry(first);
+  let retry = null;
+  if (decision.retry) {
+    // Loud, and BEFORE the re-run, so a log cut off mid-retry still says why.
+    await flushed(
+      process.stdout,
+      `\n[shard-runner] shard ${label} failed with ONLY the Node 22 IPC flake ` +
+        `(${decision.files.join(', ')}); re-running it ONCE\n` +
+        `\n═══ shard ${label} (re-run after the IPC flake) ═══\n`
+    );
+    retry = await runShard(index, '.retry');
+  }
+
+  const outcome = shardOutcome({ first, retry, label });
+  const final = retry ?? first;
+  shards.push({
+    index,
+    code: final.code,
+    tests: final.tests,
+    pass: final.pass,
+    fail: final.fail,
+    skipped: final.skipped,
+    file: final.file,
+    firstFile: retry ? first.file : null,
+    retryLine: outcome.line,
+  });
+  if (outcome.line) await flushed(process.stdout, `\n${outcome.line}\n`);
 }
 
 const sum = (key) => shards.reduce((a, s) => a + (s[key] ?? 0), 0);
@@ -192,14 +260,17 @@ const totals = {
   skipped: sum('skipped'),
 };
 
+const retryLines = shards.filter((s) => s.retryLine).map((s) => s.retryLine);
 const lines = [
   `backend suite, ${TOTAL} shards, ${((Date.now() - started) / 1000).toFixed(0)}s`,
   ...shards.map(
     (s) =>
       `  shard ${s.index}/${TOTAL}: exit ${s.code} · ${s.tests ?? '?'} tests · ` +
-      `${s.pass ?? '?'} pass · ${s.fail ?? '?'} fail · ${s.skipped ?? '?'} skipped`
+      `${s.pass ?? '?'} pass · ${s.fail ?? '?'} fail · ${s.skipped ?? '?'} skipped` +
+      (s.retryLine ? ' (re-run after the IPC flake)' : '')
   ),
   `  TOTAL: ${totals.tests} tests · ${totals.pass} pass · ${totals.fail} fail · ${totals.skipped} skipped`,
+  ...retryLines,
 ];
 console.log(`\n${lines.join('\n')}`);
 
@@ -208,7 +279,8 @@ console.log(`\n${lines.join('\n')}`);
  *
  * The whole point of splitting the run is that the totals are now assembled by
  * this script rather than printed by Node — so if the assembling is wrong, it
- * has to be wrong somewhere visible.
+ * has to be wrong somewhere visible. A re-run is part of that summary, never
+ * only in the log.
  */
 if (process.env.GITHUB_STEP_SUMMARY) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Backend tests\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`);
@@ -229,7 +301,10 @@ for (const s of shards) {
 if (totals.fail > 0) problems.push(`${totals.fail} failing test(s)`);
 
 if (problems.length > 0) {
-  const kept = shards.filter((s) => s.file).map((s) => `  shard ${s.index}/${TOTAL}: ${s.file}`);
+  const kept = shards.flatMap((s) => [
+    ...(s.firstFile ? [`  shard ${s.index}/${TOTAL} (first attempt): ${s.firstFile}`] : []),
+    ...(s.file ? [`  shard ${s.index}/${TOTAL}${s.firstFile ? ' (re-run)' : ''}: ${s.file}`] : []),
+  ]);
   console.error(
     `\n[shard-runner] FAILED: ${problems.join('; ')}` +
       (kept.length ? `\n[shard-runner] full per-shard output kept in:\n${kept.join('\n')}` : '')
@@ -237,6 +312,8 @@ if (problems.length > 0) {
   // NOT process.exit(1): that discards any output still queued for the pipe.
   // Setting exitCode lets Node drain stdout/stderr first, then exit 1.
   process.exitCode = 1;
+} else if (retryLines.length > 0) {
+  console.log(`[shard-runner] ${TOTAL} shards, all green — after ${retryLines.length} IPC-flake re-run(s), named above`);
 } else {
   console.log(`[shard-runner] ${TOTAL} shards, all green`);
 }
