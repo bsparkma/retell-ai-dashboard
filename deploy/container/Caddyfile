@@ -30,10 +30,30 @@
 		reverse_proxy {$BACKEND_ORIGIN:backend:5403}
 	}
 
+	# Vite's content-hashed build output. A file's name changes whenever its
+	# bytes do, so a browser may keep it for a year without asking again.
+	# NO index.html fallback here: an asset that is not in this build (an old
+	# tab asking for last release's chunk) is a plain 404, never index.html
+	# served under a JavaScript URL with a year-long cache header.
+	handle /assets/* {
+		root * /srv
+		encode zstd gzip
+		@hashed file
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
 	# Everything else: the built SPA with history-API (client-route) fallback.
+	# index.html (direct, and as the fallback for every client route),
+	# version.json (the build id open tabs compare against — see
+	# new-dashboard/buildVersion.ts) and the few un-hashed files (logo, etc.)
+	# are "no-cache": the browser may keep a copy but must revalidate it every
+	# time (a cheap 304 when nothing changed), so a reload after a deploy always
+	# gets the new index.html and therefore the new bundle.
 	handle {
 		root * /srv
 		encode zstd gzip
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

@@ -696,11 +696,12 @@ describe("an older save that fails after a newer one was stored", () => {
     // A: typed, its autosave goes out and is slow.
     await typeFindings("A words");
     await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
-    // B: typed while A is out; its autosave is stored.
+    // B: typed while A is out. Its autosave waits behind A — one save at a
+    // time (fix/hyg-slip-save-hardening) — and is stored once A has settled.
     await typeFindings("B words");
-    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
-    // A fails AFTERWARDS (the client's timeout).
+    // A fails (the client's timeout); then B is stored.
     a.fail();
+    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
     await settle();
     expect(stored()).toBe("B words");
     expect((screen.getByTestId("hyg-slip-findings") as HTMLTextAreaElement).value).toBe("B words");
@@ -726,8 +727,9 @@ describe("an older save that fails after a newer one was stored", () => {
     await typeConcerns("A concern");
     await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
     await typeConcerns("B concern");
-    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("B concern"), { timeout: 3000 });
+    // B waits behind A (one save at a time); A fails, then B is stored.
     a.fail();
+    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("B concern"), { timeout: 3000 });
     await settle();
 
     fireEvent.click(screen.getByTestId("hyg-send-all"));
@@ -752,8 +754,9 @@ describe("an older save that fails after a newer one was stored", () => {
     await typeFindings("A words");
     await waitFor(() => expect(actions()).toEqual(["saveSlip"]), { timeout: 3000 });
     await typeFindings("B words");
-    await waitFor(() => expect(actions()).toEqual(["saveSlip", "saveSlip"]), { timeout: 3000 });
+    // B waits behind A (one save at a time); A fails, then B is sent and fails too.
     a.fail();
+    await waitFor(() => expect(actions()).toEqual(["saveSlip", "saveSlip"]), { timeout: 3000 });
     await settle();
     expect(stored()).toBe("");
 
@@ -777,12 +780,14 @@ describe("an older save that fails after a newer one was stored", () => {
     await typeFindings("A words");
     fireEvent.click(screen.getByTestId("hyg-unstage-router"));
     await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
-    // B is typed while that save is out, and its own autosave is stored.
+    // B is typed while that save is out; its own autosave waits behind it
+    // (one save at a time).
     await typeFindings("B words");
-    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
-    // The action's save of A fails afterwards; the action itself still runs.
+    // The action's save of A fails afterwards; the action itself still runs,
+    // and B is then stored by its own autosave.
     a.fail();
     await waitFor(() => expect(server.calls).toContain("unstageWrite"));
+    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
     await settle();
 
     fireEvent.click(await screen.findByTestId("hyg-stage-note"));
@@ -791,6 +796,14 @@ describe("an older save that fails after a newer one was stored", () => {
     expect(server.saveAttempts.map((slip) => slip.hygieneFindings)).toEqual(["A words", "B words"]);
     expect(stored()).toBe("B words");
     expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
+
+    // The draft was not replaced by the action's answer: the next edit's save
+    // still carries B's findings (the Findings box itself is uncontrolled).
+    await typeConcerns("A later concern");
+    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("A later concern"), {
+      timeout: 3000,
+    });
+    expect(stored()).toBe("B words");
   });
 });
 
