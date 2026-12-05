@@ -47,9 +47,15 @@ made, and none was changed.
   - Otherwise nothing. With the switch OFF, or without approved wording, the
     page is **byte for byte CB-P1's**. This is pinned by test B, which compares
     against `renderPlanPageDocument` with CB-P1's own sign-out form.
-- **One acceptance per version, immutable.** `page_id` is UNIQUE, and the app
-  role has only SELECT and INSERT. A second submit answers "already accepted"
-  (303 to the thank-you) and writes nothing new.
+- **One acceptance per version, immutable to the app.** `page_id` is UNIQUE,
+  and the app role has only SELECT and INSERT (no UPDATE, no DELETE grant). A
+  second submit answers "already accepted" (303 to the thank-you) and writes
+  nothing new. *Corrected in fix round 1:* the first build also let a **case
+  delete cascade** the acceptance away (both foreign keys were ON DELETE
+  CASCADE, and `DELETE /api/tc/cases/:id` is open to tc.full). Both keys are
+  now ON DELETE RESTRICT and the route answers 409 `CASE_HAS_ACCEPTED_PLAN`.
+  The database owner can still delete rows outside the app; "nothing may
+  delete it" was never true of the owner.
 - **Dead links.** A revoked, expired or superseded version, a locked link, or
   the page switch off all get the CB-P1 neutral page, byte for byte. This is
   checked both at resolve time and again inside the transaction.
@@ -187,17 +193,18 @@ shows an active enrollment becoming `stopped` / `case_terminal`).
    - The in-app toast also says "A patient …", with Open going to the case.
      Checkout's in-app banner names the patient; this one does not, to keep
      the feed PHI-free.
-2. **Status moves.**
-   - Forward only, from any **open** status (`OPEN_CASE_STATUSES`):
-     `hygiene_review, diagnosed, pending_tc, pending_pt, presented,
-     considering, financing_pending, nurture`.
-   - Nurture is included: a long-tail patient saying yes is the goal.
+2. **Status moves** (revised in fix round 1 — PM interim, awaiting Beau).
+   - Forward only, from `PLAN_ACCEPT_MOVES_FROM`: `hygiene_review, diagnosed,
+     pending_tc, pending_pt, presented, considering, nurture`.
+   - **Not** from `financing_pending`: recorded, status kept
+     (`case_kept:financing_pending`), follow-up "Patient accepted online —
+     financing still pending".
    - Never from a terminal status (`accepted, partially_accepted, scheduled,
      started, completed`) or `lost`. There the acceptance is still recorded
      with `case_moved = false`, and the audit row says `case_kept:<status>`.
      The panel says "already …, so it was not moved".
 3. **Consent storage:** its own table, not a CB-T block kind (see §6).
-4. **The follow-up is created even when the case was not moved** (for example,
+4. *(Superseded by the fix-round PM ruling (b) below.)* **The follow-up is created even when the case was not moved** (for example,
    already `scheduled`). Its wording still says "Schedule this patient"; the
    TC can skip it.
 5. **IP hash** is SHA-256 of `pageId:ip`. It is salted per page, but an IPv4
@@ -347,13 +354,8 @@ isolation re-runs were needed.
    placeholder. Your approved text has to go into Settings → Consult content →
    Financial consent (office manager or admin), office by office. Should Roland
    and Riley share one wording? Today it is one per office.
-2. **Nurture → Accepted.** Is an acceptance from `nurture` a move you want
-   (today: yes)?
-3. **Accepted from `considering` or `financing_pending`.** Should these go to
-   Accepted, or should `financing_pending` stay until financing clears?
-   Today: Accepted.
-4. **The follow-up on an already-scheduled case.** Keep it ("Schedule this
-   patient" even when scheduled), or skip it when the case is past Accepted?
+2.–4. **Status moves and the follow-up** — answered for now by the PM's
+   interim rulings in Fix round 1 below; Beau may revise them.
 5. **Alert preferences.** Do you want "plan opened" and "plan accepted" as
    their own rows in Notifications (silent / banner / sound)? That needs a
    tenant CHECK change on `tc_notification_prefs`. Is "opened" too noisy to
@@ -361,9 +363,8 @@ isolation re-runs were needed.
 6. **The record.** Is Print to PDF enough for v1, or do you want a stored
    server PDF? That is a follow-up: a renderer, and deciding where the file
    lives.
-7. **The typed name in the chart note.** The ready-made "accepted" note
-   includes it, in brackets. The TC sees it and may edit it before Confirm.
-   Keep it?
+7. **The typed name in the chart note** — removed for now (PM interim ruling,
+   Fix round 1). Beau may ask for it back.
 8. **CLAUDE.md** is not updated (out of bounds). Its mount table does not list
    the public plan page; `/api/tc/plan-accept` is under `/api/tc` and needs no
    row.
@@ -403,3 +404,174 @@ Only the last step writes to Open Dental, and only to the test patient.
 6. **Off means off.** Turn **TC plan acceptance** off for Roland and reload the
    phone page. The accept section is gone, and the page is exactly the CB-P1
    page.
+
+## Fix round 1
+
+### Commits
+
+| Commit | Items |
+|---|---|
+| `b867154e` Keep a patient's acceptance when its case is deleted: RESTRICT keys and a 409 | F1 (migration, case-delete route, migration test, real-PG script) |
+| `1a226f43` Harden acceptance: re-check consent in the transaction, refuse disguised drafts, gate the feed, deny framing | F2, F3 (server), F4, F5, the PM rulings, and the tests for F1–F5 and the rulings, `contract.gen.cjs` regenerated |
+| `8904c1fb` Gate the plan alerts and chart-note buttons on the accept switch in the dashboard | F3 (client), F5 (stale CB-P1 fixture) |
+| this report update | — |
+
+### What changed
+
+- **F1 (blocking). An acceptance can no longer be destroyed by deleting its
+  case.**
+  - `tc_plan_page_acceptances_page_fk` and `_case_fk` are now **ON DELETE
+    RESTRICT**. Migration 1797100000000 was edited in place: it is this
+    slice's own, unmerged and never deployed.
+  - `DELETE /api/tc/cases/:caseId` checks for an acceptance **first** and
+    answers 409 `CASE_HAS_ACCEPTED_PLAN`: "The patient accepted a treatment
+    plan on this case online, so it cannot be deleted. Mark the case lost or
+    closed instead."
+  - It also maps a 23503 on **either** acceptance constraint to the same code,
+    exactly as `CASE_HAS_REFERRALS` maps `tc_referrals_case_fk`.
+  - On real Postgres the case delete fails on `tc_plan_page_acceptances_case_fk`.
+  - The CB-P1 page→case cascade is now blocked for an accepted page, as
+    intended.
+  - **Consumers of the new code** (grepped as `CASE_HAS_REFERRALS` is):
+    neither code is in any client union, chip map or `tcErrorMessage` branch.
+    The client shows the server's sentence, so there was nothing to add.
+- **F2. The draft guard is no longer a substring check.**
+  `planAcceptConsentIsDraft` folds case, whitespace, dashes (‐ – — − and
+  others), apostrophes and the spacing around dashes. It refuses wording that
+  carries the marker **or** the placeholder's own instruction sentence
+  ("Replace this text with your office's own approved financial consent").
+  Tested:
+  - the en-dash marker;
+  - an em dash with no spaces;
+  - the marker deleted with the body kept;
+  - the body re-spaced with a curly apostrophe;
+  - a lower-cased marker at the end;
+  - real wording, and "This draft was approved…", are not flagged.
+- **F3. Everything about "Accept this plan" is gated on
+  `tc_plan_accept_enabled`.**
+  - `GET /api/tc/plan-accept/activity` answers `{enabled: false, events: []}`
+    unless the plan page **and** accept switches are on, for both opened and
+    accepted.
+  - It writes its READ audit row **only when it returns at least one event**.
+  - The client watch reads each office once per scope (like
+    `useReferralsOn`) and polls only offices that answered enabled. With none,
+    no interval runs: no polling, toast or pop-up.
+  - The panel draws no chart-note button while the switch is off.
+  - The ids-only response is unchanged.
+  - Pinned by server test `F3` and the vitest cases "(F3) accept OFF: one read,
+    then NO polling…" and "(F3) … no chart-note button".
+  - Disclosed: that one-shot read per scope is a request CB-P1 did not make.
+    It audits nothing when empty. A switch turned on later is picked up on the
+    next scope change or reload.
+- **F4. The gates are re-checked inside the transaction.** After the case lock,
+  the accept transaction:
+  - re-reads `tc_plan_accept_consent` **FOR SHARE**, so a concurrent save or
+    approval waits;
+  - re-reads the accept switch;
+  - requires the wording still approved, with its hash equal to the hash the
+    page showed.
+
+  Otherwise it returns `accept_unavailable`: it writes nothing (no acceptance,
+  no move, no follow-up) and writes exactly one UNAUTHORIZED refusal row.
+  Tested for three cases: wording unapproved, wording changed, and the switch
+  turned off between the gate and the transaction.
+- **F5.**
+  - The record carries `frame-ancestors 'none'` in both the header CSP and the
+    meta CSP (one constant), plus `X-Frame-Options: DENY`.
+  - The `TC_PLAN_ACCEPT_ERROR_CODES` comment now says `PLAN_ACCEPT_NOT_ACCEPTED`
+    answers 404 on the record route (and 409 on the chart-item route).
+  - The stale `tc-plan-page.test.tsx` fixture is widened to the new status
+    shape (below).
+
+### PM interim rulings (PM interim, awaiting Beau)
+
+- **(a)** Accept moves the case to Accepted from `nurture` and `considering`
+  (with the other early open statuses). It does **not** move it from
+  `financing_pending`. Instead it records the acceptance, keeps the status,
+  writes prior_state `case_kept:financing_pending`, and creates the follow-up
+  worded "Patient accepted online — financing still pending (plan version N).
+  Preferred times: …". *PM interim, awaiting Beau.*
+- **(b)** A case already `scheduled`, `started` (in treatment) or `completed`
+  gets **no** follow-up. Only the acceptance and a case event are written. Any
+  case not moved gets a `note_added` event by the verified viewer: "Patient
+  accepted the treatment plan online (plan version N); the case was left at
+  <status>." The audit slug is `case_kept:<status>`. *PM interim, awaiting
+  Beau.*
+- **The typed name is out of the ready-made chart note.** It now reads "…
+  after reading the office's financial consent (typed signature on file in
+  CareIN)." *PM interim, awaiting Beau.*
+
+### New vocabulary (fix round 1)
+
+| Value | Kind | Consumers |
+|---|---|---|
+| `CASE_HAS_ACCEPTED_PLAN` | error code (409) | `routes/tc/cases.js` only; the client shows the server sentence (no client union or `tcErrorMessage` branch, same as `CASE_HAS_REFERRALS`) |
+| `PLAN_ACCEPT_NO_FOLLOWUP`, `planAcceptConsentIsDraft` | shared exports | `planPageWebhooks.js`, `planAccept.js`, tests |
+| `PLAN_ACCEPT_MOVES_FROM` | **narrowed** (no `financing_pending`) | `planPageWebhooks.js`, tests |
+| `CONSENT_FIND_FOR_SHARE` | statement | `planAcceptStore.findConsent({ forShare })` |
+
+### Existing-test edits in this round
+
+- **`new-dashboard/tests/tc-plan-page.test.tsx` (CB-P1, merged).** A
+  fixture-shape update only, with no assertion changed:
+  - `summary()` returns the widened `TcPlanPageVersion` (`acceptance: null`,
+    `chartItems: {sent: null, accepted: null}`);
+  - the 10 status literals gain `accept: ACCEPT_OFF` (`{enabled: false,
+    consentApproved: false}`).
+  - Old: `{ enabled, pages }` and the CB-P1 summary. New: `{ enabled, accept:
+    ACCEPT_OFF, pages }` and the widened summary.
+- This slice's own unmerged tests were updated to the rulings and RESTRICT:
+  - `planAcceptMigrations.test.js`: FK `onDelete` CASCADE → RESTRICT;
+  - `tcPlanAccept.test.js` `T`: + `financing_pending`; the moves-from premise
+    changes from equal to `OPEN_CASE_STATUSES` to "minus financing_pending";
+  - `tcPlanAccept.test.js` `C`: no typed name in the note;
+  - `tc-plan-accept.test.tsx`: chart-note wording, moves-from list, and the
+    watch's one-shot read.
+- No other existing test was changed.
+
+### Real Postgres (F1)
+
+On a **fresh** throwaway Postgres 16 cluster, after `migrate.js up` and
+`migrate-tenant.js up`, `scripts/plan-accept-verify-queries.js` printed **OK**.
+New in section 2b:
+- `carein_app` DELETE of the accepted case was refused with **23503**;
+- the **owner's** DELETE of the accepted case was refused with **23503**
+  (RESTRICT holds for the owner too);
+- the owner's DELETE of the accepted page was refused with **23503**;
+- `DELETE /api/tc/cases/:id` through the real router answered **409
+  `CASE_HAS_ACCEPTED_PLAN`**;
+- `pg_constraint` shows both acceptance FKs with `confdeltype = 'r'`
+  (RESTRICT);
+- the acceptance and page remain.
+
+A direct app-role delete reports constraint `tc_plan_page_acceptances_case_fk`,
+which the route maps. All earlier checks passed again, including the CHECKs,
+the grants and both down guards.
+
+The real-Postgres run also covers F4's `SELECT … FOR SHARE` as `carein_app`:
+the accept succeeded through it. Both throwaway clusters are **stopped**
+(`pg_ctl stop`); their data directories `/tmp/cba-pg2` and `/tmp/cba-pg3` are
+left for removal.
+
+### Gates (fix round 1, on the merge tree)
+
+`git fetch origin develop:refs/remotes/origin/develop && git merge --no-edit
+origin/develop`: already up to date (3bf463f7).
+
+Backend (`npm ci`):
+
+| Gate | Result |
+|---|---|
+| `node --check server.js` | ok |
+| `node --test` | **5849 tests · 5846 pass · 0 fail · 3 skipped** |
+| `node scripts/shard-runner.mjs` | 4 shards all green, **5849 · 5846 pass · 0 fail · 3 skipped** (1406 / 1416 / 1494 / 1533) |
+
+new-dashboard (`pnpm install --frozen-lockfile`):
+
+| Gate | Result |
+|---|---|
+| `pnpm run check` | clean |
+| `pnpm run test` | files: **270 passed, 50 skipped (320)**; tests: **4014 passed, 288 skipped (4302)** |
+
+`contract.gen.cjs` was regenerated with the pinned command, and the bundle
+test passes. No known flake fired, so no isolation re-runs were needed.
