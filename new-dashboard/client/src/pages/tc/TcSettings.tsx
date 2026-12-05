@@ -6,8 +6,11 @@
  * capabilities: a sticky left section nav with hash deep links
  * (/admin/tc/settings#pricing), the same eight sections in the same order — plus
  * Notifications (item 51), which DentaFlow never had, Email identity (R5c),
- * shown to admin and office only, and Referrals (item 52), which appears only
- * while referrals is switched on for the office.
+ * shown to admin and office only, Referrals (item 52), which appears only
+ * while referrals is switched on for the office, and Consult content (CB-T),
+ * the Consult Builder's content library, shown to the people who change it
+ * (tc.consult_content: admin + office). Everyone else with tc.full reads the
+ * same library at /tc/consult-content.
  *
  * What is behind each section is platform reality, not a port:
  *  - Pricing / Financing / Stages / Library reuse the existing office-library
@@ -46,6 +49,7 @@ import { NotificationsSection } from "@/features/tc/settings/NotificationsSectio
 import { ReferralsSection } from "@/features/tc/settings/ReferralsSection";
 import { EmailIdentitySection } from "@/features/tc/settings/EmailIdentitySection";
 import { ProvidersSection } from "@/features/tc/settings/ProvidersSection";
+import { ConsultContentSection } from "@/features/tc/settings/ConsultContentSection";
 import { useAuth } from "@/contexts/AuthContext";
 import { can } from "@/lib/permissions";
 import { getReferralsStatus } from "@/features/tc/referrals/referralsApi";
@@ -247,6 +251,8 @@ function renderStaticSection(key: TcSettingsSectionKey, office: OfficeId) {
       return <EmailIdentitySection office={office} />;
     case "providers":
       return <ProvidersSection office={office} />;
+    case "consult_content":
+      return <ConsultContentSection office={office} />;
     default:
       return null;
   }
