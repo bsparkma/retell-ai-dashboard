@@ -17,7 +17,8 @@
  * As the least-privilege app role (carein_app), through the REAL routers:
  * approve consent wording, send, open with the code, accept (the case to
  * Accepted, the follow-up, the row), accept again (idempotent), the alert
- * feed, a chart-note item, the printable record. Then the tables' own rules:
+ * feed, a chart-note item, the printable record. Then the tables' own rules
+ * (fix round 1: an accepted case or page cannot be deleted — RESTRICT):
  * every CHECK refuses its bad value, the app role cannot UPDATE or DELETE an
  * acceptance, a second acceptance of one version is refused by the unique key,
  * the down() guards raise. Fixtures only: roland 12827.
@@ -145,6 +146,21 @@ async function main() {
       "INSERT INTO tc_plan_page_chart_items (office_id, page_id, event, event_id, created_by) VALUES ('roland', $1, 'viewed', $2, 'tc@carein.ai')",
       [acc.page_id, randomUUID()], '23514');
     await mustRefuse('DELETE a chart item', appPool, 'DELETE FROM tc_plan_page_chart_items WHERE page_id = $1', [acc.page_id], '42501');
+
+    console.log('2b. (fix round 1, F1) an accepted case cannot be deleted');
+    await mustRefuse('carein_app DELETE of the accepted case (RESTRICT)', appPool, 'DELETE FROM tc_cases WHERE office_id = $1 AND case_id = $2', ['roland', caseId], '23503');
+    await mustRefuse('owner DELETE of the accepted case (RESTRICT holds for the owner too)', ownerPool, 'DELETE FROM tc_cases WHERE office_id = $1 AND case_id = $2', ['roland', caseId], '23503');
+    await mustRefuse('owner DELETE of the accepted page (RESTRICT)', ownerPool, 'DELETE FROM tc_plan_pages WHERE page_id = $1', [acc.page_id], '23503');
+    const del = await api(app.baseUrl, 'DELETE', `/api/tc/cases/${caseId}?office=roland`);
+    assert.deepEqual([del.status, del.body.code], [409, 'CASE_HAS_ACCEPTED_PLAN']);
+    // Against the FK itself: a case whose acceptance is inserted by the owner, so the route's pre-check is the only
+    // thing that would differ — the real constraint answers with its own name, which the route maps.
+    const fkName = (await ownerPool.query(
+      "SELECT conname FROM pg_constraint WHERE conrelid = 'tc_plan_page_acceptances'::regclass AND contype = 'f' AND confdeltype = 'r' ORDER BY conname"
+    )).rows.map((r) => r.conname);
+    assert.deepEqual(fkName, ['tc_plan_page_acceptances_case_fk', 'tc_plan_page_acceptances_page_fk']);
+    assert.equal((await appPool.query('SELECT count(*)::int AS n FROM tc_plan_page_acceptances WHERE case_id = $1', [caseId])).rows[0].n, 1);
+    console.log('  the route answers 409 CASE_HAS_ACCEPTED_PLAN; both FKs are RESTRICT (confdeltype r); the acceptance and page remain');
 
     console.log('3. the down() guards');
     await mustRefuse('tenant down with an acceptance on file', ownerPool, tenantMig.DOWN_GUARD, [], '23001');

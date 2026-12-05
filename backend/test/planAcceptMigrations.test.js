@@ -6,8 +6,9 @@
  *   tenant 1797100000000_tc_plan_accept
  *     - three tables: the office's consent wording, the acceptances (ONE per
  *       sent version: page_id unique), the chart-note items ((page, event) key)
- *     - FKs: an acceptance to its version and to tc_cases(office_id, case_id),
- *       an item to its version and to its case event — all cascading
+ *     - FKs: an acceptance to its version and to tc_cases(office_id, case_id)
+ *       ON DELETE RESTRICT (fix round 1); an item to its version and to its
+ *       case event, cascading
  *     - every CHECK inline; office by format only; the preferred times and the
  *       chart events equal the contract; an approval names a hash, or nothing
  *     - grants: acceptances and items SELECT + INSERT only (immutable); consent
@@ -59,11 +60,12 @@ test('tenant: three tables; one acceptance per version; cascading FKs; the store
   assert.equal(byTable.tc_plan_page_acceptances.page_id.unique, true, 'one acceptance per sent version');
   assert.equal(byTable.tc_plan_accept_consent.office_id.primaryKey, true, 'one wording per office');
   const fk = (name) => up.find((c) => c.op === 'addConstraint' && c.args[1] === name).args[2].foreignKeys;
-  assert.deepEqual(fk('tc_plan_page_acceptances_page_fk'), { columns: ['page_id'], references: 'tc_plan_pages(page_id)', onDelete: 'CASCADE' });
+  // (Fix round 1, F1) RESTRICT: a case or page delete can never take an acceptance with it.
+  assert.deepEqual(fk('tc_plan_page_acceptances_page_fk'), { columns: ['page_id'], references: 'tc_plan_pages(page_id)', onDelete: 'RESTRICT' });
   assert.deepEqual(fk('tc_plan_page_acceptances_case_fk'), {
     columns: ['office_id', 'case_id'],
     references: 'tc_cases(office_id, case_id)',
-    onDelete: 'CASCADE',
+    onDelete: 'RESTRICT',
   });
   assert.deepEqual(fk('tc_plan_page_chart_items_page_fk'), { columns: ['page_id'], references: 'tc_plan_pages(page_id)', onDelete: 'CASCADE' });
   assert.deepEqual(fk('tc_plan_page_chart_items_event_fk'), { columns: ['event_id'], references: 'tc_case_events(event_id)', onDelete: 'CASCADE' });

@@ -30,7 +30,12 @@
  *   the app role cannot UPDATE (CB-P1 grants), referenced by page_id.
  *   Also what the acceptance did to the case: the status it found and whether
  *   it moved it, and the "Schedule this patient" follow-up it created.
- *   The app role may SELECT and INSERT. Nothing may UPDATE or DELETE a row.
+ *   The app role may SELECT and INSERT only: it cannot UPDATE or DELETE a row.
+ *   Both foreign keys are ON DELETE RESTRICT (fix round 1): deleting the case
+ *   or its sent page while an acceptance names it is refused, so a case delete
+ *   cannot take the acceptance with it (the case route answers 409
+ *   CASE_HAS_ACCEPTED_PLAN). Only the table owner, outside the app, can remove
+ *   a row.
  *
  * ═════════════════════════════════════════════════════════════════════════════
  * tc_plan_page_chart_items — the ready-made chart-note items
@@ -154,11 +159,14 @@ exports.up = (pgm) => {
     case_moved: { type: 'boolean', notNull: true },
     followup_id: { type: 'uuid' },
   });
+  // RESTRICT, not CASCADE (fix round 1, F1): the record of what a patient
+  // agreed to must outlive any delete of its case or its sent page. The case
+  // delete route refuses first (409 CASE_HAS_ACCEPTED_PLAN) and maps these.
   pgm.addConstraint(ACCEPTANCES, 'tc_plan_page_acceptances_page_fk', {
-    foreignKeys: { columns: ['page_id'], references: 'tc_plan_pages(page_id)', onDelete: 'CASCADE' },
+    foreignKeys: { columns: ['page_id'], references: 'tc_plan_pages(page_id)', onDelete: 'RESTRICT' },
   });
   pgm.addConstraint(ACCEPTANCES, 'tc_plan_page_acceptances_case_fk', {
-    foreignKeys: { columns: ['office_id', 'case_id'], references: 'tc_cases(office_id, case_id)', onDelete: 'CASCADE' },
+    foreignKeys: { columns: ['office_id', 'case_id'], references: 'tc_cases(office_id, case_id)', onDelete: 'RESTRICT' },
   });
   pgm.createIndex(ACCEPTANCES, ['office_id', 'accepted_at'], { name: 'tc_plan_page_acceptances_office_at_idx' });
 
