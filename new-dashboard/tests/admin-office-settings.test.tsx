@@ -153,6 +153,17 @@ beforeEach(() => {
           ],
         });
       }
+      // CB-P2 (disclosed edit): the office logo card's one list read.
+      if (path === "office-logos" && method === "GET" && !office) {
+        return json({
+          success: true,
+          storageConfigured: true,
+          offices: [
+            { office: "roland", logo: null },
+            { office: "valley", logo: null },
+          ],
+        });
+      }
       if (!server[path]) return json({ success: false, error: "not stubbed" }, 404);
       if (method === "PUT" && office) server[path][office] = Boolean((body as { enabled: boolean }).enabled);
       return json(answer(path));
@@ -193,9 +204,10 @@ describe("/admin/office-settings", () => {
     expect(await screen.findByTestId("hyg-office-roland")).toBeTruthy();
     expect(await screen.findByTestId("runbook-switches")).toBeTruthy();
 
-    await waitFor(() => expect(calls.length).toBe(11)); // SP-1a, CB-P1, CB-A (disclosed edits): one more switch each
+    // SP-1a, CB-P1, CB-A (disclosed edits): one more switch each. CB-P2 (disclosed edit): the office logo card's list.
+    await waitFor(() => expect(calls.length).toBe(12));
     expect(calls.map(([m, p]) => `${m} ${p}`).sort()).toEqual(
-      [...TC_PATHS, "hyg-offices", "runbook-switches"].map((p) => `GET /api/admin/office-settings/${p}`).sort(),
+      [...TC_PATHS, "hyg-offices", "runbook-switches", "office-logos"].map((p) => `GET /api/admin/office-settings/${p}`).sort(),
     );
     for (const [, p] of calls) {
       expect(p).not.toMatch(/\/platform\//);
@@ -239,7 +251,7 @@ describe("/admin/office-settings", () => {
   it("does not show the global settings: email and SMS sending, call retention", async () => {
     renderPage();
     await screen.findByTestId("tc-checkout-office-roland");
-    await waitFor(() => expect(calls.length).toBe(11)); // SP-1a, CB-P1, CB-A (disclosed edits): one more switch each
+    await waitFor(() => expect(calls.length).toBe(12)); // SP-1a, CB-P1, CB-A: one more switch each; CB-P2: the logo list (disclosed edits)
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/retention/i);
     expect(text).not.toMatch(/\bSMS\b/);
@@ -251,7 +263,7 @@ describe("/admin/office-settings", () => {
     authState.modules = ["tc"];
     renderPage();
     expect(await screen.findByTestId("tc-checkout-office-roland")).toBeTruthy();
-    await waitFor(() => expect(calls.length).toBe(10)); // SP-1a, CB-P1, CB-A (disclosed edits): one more TC switch each
+    await waitFor(() => expect(calls.length).toBe(11)); // SP-1a, CB-P1, CB-A: one more TC switch each; CB-P2: the logo list (disclosed edits)
     expect(calls.some(([, p]) => p.endsWith("/hyg-offices"))).toBe(false);
     expect(screen.queryByTestId("hygiene-panel")).toBeNull();
     cleanup();
