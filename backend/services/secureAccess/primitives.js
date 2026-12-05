@@ -104,15 +104,20 @@ function csrfFor(label, secret) {
 }
 
 /**
- * Does a presented CSRF value match the session's? Missing or a different
- * length (in characters) is false. NOTE, kept exactly as SP-1a shipped it: a
- * value of the right CHARACTER length but a different BYTE length makes
- * timingSafeEqual THROW — callers' catch-alls turn that into a 503 that
- * changes nothing (pinned by tcReferralSecurePageCharacterization K3).
+ * Does a presented CSRF value match the session's? Missing, or a different
+ * length in BYTES, is false; equal byte lengths are compared in constant
+ * time. The comparison is over Buffers, so a value of the right CHARACTER
+ * length but a different BYTE length (a non-ASCII character) is a plain
+ * mismatch — it used to make timingSafeEqual throw, which callers' catch-alls
+ * answered with 503 instead of their normal CSRF refusal (403). A string
+ * presented value never makes it throw.
  * @param {string} presented @param {string} expected
  */
 function csrfMatches(presented, expected) {
-  return !(!presented || presented.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(presented), Buffer.from(expected)));
+  if (typeof presented !== 'string' || !presented) return false;
+  const x = Buffer.from(presented, 'utf8');
+  const y = Buffer.from(expected, 'utf8');
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
 // ── the session cookie ──────────────────────────────────────────────────────

@@ -236,14 +236,15 @@ async function loadCaseAggregate(q, office, caseId) {
   );
   if (caseRes.rows.length === 0) return null;
 
-  const [phases, items, objections, followups, events, intake] = await Promise.all([
-    q.query(`SELECT ${PHASE_COLS.join(', ')} FROM tc_case_phases WHERE office_id = $1 AND case_id = $2`, [office, caseId]),
-    q.query(`SELECT ${ITEM_COLS.join(', ')} FROM tc_case_items WHERE office_id = $1 AND case_id = $2`, [office, caseId]),
-    q.query(`SELECT ${OBJECTION_COLS.join(', ')} FROM tc_case_objections WHERE office_id = $1 AND case_id = $2 ORDER BY logged_at`, [office, caseId]),
-    q.query(`SELECT ${FOLLOWUP_COLS.join(', ')} FROM tc_followups WHERE office_id = $1 AND case_id = $2 ORDER BY due_date`, [office, caseId]),
-    q.query(`SELECT ${EVENT_COLS.join(', ')} FROM tc_case_events WHERE office_id = $1 AND case_id = $2 ORDER BY ts`, [office, caseId]),
-    q.query(`SELECT ${INTAKE_COLS.join(', ')} FROM tc_hygiene_intakes WHERE office_id = $1 AND case_id = $2`, [office, caseId]),
-  ]);
+  // SEQUENTIAL, not Promise.all: `q` is often ONE client inside a transaction
+  // (cases.js, hygiene.js), and overlapping queries on one pg client are
+  // deprecated and will stop working in pg@9. Same six reads, same order.
+  const phases = await q.query(`SELECT ${PHASE_COLS.join(', ')} FROM tc_case_phases WHERE office_id = $1 AND case_id = $2`, [office, caseId]);
+  const items = await q.query(`SELECT ${ITEM_COLS.join(', ')} FROM tc_case_items WHERE office_id = $1 AND case_id = $2`, [office, caseId]);
+  const objections = await q.query(`SELECT ${OBJECTION_COLS.join(', ')} FROM tc_case_objections WHERE office_id = $1 AND case_id = $2 ORDER BY logged_at`, [office, caseId]);
+  const followups = await q.query(`SELECT ${FOLLOWUP_COLS.join(', ')} FROM tc_followups WHERE office_id = $1 AND case_id = $2 ORDER BY due_date`, [office, caseId]);
+  const events = await q.query(`SELECT ${EVENT_COLS.join(', ')} FROM tc_case_events WHERE office_id = $1 AND case_id = $2 ORDER BY ts`, [office, caseId]);
+  const intake = await q.query(`SELECT ${INTAKE_COLS.join(', ')} FROM tc_hygiene_intakes WHERE office_id = $1 AND case_id = $2`, [office, caseId]);
 
   return caseFromRows({
     caseRow: normalizeCaseRow(caseRes.rows[0]),

@@ -79,8 +79,8 @@ test('P: CSRF is SHA-256(label:secret) base64url; a missing or wrong value does 
   assert.equal(p.csrfMatches('', v), false);
   assert.equal(p.csrfMatches(v.slice(1), v), false);
   assert.equal(p.csrfMatches(`${v.slice(0, -1)}${v.endsWith('A') ? 'B' : 'A'}`, v), false);
-  // Kept as shipped: same character length, more bytes → timingSafeEqual throws.
-  assert.throws(() => p.csrfMatches(`é${v.slice(1)}`, v));
+  // Same character length, more bytes: compared as Buffers, a plain mismatch — never a throw.
+  assert.equal(p.csrfMatches(`é${v.slice(1)}`, v), false);
 });
 
 test('P: the session cookie — read (first of its name, shape-checked), set and clear strings', () => {
