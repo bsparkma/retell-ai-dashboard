@@ -84,11 +84,15 @@ const posts = (calls) => calls.filter((c) => c.method === 'POST');
 const planRows = (db) => db.table('tc_plan_pages');
 const caseRow = (db, caseId) => db.table('tc_cases').find((r) => r.case_id === caseId);
 
-/** Snapshot rollback for the in-memory store (BEGIN … ROLLBACK). */
+/**
+ * Snapshot rollback for the in-memory store (BEGIN … ROLLBACK). (Fix round 1)
+ * audit_log is NOT rolled back: audit() writes through its own connection,
+ * so in Postgres its rows outlive the transaction — the simulation must too.
+ */
 function realTransactions(db) {
   let snapshot = null;
   db.onQuery(/^BEGIN$/, () => {
-    snapshot = new Map([...db.tables].map(([k, rows]) => [k, rows.map((r) => ({ ...r }))]));
+    snapshot = new Map([...db.tables].filter(([k]) => k !== 'audit_log').map(([k, rows]) => [k, rows.map((r) => ({ ...r }))]));
     return { rows: [], rowCount: 0 };
   });
   db.onQuery(/^ROLLBACK$/, () => {
@@ -370,20 +374,53 @@ test('T: the move to Presented is forward only', async (t) => {
 
 // ── E ───────────────────────────────────────────────────────────────────────
 
-test('E: the email service refuses → 502, nothing persisted (no version, no supersede, no move), an ERROR audit row', async (t) => {
+test('E: the email service refuses → 502, nothing persisted (no version, no supersede, no move), ONE error row and no success row', async (t) => {
   const app = await boot(t);
   const { caseId } = await readyCase(app.baseUrl);
-  await ok(await sendPlan(app.baseUrl, caseId));
   realTransactions(app.db);
+  const successRows = () =>
+    auditRows(app.db).filter(
+      (a) =>
+        a.result === 'SUCCESS' &&
+        (a.resource_type === 'tc_plan_page' || a.resource_type === 'tc_plan_page.superseded' || (a.resource_type === 'tc_case' && a.prior_state === 'pending_tc'))
+    );
+  // A first send succeeds: its success rows are written after the commit.
+  await ok(await sendPlan(app.baseUrl, caseId));
+  const afterFirst = successRows().map((a) => [a.action, a.resource_type, a.prior_state]);
+  assert.deepEqual(afterFirst, [
+    ['CREATE', 'tc_plan_page', null],
+    ['UPDATE', 'tc_case', 'pending_tc'],
+  ]);
+
+  // A second send whose email ACS refuses: it would have superseded v1.
   app.clock.advance(5 * MIN);
   app.failAcs(true);
+  const before = auditRows(app.db).length;
   const r = await sendPlan(app.baseUrl, caseId);
   assert.deepEqual([r.status, r.body.code], [502, 'PLAN_PAGE_EMAIL_FAILED']);
   assert.equal(planRows(app.db).length, 1, 'no second version');
   assert.equal(planRows(app.db)[0].revoke_reason ?? null, null, 'the first version still works');
-  const err = auditRows(app.db).filter((a) => a.resource_type === 'tc_plan_page' && a.result === 'ERROR');
-  assert.equal(err.length, 1);
-  assert.equal(err[0].prior_state, 'email_not_accepted');
+  const added = auditRows(app.db).slice(before).filter((a) => a.resource_type !== 'tc_plan_page.preview');
+  assert.deepEqual(
+    added.map((a) => [a.action, a.resource_type, a.resource_id, a.result, a.prior_state, a.office]),
+    [['CREATE', 'tc_plan_page.send', caseId, 'ERROR', 'email_not_accepted', 'roland']],
+    'exactly one ERROR row; no CREATE, no superseded, no case move claimed'
+  );
+  assert.deepEqual(successRows().map((a) => [a.action, a.resource_type, a.prior_state]), afterFirst, 'no new success row');
+
+  // And a successful re-send writes the same rows as before the fix.
+  app.failAcs(false);
+  app.clock.advance(MIN);
+  await ok(await sendPlan(app.baseUrl, caseId));
+  const v1 = planRows(app.db).find((x) => x.version === 1);
+  assert.deepEqual(
+    successRows().map((a) => [a.action, a.resource_type, a.prior_state]).slice(2),
+    [
+      ['CREATE', 'tc_plan_page', null],
+      ['UPDATE', 'tc_plan_page.superseded', 'live'],
+    ]
+  );
+  assert.equal(successRows().at(-1).resource_id, v1.page_id);
 });
 
 // ── K ───────────────────────────────────────────────────────────────────────
@@ -425,7 +462,7 @@ test('O: office isolation — a roland case is unreachable from valley; valley s
   for (const [method, path, body] of [
     ['GET', `/api/tc/cases/${caseId}/plan-pages?office=valley`],
     ['POST', `/api/tc/cases/${caseId}/plan-pages/preview?office=valley`, { expiryDays: 30, consultVersion: 1 }],
-    ['POST', `/api/tc/cases/${caseId}/plan-pages/send?office=valley`, { recipient: PATIENT_EMAIL, expiryDays: 30, consultVersion: 1 }],
+    ['POST', `/api/tc/cases/${caseId}/plan-pages/send?office=valley`, { recipient: PATIENT_EMAIL, expiryDays: 30, consultVersion: 1, previewHash: '0'.repeat(64) }],
   ]) {
     const r = await api(app.baseUrl, method, path, body);
     assert.equal(r.status, 404, `${method} ${path}`);
@@ -866,4 +903,182 @@ test('Z: the plan page files reach no Open Dental, no AI, no SMS, and never mark
   const router = fs.readFileSync(path.join(__dirname, '../planPageWebhooks.js'), 'utf8');
   assert.match(router, /referralPageCode\.sendPlanCode\(/);
   assert.doesNotMatch(router, /referralPageCode\.sendCode\(/);
+});
+
+// ── fix round 1 ─────────────────────────────────────────────────────────────
+
+/** The plan page send-refusal rows added since `from`. */
+const refusalRows = (db, from) => auditRows(db).slice(from).filter((a) => a.resource_type === 'tc_plan_page.send');
+
+test('Q: every refused send writes exactly ONE audit row — case id, office, a slug — and nothing about the address', async (t) => {
+  const app = await boot(t);
+  const { caseId } = await readyCase(app.baseUrl);
+  const expectOne = async (label, res, status, code, result, slug) => {
+    assert.deepEqual([res.status, res.body.code], [status, code], `${label}: ${JSON.stringify(res.body)}`);
+    return { label, result, slug };
+  };
+  const cases = [];
+  const run = async (label, fn, status, code, result, slug) => {
+    const from = auditRows(app.db).length;
+    const res = await fn();
+    await expectOne(label, res, status, code, result, slug);
+    const rows = refusalRows(app.db, from);
+    assert.equal(rows.length, 1, `${label}: one row`);
+    assert.deepEqual([rows[0].action, rows[0].resource_id, rows[0].office, rows[0].result, rows[0].prior_state], ['CREATE', caseId, 'roland', result, slug], label);
+    assert.match(rows[0].prior_state, /^[a-z0-9_]{1,32}(:[a-z0-9_]{1,31})?$/, `${label}: the slug fits the CHECK`);
+    const created = auditRows(app.db).slice(from).filter((a) => a.resource_type === 'tc_plan_page' && a.action === 'CREATE');
+    assert.equal(created.length, 0, `${label}: no success row`);
+    cases.push(label);
+  };
+  const tcPlanPage = require('../../config/tcPlanPage');
+
+  process.env.TC_PLAN_PAGE_ENABLED_ROLAND = 'false';
+  tcPlanPage.resetCacheForTests();
+  await run('disabled', () => sendPlan(app.baseUrl, caseId, { previewHash: '0'.repeat(64) }), 409, 'PLAN_PAGE_DISABLED', 'UNAUTHORIZED', 'disabled');
+  process.env.TC_PLAN_PAGE_ENABLED_ROLAND = 'true';
+  tcPlanPage.resetCacheForTests();
+
+  await run('no email', () => sendPlan(app.baseUrl, caseId, { recipient: 'not-an-address' }), 400, 'PLAN_PAGE_NO_EMAIL', 'ERROR', 'no_email');
+  const savedReply = process.env.ACS_EMAIL_REPLY_TO_ROLAND;
+  delete process.env.ACS_EMAIL_REPLY_TO_ROLAND;
+  await run('email unavailable', () => sendPlan(app.baseUrl, caseId), 503, 'PLAN_PAGE_EMAIL_UNAVAILABLE', 'ERROR', 'email_unavailable');
+  process.env.ACS_EMAIL_REPLY_TO_ROLAND = savedReply;
+  await run('consult changed', () => sendPlan(app.baseUrl, caseId, { consultVersion: 2 }), 409, 'PLAN_PAGE_CONSULT_CHANGED', 'ERROR', 'consult_changed');
+  await run('changed since preview', () => sendPlan(app.baseUrl, caseId, { previewHash: 'f'.repeat(64) }), 409, 'PLAN_CHANGED_SINCE_PREVIEW', 'ERROR', 'plan_changed_since_preview');
+  await run(
+    'recipient not confirmed',
+    () => sendPlan(app.baseUrl, caseId, { recipient: 'someone.else@example.test' }),
+    409,
+    'RECIPIENT_CONFIRM_REQUIRED',
+    'ERROR',
+    'recipient_confirm_required'
+  );
+
+  // A builder refusal (an unpriced item).
+  await ok(
+    await api(app.baseUrl, 'PUT', `/api/tc/cases/${caseId}/phases?office=roland`, [
+      { position: 0, name: 'Phase 1', description: '', items: [{ position: 0, procedureName: 'D0150', feeCents: 0, insuranceEstCents: 0, patientPortionCents: 0, urgency: 'low' }] },
+    ])
+  );
+  await run('unpriced item', () => sendPlan(app.baseUrl, caseId), 400, 'PLAN_PAGE_UNPRICED_ITEM', 'ERROR', 'unpriced_item');
+  await ok(
+    await api(app.baseUrl, 'PUT', `/api/tc/cases/${caseId}/phases?office=roland`, [
+      { position: 0, name: 'Phase 1', description: '', items: [{ position: 0, procedureName: 'D6010', feeCents: 300_000, insuranceEstCents: 0, patientPortionCents: 300_000, urgency: 'low' }] },
+    ])
+  );
+
+  // Opted out.
+  app.db.table('tc_contact_consent').push({
+    consent_id: '11111111-1111-4111-8111-111111111111',
+    office_id: 'roland',
+    channel: 'email',
+    address: PATIENT_EMAIL,
+    state: 'opted_out',
+    source: 'manual',
+    note: null,
+    updated_by: 'tc@carein.ai',
+    updated_at: new Date(),
+  });
+  await run('opted out', () => sendPlan(app.baseUrl, caseId), 409, 'PLAN_PAGE_EMAIL_OPTED_OUT', 'UNAUTHORIZED', 'email_opted_out');
+
+  // A case with no saved consult.
+  const fresh = await ok(
+    await api(app.baseUrl, 'POST', '/api/tc/cases?office=roland', { patientName: 'Test 2, Stedi', category: 'single_tooth', status: 'pending_tc', urgency: 'medium' }),
+    201
+  );
+  const from = auditRows(app.db).length;
+  const r = await sendPlan(app.baseUrl, fresh.case.caseId);
+  assert.equal(r.body.code, 'PLAN_PAGE_NO_CONSULT');
+  assert.deepEqual(refusalRows(app.db, from).map((a) => [a.resource_id, a.prior_state]), [[fresh.case.caseId, 'no_consult']]);
+
+  assert.equal(cases.length, 8, "eight refusals via run(), plus no_consult above");
+  assert.equal(planRows(app.db).length, 0, 'nothing was sent');
+  const audit = JSON.stringify(auditRows(app.db));
+  for (const f of [PATIENT_EMAIL, 'someone.else@example.test', 'not-an-address']) assert.ok(!audit.includes(f), f);
+});
+
+test('Q: the refusal slugs: every code maps to a slug the prior_state CHECK accepts', () => {
+  for (const code of contract.TC_PLAN_PAGE_ERROR_CODES) {
+    assert.match(contract.planPageRefusalSlug(code), /^[a-z0-9_]{1,32}$/, code);
+  }
+});
+
+test('Y: an address other than the case’s needs confirmRecipient — 409 without it (no address echoed, nothing sent), then sent to the typed address', async (t) => {
+  const app = await boot(t);
+  const { caseId } = await readyCase(app.baseUrl);
+  const typed = 'Stedi.Other@Example.test';
+  const refused = await sendPlan(app.baseUrl, caseId, { recipient: typed });
+  assert.deepEqual([refused.status, refused.body.code], [409, 'RECIPIENT_CONFIRM_REQUIRED']);
+  const raw = JSON.stringify(refused.body).toLowerCase();
+  assert.ok(!raw.includes('stedi.other') && !raw.includes(PATIENT_EMAIL), 'no address in the answer');
+  assert.equal(posts(app.acsCalls).filter((c) => /treatment plan/.test(c.body.content.subject)).length, 0);
+  assert.equal(planRows(app.db).length, 0);
+  // confirmRecipient: false is the same refusal.
+  assert.equal((await sendPlan(app.baseUrl, caseId, { recipient: typed, confirmRecipient: false })).body.code, 'RECIPIENT_CONFIRM_REQUIRED');
+
+  const sent = await ok(await sendPlan(app.baseUrl, caseId, { recipient: typed, confirmRecipient: true }));
+  assert.equal(sent.page.recipient, 'stedi.other@example.test');
+  const mail = posts(app.acsCalls).find((c) => /treatment plan/.test(c.body.content.subject)).body;
+  assert.deepEqual(mail.recipients.to, [{ address: 'stedi.other@example.test' }]);
+  const created = auditRows(app.db).filter((a) => a.resource_type === 'tc_plan_page' && a.action === 'CREATE');
+  assert.deepEqual(created.map((a) => [a.result, a.prior_state]), [['SUCCESS', 'recipient_edited']]);
+  assert.ok(!JSON.stringify(auditRows(app.db)).includes('stedi.other'), 'the address is not in the audit');
+  // The same address in another case and spacing is NOT an edit.
+  const other = await readyCase(app.baseUrl);
+  await ok(await sendPlan(app.baseUrl, other.caseId, { recipient: `  ${PATIENT_EMAIL.toUpperCase()} ` }));
+  const second = auditRows(app.db).filter((a) => a.resource_type === 'tc_plan_page' && a.action === 'CREATE').at(-1);
+  assert.equal(second.prior_state, null);
+});
+
+test('D: the preview returns its content hash; a snapshot that changed since (or a wrong hash) is refused 409 and nothing is sent', async (t) => {
+  const app = await boot(t);
+  const { caseId } = await readyCase(app.baseUrl);
+  const p = await ok(await api(app.baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/preview?office=roland`, { expiryDays: 30, consultVersion: 1 }));
+  assert.match(p.preview.previewHash, /^[0-9a-f]{64}$/);
+  assert.equal(p.preview.previewHash, contract.planPageContentHash(p.preview.content));
+  // The clock moves (the expiry instant moves with it) — the hash does not.
+  app.clock.advance(3 * MIN);
+  const p2 = await ok(await api(app.baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/preview?office=roland`, { expiryDays: 30, consultVersion: 1 }));
+  assert.notEqual(p2.preview.content.expiresAt, p.preview.content.expiresAt);
+  assert.equal(p2.preview.previewHash, p.preview.previewHash);
+
+  // The plan changes after the preview (no consult save, so the version is the same).
+  await ok(
+    await api(app.baseUrl, 'PUT', `/api/tc/cases/${caseId}/phases?office=roland`, [
+      { position: 0, name: 'Phase 1', description: '', items: [{ position: 0, procedureName: 'D6010', feeCents: 310_000, insuranceEstCents: 0, patientPortionCents: 310_000, urgency: 'low' }] },
+    ])
+  );
+  const r = await sendPlan(app.baseUrl, caseId, { previewHash: p.preview.previewHash });
+  assert.deepEqual([r.status, r.body.code], [409, 'PLAN_CHANGED_SINCE_PREVIEW']);
+  assert.equal(planRows(app.db).length, 0);
+  assert.equal(posts(app.acsCalls).filter((c) => /treatment plan/.test(c.body.content.subject)).length, 0);
+  // Re-preview, then it goes.
+  const p3 = await ok(await api(app.baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/preview?office=roland`, { expiryDays: 30, consultVersion: 1 }));
+  assert.notEqual(p3.preview.previewHash, p.preview.previewHash);
+  await ok(await sendPlan(app.baseUrl, caseId, { previewHash: p3.preview.previewHash }));
+  const stored = JSON.parse(planRows(app.db)[0].content);
+  assert.equal(contract.planPageContentHash(stored), p3.preview.previewHash, 'what was sent is what was previewed');
+  // A send without a hash is not a send.
+  const none = await api(app.baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/send?office=roland`, { recipient: PATIENT_EMAIL, expiryDays: 30, consultVersion: 1 });
+  assert.equal(none.body.code, 'VALIDATION_FAILED');
+});
+
+test('L: a stored snapshot with a non-allow-listed video link is never drawn (javascript: refused at parse → 503, no href)', async (t) => {
+  const app = await boot(t);
+  const { caseId } = await readyCase(app.baseUrl);
+  await ok(await sendPlan(app.baseUrl, caseId));
+  const { path, token } = linkOf(app.acsCalls);
+  const cookie = await openWithCode(app, token);
+  const row = planRows(app.db)[0];
+  const content = JSON.parse(row.content);
+  content.education.video = { url: 'javascript:alert(1)', host: 'YouTube' };
+  row.content = JSON.stringify(content);
+  const r = await page(app.baseUrl, 'GET', path, { cookie });
+  assert.equal(r.status, 503);
+  assert.ok(!r.text.includes('javascript:'));
+  // The schema refuses it, and the renderer re-checks even when handed it directly.
+  assert.equal(contract.TcPlanPageContent.safeParse(content).success, false);
+  const html = contract.renderPlanPageDocument(content, { imageSrc: () => null });
+  assert.ok(!html.includes('javascript:'));
+  assert.doesNotMatch(html, /Watch a short video/);
 });

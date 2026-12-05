@@ -39,6 +39,7 @@ import {
   CONSULT_VIDEO_HOSTS,
   consultBlockFits,
   paragraphsOf,
+  sha256Hex,
   videoUrlProblem,
   type ConsultCaseType,
   type TcConsultBlock,
@@ -115,6 +116,9 @@ export const TC_PLAN_PAGE_ERROR_CODES = [
   "PLAN_PAGE_EMAIL_OPTED_OUT", // 409 — the address unsubscribed from the office's email
   "PLAN_PAGE_EMAIL_UNAVAILABLE", // 503 — email cannot go out from this office right now
   "PLAN_PAGE_EMAIL_FAILED", // 502 — the email service did not take it; nothing was saved
+  // CB-P1 fix round 1:
+  "RECIPIENT_CONFIRM_REQUIRED", // 409 — the address differs from the case's; confirm it (confirmRecipient: true)
+  "PLAN_CHANGED_SINCE_PREVIEW", // 409 — what a send would freeze is not what was previewed; preview again
 ] as const;
 export type TcPlanPageErrorCode = (typeof TC_PLAN_PAGE_ERROR_CODES)[number];
 
@@ -131,7 +135,17 @@ export const TC_PLAN_PAGE_ERROR: { readonly [K in TcPlanPageErrorCode]: K } = {
   PLAN_PAGE_EMAIL_OPTED_OUT: "PLAN_PAGE_EMAIL_OPTED_OUT",
   PLAN_PAGE_EMAIL_UNAVAILABLE: "PLAN_PAGE_EMAIL_UNAVAILABLE",
   PLAN_PAGE_EMAIL_FAILED: "PLAN_PAGE_EMAIL_FAILED",
+  RECIPIENT_CONFIRM_REQUIRED: "RECIPIENT_CONFIRM_REQUIRED",
+  PLAN_CHANGED_SINCE_PREVIEW: "PLAN_CHANGED_SINCE_PREVIEW",
 };
+
+/**
+ * (Fix round 1) The audit slug a refusal is recorded under (audit_log.prior_state,
+ * slug-only by CHECK): the code, lower-cased, without its PLAN_PAGE_ prefix.
+ */
+export function planPageRefusalSlug(code: TcPlanPageErrorCode): string {
+  return code.toLowerCase().replace(/^plan_page_/, "");
+}
 
 // ── The snapshot ────────────────────────────────────────────────────────────
 
@@ -147,9 +161,14 @@ const PlanTextBlock = z
   })
   .strict();
 
+/**
+ * (Fix round 1) The url must pass the content library's own video rule
+ * (https, YouTube / Vimeo hosts, exactly as parsed): a snapshot carrying any
+ * other link does not parse, so it is never drawn.
+ */
 const PlanVideo = z
   .object({
-    url: Text(300),
+    url: Text(300).refine((u) => videoUrlProblem(u) === null, "Not an allowed video link"),
     host: Text(60),
   })
   .strict();
@@ -569,7 +588,9 @@ export function renderPlanPageDocument(
     const v = c.education.video;
     parts.push(
       `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs(c.education.paragraphs)}` +
-        (v
+        // The schema already refuses any other link; the renderer re-checks, so
+        // it can never emit a non-allow-listed href whatever it is handed.
+        (v && videoUrlProblem(v.url) === null
           ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p>` +
             `<p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>`
           : "") +
@@ -683,12 +704,22 @@ export function renderPlanPageDocument(
 
 // ── The coordinator's side ──────────────────────────────────────────────────
 
-/** POST …/plan-pages/send — the address (corrected only for a typo), the expiry, and the consult version previewed. */
+/** A snapshot's content hash (see planPageContentHash). */
+const ContentHash = z.string().regex(/^[0-9a-f]{64}$/, "Not a content hash");
+
+/**
+ * POST …/plan-pages/send — the address (corrected only for a typo), the
+ * expiry, the consult version previewed and (fix round 1) the hash of the
+ * snapshot the preview showed. An address that differs from the case's needs
+ * `confirmRecipient: true`.
+ */
 export const TcPlanPageSendRequest = z
   .object({
     recipient: z.string().trim().min(3).max(320),
     expiryDays: z.number().int().min(PLAN_PAGE_EXPIRY_DAYS_MIN).max(PLAN_PAGE_EXPIRY_DAYS_MAX),
     consultVersion: z.number().int().min(1),
+    previewHash: ContentHash,
+    confirmRecipient: z.boolean().optional(),
   })
   .strict();
 export type TcPlanPageSendRequest = z.infer<typeof TcPlanPageSendRequest>;
@@ -730,6 +761,36 @@ export const TcPlanPageStatus = z
   })
   .strict();
 export type TcPlanPageStatus = z.infer<typeof TcPlanPageStatus>;
+
+/** JSON with every object's keys sorted: one string for one value, whatever the key order. */
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/**
+ * (Fix round 1) The hash of what a snapshot SHOWS — everything but its
+ * expiry instant, which moves with the clock between a preview and a send
+ * (the expiry DAYS are compared separately: they are in the request). Equal
+ * hashes = the patient would see what the coordinator previewed. Pure.
+ */
+export function planPageContentHash(content: TcPlanPageContent): string {
+  const { expiresAt: _expiresAt, ...shown } = content;
+  return sha256Hex(canonicalJson(shown));
+}
+
+/** Is the typed address a different one from the case's (trimmed, case-insensitive)? Pure. */
+export function planPageRecipientEdited(typed: string, onFile: string | null | undefined): boolean {
+  return typed.trim().toLowerCase() !== String(onFile ?? "").trim().toLowerCase();
+}
 
 /** Where a sent page stands at `now`. Pure. */
 export function planPageStateOf(

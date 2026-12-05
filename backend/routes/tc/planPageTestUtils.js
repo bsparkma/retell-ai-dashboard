@@ -337,9 +337,32 @@ async function readyCase(baseUrl, { office = 'roland', status = 'pending_tc', em
   return { caseId, galleryId, blocks, consult: saved.consult };
 }
 
-/** POST …/send with the defaults. */
-function sendPlan(baseUrl, caseId, { office = 'roland', recipient = PATIENT_EMAIL, expiryDays = 30, consultVersion = 1 } = {}) {
-  return api(baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/send?office=${office}`, { recipient, expiryDays, consultVersion });
+/** A content hash no snapshot has (for a send the preview itself refuses). */
+const NO_PREVIEW_HASH = '0'.repeat(64);
+
+/**
+ * POST …/send with the defaults. Like the panel, it previews first and sends
+ * the preview's hash (fix round 1), unless `previewHash` is given; a preview
+ * that is itself refused leaves NO_PREVIEW_HASH (the send then meets the same
+ * refusal first).
+ */
+async function sendPlan(
+  baseUrl,
+  caseId,
+  { office = 'roland', recipient = PATIENT_EMAIL, expiryDays = 30, consultVersion = 1, previewHash, confirmRecipient } = {}
+) {
+  let hash = previewHash;
+  if (hash === undefined) {
+    const p = await api(baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/preview?office=${office}`, { expiryDays, consultVersion });
+    hash = p.status === 200 ? p.body.preview.previewHash : NO_PREVIEW_HASH;
+  }
+  return api(baseUrl, 'POST', `/api/tc/cases/${caseId}/plan-pages/send?office=${office}`, {
+    recipient,
+    expiryDays,
+    consultVersion,
+    previewHash: hash,
+    ...(confirmRecipient === undefined ? {} : { confirmRecipient }),
+  });
 }
 
 /** The plan link the Nth link email carried (its button), as a path + query on this server. */
@@ -402,6 +425,7 @@ module.exports = {
   PERSONAL_NOTE,
   NEXT_STEP,
   PHOTO,
+  NO_PREVIEW_HASH,
   bootPlanApp,
   ok,
   readyCase,

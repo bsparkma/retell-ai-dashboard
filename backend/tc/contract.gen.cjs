@@ -15429,11 +15429,14 @@ __export(contract_entry_exports, {
   pickNextTouch: () => pickNextTouch,
   pickPresentationOptions: () => pickPresentationOptions,
   plainTextProblem: () => plainTextProblem,
+  planPageContentHash: () => planPageContentHash,
   planPageDate: () => planPageDate,
   planPageEscape: () => planPageEscape,
   planPageExpiresAt: () => planPageExpiresAt,
   planPageMoney: () => planPageMoney,
   planPageMonthly: () => planPageMonthly,
+  planPageRecipientEdited: () => planPageRecipientEdited,
+  planPageRefusalSlug: () => planPageRefusalSlug,
   planPageShell: () => planPageShell,
   planPageStateOf: () => planPageStateOf,
   preauthToRow: () => preauthToRow,
@@ -22834,8 +22837,13 @@ var TC_PLAN_PAGE_ERROR_CODES = [
   // 409 — the address unsubscribed from the office's email
   "PLAN_PAGE_EMAIL_UNAVAILABLE",
   // 503 — email cannot go out from this office right now
-  "PLAN_PAGE_EMAIL_FAILED"
+  "PLAN_PAGE_EMAIL_FAILED",
   // 502 — the email service did not take it; nothing was saved
+  // CB-P1 fix round 1:
+  "RECIPIENT_CONFIRM_REQUIRED",
+  // 409 — the address differs from the case's; confirm it (confirmRecipient: true)
+  "PLAN_CHANGED_SINCE_PREVIEW"
+  // 409 — what a send would freeze is not what was previewed; preview again
 ];
 var TC_PLAN_PAGE_ERROR = {
   PLAN_PAGE_DISABLED: "PLAN_PAGE_DISABLED",
@@ -22848,8 +22856,13 @@ var TC_PLAN_PAGE_ERROR = {
   PLAN_PAGE_NO_EMAIL: "PLAN_PAGE_NO_EMAIL",
   PLAN_PAGE_EMAIL_OPTED_OUT: "PLAN_PAGE_EMAIL_OPTED_OUT",
   PLAN_PAGE_EMAIL_UNAVAILABLE: "PLAN_PAGE_EMAIL_UNAVAILABLE",
-  PLAN_PAGE_EMAIL_FAILED: "PLAN_PAGE_EMAIL_FAILED"
+  PLAN_PAGE_EMAIL_FAILED: "PLAN_PAGE_EMAIL_FAILED",
+  RECIPIENT_CONFIRM_REQUIRED: "RECIPIENT_CONFIRM_REQUIRED",
+  PLAN_CHANGED_SINCE_PREVIEW: "PLAN_CHANGED_SINCE_PREVIEW"
 };
+function planPageRefusalSlug(code) {
+  return code.toLowerCase().replace(/^plan_page_/, "");
+}
 var Text = (max) => import_zod22.z.string().max(max);
 var NonNegInt = import_zod22.z.number().int().min(0);
 var Iso = import_zod22.z.string().datetime({ offset: true });
@@ -22859,7 +22872,7 @@ var PlanTextBlock = import_zod22.z.object({
   paragraphs: import_zod22.z.array(Text(1200)).max(8)
 }).strict();
 var PlanVideo = import_zod22.z.object({
-  url: Text(300),
+  url: Text(300).refine((u) => videoUrlProblem(u) === null, "Not an allowed video link"),
   host: Text(60)
 }).strict();
 var PlanWaitBlock = import_zod22.z.object({
@@ -23094,7 +23107,9 @@ function renderPlanPageDocument(content, { imageSrc, after = "" }) {
   if (c.education) {
     const v = c.education.video;
     parts.push(
-      `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs2(c.education.paragraphs)}` + (v ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p><p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>` : "") + "</section>"
+      `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs2(c.education.paragraphs)}` + // The schema already refuses any other link; the renderer re-checks, so
+      // it can never emit a non-allow-listed href whatever it is handed.
+      (v && videoUrlProblem(v.url) === null ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p><p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>` : "") + "</section>"
     );
   }
   if (c.plan) {
@@ -23148,10 +23163,13 @@ function renderPlanPageDocument(content, { imageSrc, after = "" }) {
   parts.push(after);
   return planPageShell(`Your treatment plan \u2014 ${c.office.name}`, parts.join(""));
 }
+var ContentHash = import_zod22.z.string().regex(/^[0-9a-f]{64}$/, "Not a content hash");
 var TcPlanPageSendRequest = import_zod22.z.object({
   recipient: import_zod22.z.string().trim().min(3).max(320),
   expiryDays: import_zod22.z.number().int().min(PLAN_PAGE_EXPIRY_DAYS_MIN).max(PLAN_PAGE_EXPIRY_DAYS_MAX),
-  consultVersion: import_zod22.z.number().int().min(1)
+  consultVersion: import_zod22.z.number().int().min(1),
+  previewHash: ContentHash,
+  confirmRecipient: import_zod22.z.boolean().optional()
 }).strict();
 var TcPlanPagePreviewRequest = import_zod22.z.object({
   expiryDays: import_zod22.z.number().int().min(PLAN_PAGE_EXPIRY_DAYS_MIN).max(PLAN_PAGE_EXPIRY_DAYS_MAX),
@@ -23176,6 +23194,21 @@ var TcPlanPageStatus = import_zod22.z.object({
   enabled: import_zod22.z.boolean(),
   pages: import_zod22.z.array(TcPlanPageSummary).max(PLAN_PAGE_HISTORY_MAX)
 }).strict();
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v;
+    return `{${Object.keys(o).filter((k) => o[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+function planPageContentHash(content) {
+  const { expiresAt: _expiresAt, ...shown } = content;
+  return sha256Hex(canonicalJson(shown));
+}
+function planPageRecipientEdited(typed, onFile) {
+  return typed.trim().toLowerCase() !== String(onFile ?? "").trim().toLowerCase();
+}
 function planPageStateOf(row2, now) {
   if (row2.revokeReason) return row2.revokeReason;
   return Date.parse(row2.expiresAt) > now.getTime() ? "live" : "expired";
@@ -23824,11 +23857,14 @@ function odToothText(tooth) {
   pickNextTouch,
   pickPresentationOptions,
   plainTextProblem,
+  planPageContentHash,
   planPageDate,
   planPageEscape,
   planPageExpiresAt,
   planPageMoney,
   planPageMonthly,
+  planPageRecipientEdited,
+  planPageRefusalSlug,
   planPageShell,
   planPageStateOf,
   preauthToRow,

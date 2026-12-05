@@ -28,11 +28,19 @@
  *   6. a case at an EARLIER stage (PLAN_PAGE_PRESENTS_FROM) moves to Presented
  *      through the existing status transition (routes/tc/caseStatus.js) —
  *      never backwards, never from Presented or later;
- *   7. the audit rows are written (fail closed: no trail, no email);
- *   8. the ONE link email goes (services/messaging/planPageEmail.js). If ACS
+ *   7. the ONE link email goes (services/messaging/planPageEmail.js). If ACS
  *      does not take it, the transaction ROLLS BACK: no version, nothing
- *      superseded, no status move — and an ERROR audit row says so.
- *   Only then does it commit and answer.
+ *      superseded, no status move.
+ *   8. it commits; only THEN are the success audit rows written (fix round 1:
+ *      audit() has its own connection, so a row written inside would outlive
+ *      a rollback).
+ *   Every refusal — before or inside the transaction — writes exactly ONE
+ *   audit row (`tc_plan_page.send`, the case id, the office, a slug), and no
+ *   success row. (Fix round 1) The body also names the preview's content hash
+ *   (409 PLAN_CHANGED_SINCE_PREVIEW when the snapshot differs) and, for an
+ *   address other than the case's, confirmRecipient: true (409
+ *   RECIPIENT_CONFIRM_REQUIRED otherwise; the CREATE row then carries the slug
+ *   recipient_edited).
  *
  * Office and case are the server's: the office is the gated `?office=`; the
  * case must exist IN that office; the bodies are strict and name neither.
@@ -40,6 +48,7 @@
  *
  * Audit (ids and slugs only — never the address, the snapshot or any wording):
  *   tc_plan_page          READ (status), CREATE (a send), UPDATE (revoke)
+ *   tc_plan_page.send     CREATE ERROR / UNAUTHORIZED (a refused send; resource = the case)
  *   tc_plan_page.preview  READ (a preview; resource = the case)
  *   tc_plan_page.superseded  UPDATE (each older version a re-send replaced)
  *   tc_case               UPDATE (the move to Presented)
@@ -79,6 +88,9 @@ const {
   renderPlanPageDocument,
   planPageExpiresAt,
   planPageStateOf,
+  planPageContentHash,
+  planPageRecipientEdited,
+  planPageRefusalSlug,
 } = contract;
 
 // Mounted at /cases (before the case router), the gate on each route.
@@ -96,11 +108,12 @@ function setClockForTests(fn) {
 
 /** A refusal the handlers answer with. */
 class Refusal extends Error {
-  /** @param {number} status @param {string} code @param {string} error */
-  constructor(status, code, error) {
+  /** @param {number} status @param {string} code @param {string} error @param {string|null} [slug] the audit slug, when not the code's own */
+  constructor(status, code, error, slug = null) {
     super(error);
     this.status = status;
     this.code = code;
+    this.slug = slug;
   }
 }
 
@@ -283,11 +296,31 @@ router.post(
     await auditTc(req, 'READ', `${RESOURCE}.preview`, caseId, { office });
     // The page's own renderer; photos are labelled boxes (no patient session here).
     const html = renderPlanPageDocument(content, { imageSrc: () => null });
-    return res.json({ success: true, preview: { html, content } });
+    // (Fix round 1) The send names this hash; a different snapshot at send is refused.
+    return res.json({ success: true, preview: { html, content, previewHash: planPageContentHash(content) } });
   })
 );
 
 // ── POST /:caseId/plan-pages/send ───────────────────────────────────────────
+
+/** (Fix round 1) Refusals that are a gate saying no, rather than a fault: audited UNAUTHORIZED. */
+const UNAUTHORIZED_REFUSALS = new Set([TC_PLAN_PAGE_ERROR.PLAN_PAGE_DISABLED, TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_OPTED_OUT]);
+
+/**
+ * (Fix round 1) ONE audit row for a refused send: the case id, the office and
+ * a slug (planPageRefusalSlug, or the refusal's own) — never an address or
+ * any typed text. Fail closed like every audit write.
+ */
+function auditRefusal(req, { office, caseId, refusal }) {
+  return audit(req, {
+    action: 'CREATE',
+    resourceType: `${RESOURCE}.send`,
+    resourceId: caseId,
+    result: UNAUTHORIZED_REFUSALS.has(refusal.code) ? 'UNAUTHORIZED' : 'ERROR',
+    office,
+    priorState: refusal.slug || planPageRefusalSlug(refusal.code),
+  });
+}
 
 router.post(
   '/:caseId/plan-pages/send',
@@ -305,30 +338,28 @@ router.post(
     const sentAt = at.toISOString();
     const expiresAt = planPageExpiresAt(at, body.expiryDays);
 
-    if ((await tcPlanPage.isEnabled(tenantSlug, office)) !== true) {
-      return refuse(
-        res,
-        409,
-        TC_PLAN_PAGE_ERROR.PLAN_PAGE_DISABLED,
-        'Sending plans to patients is switched off for this office. An admin can turn it on in Office settings.'
-      );
-    }
-    const recipient = planPageEmail.recipientOf(body.recipient);
-    if (!recipient) {
-      return refuse(res, 400, TC_PLAN_PAGE_ERROR.PLAN_PAGE_NO_EMAIL, 'Enter the patient’s email address (one address, like name@example.com).');
-    }
-    if ((await planPageEmail.unavailableReason(tenantSlug, office)) !== null) {
-      return refuse(
-        res,
-        503,
-        TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_UNAVAILABLE,
-        'Email cannot go out from this office right now (it is switched off or not set up). Nothing was sent.'
-      );
-    }
-
     const pageId = randomUUID();
     let outcome;
     try {
+      if ((await tcPlanPage.isEnabled(tenantSlug, office)) !== true) {
+        throw new Refusal(
+          409,
+          TC_PLAN_PAGE_ERROR.PLAN_PAGE_DISABLED,
+          'Sending plans to patients is switched off for this office. An admin can turn it on in Office settings.'
+        );
+      }
+      const recipient = planPageEmail.recipientOf(body.recipient);
+      if (!recipient) {
+        throw new Refusal(400, TC_PLAN_PAGE_ERROR.PLAN_PAGE_NO_EMAIL, 'Enter the patient’s email address (one address, like name@example.com).');
+      }
+      if ((await planPageEmail.unavailableReason(tenantSlug, office)) !== null) {
+        throw new Refusal(
+          503,
+          TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_UNAVAILABLE,
+          'Email cannot go out from this office right now (it is switched off or not set up). Nothing was sent.'
+        );
+      }
+
       outcome = await withTenantTx(req, async (client) => {
         const locked = await client.query(
           'SELECT case_id, status FROM tc_cases WHERE office_id = $1 AND case_id = $2 FOR UPDATE',
@@ -340,6 +371,26 @@ router.post(
         const gathered = await gather(client, req, office, caseId);
         if (!gathered) return { missing: true };
         const content = snapshotOf(gathered, body.consultVersion, expiresAt);
+
+        // (Fix round 1) What would be frozen must be what was previewed.
+        if (planPageContentHash(content) !== body.previewHash) {
+          throw new Refusal(
+            409,
+            TC_PLAN_PAGE_ERROR.PLAN_CHANGED_SINCE_PREVIEW,
+            'Something in the plan changed since the preview. Look at the preview again, then send.'
+          );
+        }
+
+        // (Fix round 1) An address that is not the one on the case needs a
+        // human's confirmation. The answer never repeats either address.
+        const edited = planPageRecipientEdited(recipient, gathered.tcCase.email);
+        if (edited && body.confirmRecipient !== true) {
+          throw new Refusal(
+            409,
+            TC_PLAN_PAGE_ERROR.RECIPIENT_CONFIRM_REQUIRED,
+            'This is not the email address on the case. Confirm that the link and the code should go to the address you typed.'
+          );
+        }
 
         if (!(await planPageEmail.patientMayEmail(client, { office, address: recipient }))) {
           throw new Refusal(
@@ -355,7 +406,12 @@ router.post(
         try {
           await planPageEmail.registerLinks(req, { page: link, unsubscribe, expiresAt });
         } catch {
-          throw new Refusal(502, TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_FAILED, 'The link could not be set up, so nothing was sent. Try again.');
+          throw new Refusal(
+            502,
+            TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_FAILED,
+            'The link could not be set up, so nothing was sent. Try again.',
+            'link_not_registered'
+          );
         }
 
         // A re-send replaces every older version: those links stop working,
@@ -394,13 +450,6 @@ router.post(
           moved = !applied.missing && !applied.unchanged;
         }
 
-        // The trail before the email (fail closed: no trail, no send).
-        await auditTc(req, 'CREATE', RESOURCE, pageId, { office, sourceRef: `case:${caseId}` });
-        for (const id of superseded) {
-          await auditTc(req, 'UPDATE', `${RESOURCE}.superseded`, id, { office, sourceRef: `case:${caseId}`, priorState: 'live' });
-        }
-        if (moved) await auditTc(req, 'UPDATE', 'tc_case', caseId, { office, priorState: fromStatus });
-
         try {
           await planPageEmail.sendLink({ tenantSlug, office, recipient, url: link.url, unsubscribeUrl: unsubscribe.url, expiresAt });
         } catch (err) {
@@ -408,28 +457,36 @@ router.post(
           throw new Refusal(
             502,
             TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_FAILED,
-            'The email service did not take the email, so nothing was sent and nothing changed. Try again in a few minutes.'
+            'The email service did not take the email, so nothing was sent and nothing changed. Try again in a few minutes.',
+            'email_not_accepted'
           );
         }
-        return { missing: false, moved };
+        return { missing: false, moved, superseded, fromStatus, edited };
       });
     } catch (err) {
-      if (err instanceof Refusal && err.code === TC_PLAN_PAGE_ERROR.PLAN_PAGE_EMAIL_FAILED) {
-        // Rolled back. The attempt's rows above stay in the append-only trail;
-        // this one says it did not happen.
-        await audit(req, {
-          action: 'CREATE',
-          resourceType: RESOURCE,
-          resourceId: pageId,
-          result: 'ERROR',
-          office,
-          sourceRef: `case:${caseId}`,
-          priorState: 'email_not_accepted',
-        });
+      if (err instanceof Refusal) {
+        // Rolled back (or never begun): ONE row says what was refused, and no
+        // success row exists to contradict it.
+        await auditRefusal(req, { office, caseId, refusal: err });
       }
       return answerRefusal(res, err);
     }
     if (outcome.missing) return notFound(res, 'case');
+
+    // (Fix round 1) The success rows only AFTER the email was accepted and the
+    // transaction committed: audit() writes through its own connection, so a
+    // row written inside the transaction would survive a rollback and claim
+    // what never happened. If a write here fails, the request answers 500
+    // AUDIT_FAILED (h()) — the send itself has happened and is stored.
+    await auditTc(req, 'CREATE', RESOURCE, pageId, {
+      office,
+      sourceRef: `case:${caseId}`,
+      priorState: outcome.edited ? 'recipient_edited' : null,
+    });
+    for (const id of outcome.superseded) {
+      await auditTc(req, 'UPDATE', `${RESOURCE}.superseded`, id, { office, sourceRef: `case:${caseId}`, priorState: 'live' });
+    }
+    if (outcome.moved) await auditTc(req, 'UPDATE', 'tc_case', caseId, { office, priorState: outcome.fromStatus });
 
     console.log(`[tc/plan-page] sent office=${office}`);
     const status = await tenantDb.withTenantDb(req, (pool) => statusOf(pool, req, office, caseId, clock()));
