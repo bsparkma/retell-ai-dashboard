@@ -456,7 +456,8 @@ export type TcOfficeSwitchPath =
   | "tc-referrals-offices"
   | "tc-referral-email-offices"
   | "tc-referral-patient-email-offices"
-  | "tc-referral-secure-page-offices";
+  | "tc-referral-secure-page-offices"
+  | "tc-plan-page-offices";
 
 /** GET /api/admin/office-settings/runbook-switches — nurture + opportunities, read-only. */
 export interface RunbookSwitchState {
@@ -2363,6 +2364,19 @@ export const api = {
   async setTcReferralSecurePageOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
     return request<TcReferralsSwitchState>(
       `/platform/tc-referral-secure-page-offices/${encodeURIComponent(office)}`,
+      { method: "PUT", body: JSON.stringify({ enabled }) },
+    );
+  },
+
+  /** Every office's patient plan page switch (CB-P1). */
+  async getTcPlanPageOffices(): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>("/platform/tc-plan-page-offices");
+  },
+
+  /** Turn the patient plan page on or off for ONE office. Returns the state as stored. */
+  async setTcPlanPageOfficeEnabled(office: string, enabled: boolean): Promise<TcReferralsSwitchState> {
+    return request<TcReferralsSwitchState>(
+      `/platform/tc-plan-page-offices/${encodeURIComponent(office)}`,
       { method: "PUT", body: JSON.stringify({ enabled }) },
     );
   },

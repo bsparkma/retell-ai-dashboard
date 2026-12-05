@@ -44,6 +44,7 @@ import {
   TcReferralEmailPanel,
   TcReferralPatientEmailPanel,
   TcReferralSecurePagePanel,
+  TcPlanPagePanel,
   TcReferralsPanel,
 } from "./platform/TcReferralsPanel";
 
@@ -183,6 +184,8 @@ export default function Platform() {
           <TcReferralPatientEmailPanel />
           {/* SP-1a: the secure referral page has its own switch, beside them. */}
           <TcReferralSecurePagePanel />
+          {/* CB-P1: the patient plan page has its own switch. */}
+          <TcPlanPagePanel />
         </TabsContent>
 
         <TabsContent value="operations" className="mt-4">

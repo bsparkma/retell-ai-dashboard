@@ -68,6 +68,13 @@ import {
 // Type-only: the card state the case list carries (CO-4b).
 import type { OdSyncCardState } from "./odSync/odSyncApi";
 import type { NextTouchInput } from "@shared/tc/nextTouch";
+import type {
+  TcPlanPageContent,
+  TcPlanPagePreviewRequest,
+  TcPlanPageSendRequest,
+  TcPlanPageStatus,
+  TcPlanPageSummary,
+} from "@shared/tc/planPage";
 import type { ServedFunnel } from "./reports/funnel";
 
 type CaseStatusId = z.infer<typeof CaseStatus>;
@@ -1317,6 +1324,49 @@ export function saveConsult(
     office,
     body,
   }).then((r) => r.consult);
+}
+
+// ── The patient plan page (CB-P1) ──────────────────────────────────────────
+
+const planPages = (caseId: string, tail = "") => `/tc/cases/${caseId}/plan-pages${tail}`;
+
+/** The office's switch and the case's sent versions, newest first. */
+export function getPlanPages(office: OfficeId, caseId: string): Promise<TcPlanPageStatus> {
+  return tcRequest<{ status: TcPlanPageStatus }>(planPages(caseId), { office }).then((r) => r.status);
+}
+
+/** Exactly what a send with these choices would freeze, drawn by the page's own renderer. */
+export function previewPlanPage(
+  office: OfficeId,
+  caseId: string,
+  body: TcPlanPagePreviewRequest,
+): Promise<{ html: string; content: TcPlanPageContent }> {
+  return tcRequest<{ preview: { html: string; content: TcPlanPageContent } }>(planPages(caseId, "/preview"), {
+    method: "POST",
+    office,
+    body,
+  }).then((r) => r.preview);
+}
+
+/** Send: freeze the snapshot, email the link. Resolves only once the email was accepted and the version stored. */
+export function sendPlanPage(
+  office: OfficeId,
+  caseId: string,
+  body: TcPlanPageSendRequest,
+): Promise<{ page: TcPlanPageSummary; movedToPresented: boolean; status: TcPlanPageStatus }> {
+  return tcRequest<{ page: TcPlanPageSummary; movedToPresented: boolean; status: TcPlanPageStatus }>(
+    planPages(caseId, "/send"),
+    { method: "POST", office, body },
+  );
+}
+
+/** Revoke one sent version: its link stops opening now. */
+export function revokePlanPage(office: OfficeId, caseId: string, pageId: string): Promise<TcPlanPageStatus> {
+  return tcRequest<{ status: TcPlanPageStatus }>(planPages(caseId, `/${pageId}/revoke`), {
+    method: "POST",
+    office,
+    body: {},
+  }).then((r) => r.status);
 }
 
 // ── Consult content library (CB-T) ─────────────────────────────────────────
