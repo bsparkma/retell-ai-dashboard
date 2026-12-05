@@ -590,6 +590,17 @@ export const TcGalleryCase = z.object({
   beforeBlobKey: ShortText.min(1),
   afterBlobKey: ShortText.min(1),
   createdAt: IsoTimestamp,
+  // CB-1: the office keeps the patient's consent on file (teeth only, never
+  // faces). Only a marked case may be picked into a consult. Defaults keep
+  // rows read before the column existed (and the legacy importer) parseable;
+  // the mark is set ONLY by PUT /api/tc/gallery/:id/consent, never by a create.
+  consentOnFile: z.boolean().default(false),
+  consentBy: ShortText.nullable().default(null),
+  consentAt: IsoTimestamp.nullable().default(null),
+  // CB-1 (PM ruling): a gallery row saved from a smile simulation (linked by
+  // tc_smile_simulations.gallery_id) is an AI picture, not a real result. It
+  // is derived on read, never stored, and can never be picked into a consult.
+  fromSimulation: z.boolean().default(false),
 });
 export type TcGalleryCase = z.infer<typeof TcGalleryCase>;
 
@@ -788,3 +799,177 @@ export const TcLegacyUserMapEntry = z.object({
   legacyRole: ShortText,
 });
 export type TcLegacyUserMapEntry = z.infer<typeof TcLegacyUserMapEntry>;
+
+// ── Consult Builder (CB-1) ──────────────────────────────────────────────────
+// ONE saved consult per case (tc_consults, migration 1796800000000). The plan
+// is NOT part of it: phases and items are read live from the case, because
+// their ids are regenerated on every plan save and every Open Dental pull.
+// Free text here (findings, next step, presenter notes) is PHI-capable and is
+// never copied into audit_log (resource type `tc_consult` carries ids only).
+
+/**
+ * The sections, in PRESENTING order. Equal to the tc_consults_sections_check
+ * literal list (pinned by backend/test/tcConsultsMigration.test.js).
+ */
+export const CONSULT_SECTIONS = [
+  "images",
+  "found",
+  "wait",
+  "new_smile",
+  "patients_like_you",
+  "plan",
+  "investment",
+  "next_step",
+] as const;
+export const ConsultSectionKey = z.enum(CONSULT_SECTIONS);
+export type ConsultSectionKey = z.infer<typeof ConsultSectionKey>;
+
+/** Sections listed in the builder but not built yet: they cannot be switched on. */
+export const CONSULT_SECTIONS_COMING_SOON: readonly ConsultSectionKey[] = ["images", "wait", "new_smile"];
+
+/** What a coordinator sees in the builder's section list. Total over the enum. */
+export const CONSULT_SECTION_LABELS: Record<ConsultSectionKey, string> = {
+  images: "Your images",
+  found: "What we found",
+  wait: "If we wait",
+  new_smile: "Your new smile",
+  patients_like_you: "Patients like you",
+  plan: "Your plan",
+  investment: "Your investment",
+  next_step: "Next step",
+};
+
+/** Whether a section can be switched on in this build. */
+export function isConsultSectionBuilt(key: ConsultSectionKey): boolean {
+  return !CONSULT_SECTIONS_COMING_SOON.includes(key);
+}
+
+/** A fresh consult's switches: every built section on. */
+export const CONSULT_DEFAULT_SECTIONS_ON: readonly ConsultSectionKey[] = CONSULT_SECTIONS.filter(isConsultSectionBuilt);
+
+export const CONSULT_FINDINGS_MAX = 20;
+export const CONSULT_FINDING_TEXT_MAX = 300;
+export const CONSULT_GALLERY_PICKS_MAX = 6;
+export const CONSULT_FINANCING_MAX = 4;
+export const CONSULT_NEXT_STEP_MAX = 500;
+export const CONSULT_PRESENTER_NOTES_MAX = 2000;
+
+/**
+ * A tooth as stored (shared/hyg/teeth.ts): permanent 1–32, primary 101–120.
+ */
+export const ConsultTooth = z
+  .number()
+  .int()
+  .refine((t) => (t >= 1 && t <= 32) || (t >= 101 && t <= 120), "Not a tooth number");
+
+export const TcConsultFinding = z
+  .object({
+    text: z.string().trim().min(1).max(CONSULT_FINDING_TEXT_MAX),
+    teeth: z.array(ConsultTooth).max(32),
+  })
+  .strict();
+export type TcConsultFinding = z.infer<typeof TcConsultFinding>;
+
+/**
+ * One monthly option the coordinator chose to show. Provider + term only:
+ * the amounts are recomputed from the live patient portion every time
+ * (TC_SCHEMA decision 4 — a stored monthly goes stale when the plan changes).
+ * A provider offers each term once (financingOptionsCents de-duplicates), so
+ * (providerKey, termMonths) names one option.
+ */
+export const TcConsultFinancingChoice = z
+  .object({
+    providerKey: z.string().min(1).max(60),
+    termMonths: z.number().int().min(1).max(120),
+  })
+  .strict();
+export type TcConsultFinancingChoice = z.infer<typeof TcConsultFinancingChoice>;
+
+function noDuplicates<T>(key: (v: T) => string) {
+  return (list: readonly T[]) => new Set(list.map(key)).size === list.length;
+}
+
+/** The editable document — exactly what a save replaces. */
+export const TcConsultDocument = z
+  .object({
+    sectionsOn: z
+      .array(ConsultSectionKey)
+      .max(CONSULT_SECTIONS.length)
+      .refine(noDuplicates((k: ConsultSectionKey) => k), "A section is listed twice")
+      .refine((list) => list.every(isConsultSectionBuilt), "A coming-soon section cannot be switched on"),
+    findings: z.array(TcConsultFinding).max(CONSULT_FINDINGS_MAX),
+    galleryPicks: z
+      .array(Uuid)
+      .max(CONSULT_GALLERY_PICKS_MAX)
+      .refine(noDuplicates((id: string) => id), "A gallery case is picked twice"),
+    financingChoices: z
+      .array(TcConsultFinancingChoice)
+      .max(CONSULT_FINANCING_MAX)
+      .refine(
+        noDuplicates((c: TcConsultFinancingChoice) => `${c.providerKey}|${c.termMonths}`),
+        "A financing option is chosen twice",
+      ),
+    showPayInFull: z.boolean(),
+    nextStep: z.string().max(CONSULT_NEXT_STEP_MAX),
+    /** PRIVATE to the presenter — never shown to the patient. */
+    presenterNotes: z.string().max(CONSULT_PRESENTER_NOTES_MAX),
+  })
+  .strict();
+export type TcConsultDocument = z.infer<typeof TcConsultDocument>;
+
+/**
+ * A case's consult as the server returns it. `version` 0 means nothing has
+ * been saved yet: the document is the default and the four *By/*At are null.
+ */
+export const TcConsult = TcConsultDocument.extend({
+  caseId: Uuid,
+  officeId: OfficeId,
+  version: z.number().int().min(0),
+  createdAt: IsoTimestamp.nullable(),
+  createdBy: ShortText.nullable(),
+  updatedAt: IsoTimestamp.nullable(),
+  updatedBy: ShortText.nullable(),
+}).strict();
+export type TcConsult = z.infer<typeof TcConsult>;
+
+/**
+ * PUT body: the WHOLE document plus the version it was built on (0 = the
+ * first save). A stale version is refused 409 CONSULT_VERSION_CONFLICT.
+ */
+export const TcConsultSaveRequest = TcConsultDocument.extend({
+  baseVersion: z.number().int().min(0),
+}).strict();
+export type TcConsultSaveRequest = z.infer<typeof TcConsultSaveRequest>;
+
+/** The document a case starts with before its first save. */
+export function defaultConsultDocument(): TcConsultDocument {
+  return {
+    sectionsOn: [...CONSULT_DEFAULT_SECTIONS_ON],
+    findings: [],
+    galleryPicks: [],
+    financingChoices: [],
+    showPayInFull: true,
+    nextStep: "",
+    presenterNotes: "",
+  };
+}
+
+/**
+ * Refusal codes the consult and consent routes send (each with HTTP status).
+ * The client switches on these; adding one is a contract change.
+ */
+export const TC_CONSULT_ERROR_CODES = [
+  "CONSULT_VERSION_CONFLICT", // 409 — someone saved since this document was loaded
+  "GALLERY_PICK_UNKNOWN", // 400 — not a gallery case of THIS office
+  "GALLERY_PICK_SIMULATED", // 400 — an AI smile simulation, not a real result
+  "GALLERY_PICK_NOT_CONSENTED", // 400 — the case has no consent on file
+] as const;
+export type TcConsultErrorCode = (typeof TC_CONSULT_ERROR_CODES)[number];
+
+/** The same codes by name, so the server never spells one by hand. */
+export const TC_CONSULT_ERROR: { readonly [K in TcConsultErrorCode]: K } = {
+  CONSULT_VERSION_CONFLICT: "CONSULT_VERSION_CONFLICT",
+  GALLERY_PICK_UNKNOWN: "GALLERY_PICK_UNKNOWN",
+  GALLERY_PICK_SIMULATED: "GALLERY_PICK_SIMULATED",
+  GALLERY_PICK_NOT_CONSENTED: "GALLERY_PICK_NOT_CONSENTED",
+};

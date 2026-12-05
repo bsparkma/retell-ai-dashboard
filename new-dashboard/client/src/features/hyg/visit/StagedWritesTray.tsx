@@ -29,7 +29,7 @@
  * own signature block is the only thing allowed to claim a signature. The
  * prototype's notes summary said "Signed by" — a defect, not copy to lift.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import {
   AlertTriangle,
@@ -90,6 +90,8 @@ const STALE_LABELS: Record<StaleReason, string> = {
   handoff: "what TC will receive changed",
   additional_notes: "additional notes changed",
   note_template: "note template changed",
+  slip_answers: "an answer it prints changed",
+  treatment_items: "treatment identified today changed",
 };
 
 /** The same, as the Send button's reason says it. */
@@ -99,6 +101,8 @@ const STALE_SENTENCES: Record<StaleReason, string> = {
   handoff: "what the treatment coordinator will receive changed",
   additional_notes: "the Additional notes changed",
   note_template: "this office's note template changed",
+  slip_answers: "an answer it prints changed",
+  treatment_items: "the treatment identified today changed",
 };
 
 const KIND_LABELS: Record<StagedWriteKind, string> = {
@@ -330,6 +334,7 @@ export function StagedWritesTray({
   onUnstage,
   onSend,
   onRetry,
+  onBeforeSend,
   refusal,
   perioHref,
   perio = null,
@@ -380,6 +385,15 @@ export function StagedWritesTray({
   onUnstage: (kind: StagedWriteKind) => void;
   onSend: (confirm: SendConfirmation[]) => void;
   onRetry: (kind: StagedWriteKind) => void;
+  /**
+   * Asked when Send is PRESSED, before the confirm opens: store whatever of
+   * the visit is not stored yet. `true` (the confirm may open), `false` (it may
+   * not — the page says why), or a promise of either while a save is out. The
+   * confirm then opens from the rows AS THEY ARE AFTER that save, so an edit
+   * that put a unit out of date shows "Out of date" here instead of a confirm.
+   * Absent: the confirm opens at once, as it always did.
+   */
+  onBeforeSend?: () => boolean | Promise<boolean>;
   /** The server's last refusal, in its own words. `kind: null` = the send. */
   refusal: { kind: StagedWriteKind | null; message: string } | null;
   /** Where the perio chart for this visit is entered. */
@@ -406,6 +420,40 @@ export function StagedWritesTray({
    * for a re-stage here rather than failing there.
    */
   const staleReady = ready.filter((w) => w.existingTxStale === true);
+
+  /**
+   * SEND, PRESSED. The page stores her last edit first (onBeforeSend). With
+   * nothing to store that answers at once and the confirm opens in this same
+   * tick, exactly as before. With a save out, the confirm waits for it — and
+   * then opens from the rows this component is rendered with AFTER the save
+   * (the effect below), never from the list captured when she pressed. If the
+   * edit put a unit out of date, there is no confirm: its card says so.
+   */
+  const [confirmAfterStore, setConfirmAfterStore] = useState(false);
+  const onSendPressed = () => {
+    const stored = onBeforeSend ? onBeforeSend() : true;
+    if (stored === true) setConfirming(ready);
+    else if (stored !== false) {
+      // A REJECTION IS A REFUSAL: no confirm, nothing sent, nothing left
+      // waiting. Saying why is the page's job (its error banner).
+      stored.then(
+        (ok) => {
+          if (ok) setConfirmAfterStore(true);
+        },
+        () => undefined,
+      );
+    }
+  };
+  useEffect(() => {
+    // Not until the page has finished with the save: the rows read below are
+    // then the ones its answer brought.
+    if (!confirmAfterStore || busy || sending) return;
+    setConfirmAfterStore(false);
+    // The same gate the button itself applies, on the rows as they are NOW.
+    if (ready.length > 0 && staleReady.length === 0) setConfirming(ready);
+    // `ready` and `staleReady` are deliberately not dependencies: this runs
+    // once per press, when the store has answered, and reads that render's rows.
+  }, [confirmAfterStore, busy, sending]);
 
   /**
    * A handoff with nothing to hand off cannot be staged, and the card says so
@@ -768,7 +816,7 @@ export function StagedWritesTray({
         <button
           type="button"
           disabled={busy || sending || ready.length === 0 || staleReady.length > 0}
-          onClick={() => setConfirming(ready)}
+          onClick={onSendPressed}
           data-testid="hyg-send-all"
           className={cn(
             TAP,

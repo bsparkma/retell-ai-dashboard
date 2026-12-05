@@ -130,6 +130,11 @@ const PAYLOAD_SCHEMAS = {
       // TE-1: which office note template version composed it. Optional, so every
       // note staged before it (and every note on the shipped template) still sends.
       noteTemplateRef: contract.z.string().regex(/^[a-z0-9_]{1,40}:v[1-9][0-9]{0,8}$/).optional(),
+      // The digests of the slip answers and of the treatment items it was
+      // composed from. Optional, so every note staged before them still sends
+      // — and is not compared for a digest it does not carry.
+      slipAnswersDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      treatmentItemsDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .strict(),
   router: contract.z
@@ -139,6 +144,11 @@ const PAYLOAD_SCHEMAS = {
       patNum: contract.z.number().int().positive(),
       lines: contract.z.array(contract.z.string()).min(1),
       existingTxDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      // The digests of the slip answers and of the treatment items its lines
+      // were composed from. Optional, so every slip staged before them still
+      // sends — and is not compared for a digest it does not carry.
+      slipAnswersDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      treatmentItemsDigest: contract.z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .strict(),
   'tc-handoff': contract.z
@@ -342,6 +352,13 @@ async function sendSlip(row, payload, ctx) {
  * decides, existingTxStale.staleReason, which is also what the tray's "Out of
  * date" reads: the screen can never call current what this refuses.
  *
+ * AND WHAT IT PRINTS FROM THE SLIP AND FROM THE TREATMENT ITEMS
+ * (`slip_answers`, `treatment_items`): the visit type, the graded rows, patient
+ * concerns, findings, RTC and the rest of the slip's ordinary answers, and the
+ * treatment identified today, by the two digests on the payload. An answer or
+ * an item saved after staging refuses here, like the others, with nothing
+ * written.
+ *
  * @returns {Promise<{ ok: true } | { ok: false, code: string, error: string }>}
  */
 async function checkStagedCurrent(pool, { office, visit, rows }) {
@@ -361,6 +378,8 @@ async function checkStagedCurrent(pool, { office, visit, rows }) {
         medicalHistoryDigest: typeof payload.medicalHistoryDigest === 'string' ? payload.medicalHistoryDigest : null,
         additionalNotesDigest: typeof payload.additionalNotesDigest === 'string' ? payload.additionalNotesDigest : null,
         noteTemplateRef: typeof payload.noteTemplateRef === 'string' ? payload.noteTemplateRef : null,
+        slipAnswersDigest: typeof payload.slipAnswersDigest === 'string' ? payload.slipAnswersDigest : null,
+        treatmentItemsDigest: typeof payload.treatmentItemsDigest === 'string' ? payload.treatmentItemsDigest : null,
         preview: Array.isArray(row.preview) ? row.preview : [],
       },
       { visit, existingTx, noteTemplateRef }
@@ -385,6 +404,8 @@ const STALE_WORDS = Object.freeze({
   handoff: 'What the treatment coordinator would receive changed',
   additional_notes: 'The Additional notes changed',
   note_template: "This office's note template changed",
+  slip_answers: 'An answer it prints changed',
+  treatment_items: 'The treatment identified today changed',
 });
 
 /**
