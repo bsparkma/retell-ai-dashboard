@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarCheck, CalendarClock, Loader2, Mail, Send, ShieldAlert, ShieldCheck, UserRound } from "lucide-react";
+import { AlertTriangle, CalendarCheck, CalendarClock, FileLock2, Loader2, Mail, Send, ShieldAlert, ShieldCheck, UserRound } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -302,4 +302,26 @@ const REFERRAL_SECURE_PAGE: SwitchPanelConfig = {
 /** The secure referral page switch (SP-1a). */
 export function TcReferralSecurePagePanel({ door }: OfficeSwitchPanelProps = {}) {
   return <OfficeSwitchPanel config={REFERRAL_SECURE_PAGE} door={door} />;
+}
+
+/** CB-P1: the one plain sentence the patient plan page switch is described with. */
+export const PLAN_PAGE_SENTENCE =
+  "Treatment coordinators can send a patient a secure link to their treatment plan from the Consult Builder. The patient opens it with a code emailed to them.";
+
+const PLAN_PAGE: SwitchPanelConfig = {
+  prefix: "tc-plan-page",
+  path: "tc-plan-page-offices",
+  noun: "Patient plan page",
+  icon: <FileLock2 className="w-4 h-4" />,
+  title: "TC patient plan page",
+  description: PLAN_PAGE_SENTENCE,
+  confirmDescription:
+    "Coordinators in this office will be able to email patients a secure link to their plan. Nothing is written to Open Dental. You can turn it off again at any time, instantly: every link sent from this office then stops opening.",
+  load: () => api.getTcPlanPageOffices(),
+  save: (office, enabled) => api.setTcPlanPageOfficeEnabled(office, enabled),
+};
+
+/** The patient plan page switch (CB-P1). */
+export function TcPlanPagePanel({ door }: OfficeSwitchPanelProps = {}) {
+  return <OfficeSwitchPanel config={PLAN_PAGE} door={door} />;
 }

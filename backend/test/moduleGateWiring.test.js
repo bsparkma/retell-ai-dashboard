@@ -128,6 +128,28 @@ test('server.js: the referral link mount (R5b) is unguarded, inside the /webhook
   assert.match(routerSrc, /router\.use\(\s*rateLimit\(/);
 });
 
+test('server.js: the secure-page mounts (referral page SP-1, plan page CB-P1) are unguarded, inside the /webhooks exemption, and ahead of /api/webhooks', () => {
+  for (const p of ['/api/webhooks/referral-page', '/api/webhooks/plan-page']) {
+    const line = mountLine(p);
+    // A patient's or specialist's browser carries no user: a module or
+    // permission guard would refuse every visit. The link token and the emailed
+    // code authenticate it, and the router resolves its own tenant.
+    assert.ok(
+      !/requireModule|voiceModule|requirePermission|requireReadWrite|requireSuperAdmin/.test(line),
+      `${p} must carry no module or permission guard: ${line}`
+    );
+    assert.ok(serverSrc.indexOf(`app.use('${p}'`) !== -1, `${p} is mounted`);
+    assert.ok(
+      serverSrc.indexOf(`app.use('${p}'`) < serverSrc.indexOf("app.use('/api/webhooks', webhooksRouter)"),
+      `${p} must be mounted before /api/webhooks`
+    );
+  }
+  assert.ok(
+    serverSrc.split('/^\\/webhooks(\\/|$)/').length - 1 >= 2,
+    'the /webhooks exemption is still on both the auth gate and the tenant gate'
+  );
+});
+
 test('server.js: every tenant-scoped voice mount carries the voice module guard', () => {
   const guarded = [
     '/api/calls',

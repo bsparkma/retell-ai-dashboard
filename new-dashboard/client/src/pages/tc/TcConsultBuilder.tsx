@@ -21,6 +21,9 @@
  * treatment, If we wait and Next step sections, each with on/off and Swap.
  * Blocks waiting for approval are shown as unavailable; only the content
  * library (Settings → Consult content, tc.consult_content) changes wording.
+ *
+ * CB-P1: under the sections, "Send to patient" (PlanPagePanel) — preview the
+ * patient's secure plan page, send it, see when it was viewed, revoke it.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "wouter";
@@ -128,6 +131,7 @@ import {
 } from "@/features/tc/consult/consultBlocks";
 import { BlockWording } from "@/features/tc/consult/BlockWording";
 import { tcSettingsHref } from "@/features/tc/settings/paths";
+import { PLAN_PAGE_API, PlanPagePanel, type PlanPageApi } from "@/features/tc/consult/PlanPagePanel";
 
 type Update = (fn: (d: TcConsultDocument) => TcConsultDocument) => void;
 
@@ -271,6 +275,7 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
       contentLibrary={content}
       contentError={contentError}
       onRetryContent={() => void loadContent()}
+      planPageApi={PLAN_PAGE_API}
     />
   );
 }
@@ -292,6 +297,11 @@ export interface ConsultBuilderProps {
   save?: SaveConsultFn;
   /** Test seam; defaults to 800 ms. */
   autosaveDelayMs?: number;
+  /**
+   * CB-P1: the "Send to patient" panel's calls. The page passes the real ones;
+   * without it the panel is not drawn (the builder's own tests stay offline).
+   */
+  planPageApi?: PlanPageApi;
 }
 
 export function ConsultBuilder({
@@ -307,8 +317,9 @@ export function ConsultBuilder({
   onRetryContent,
   save,
   autosaveDelayMs,
+  planPageApi,
 }: ConsultBuilderProps) {
-  const { doc, state, update, seed, retry } = useConsultAutosave({
+  const { doc, state, update, seed, retry, savedVersion } = useConsultAutosave({
     office,
     caseId: tcCase.caseId,
     initial,
@@ -449,6 +460,16 @@ export function ConsultBuilder({
           )}
         </section>
       </div>
+
+      {planPageApi && (
+        <PlanPagePanel
+          office={office}
+          tcCase={tcCase}
+          consultVersion={savedVersion}
+          saved={state.kind === "saved"}
+          api={planPageApi}
+        />
+      )}
     </div>
   );
 }

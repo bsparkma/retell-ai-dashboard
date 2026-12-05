@@ -410,3 +410,10 @@ router.put(
 );
 
 module.exports = router;
+// CB-P1: the plan page's send and preview (routes/tc/planPages.js) read the
+// consult AS STORED — not narrowed by a read — so a block or pick that stopped
+// being usable is a refusal there, never a silent drop. The same helpers, so
+// there is one definition of the row and of "presentable".
+module.exports.loadConsultRow = loadRow;
+module.exports.galleryStatus = galleryStatus;
+module.exports.jsonArray = jsonArray;

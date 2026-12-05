@@ -69,6 +69,9 @@ export function useConsultAutosave({
 
   const docRef = useRef(doc);
   const versionRef = useRef(initial.version);
+  // CB-P1: the version the server last confirmed, for the plan page's send
+  // (it must name the version the coordinator previewed).
+  const [savedVersion, setSavedVersion] = useState(initial.version);
   const editSeq = useRef(0);
   const savedSeq = useRef(0);
   const inFlight = useRef(false);
@@ -90,6 +93,7 @@ export function useConsultAutosave({
     try {
       const saved = await fn(o, id, { ...docRef.current, baseVersion: versionRef.current });
       versionRef.current = saved.version;
+      setSavedVersion(saved.version);
       savedSeq.current = seq;
       setState(editSeq.current === seq ? { kind: "saved", at: saved.updatedAt } : { kind: "pending" });
     } catch (err: unknown) {
@@ -154,5 +158,5 @@ export function useConsultAutosave({
     [flush],
   );
 
-  return { doc, state, update, seed, retry, dirty };
+  return { doc, state, update, seed, retry, dirty, savedVersion };
 }

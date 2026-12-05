@@ -40,6 +40,18 @@
  *
  * PHI: none is composed here. No log line carries the code, the address or a
  * token.
+ *
+ * (CB-P1) THE SECOND SECURE PAGE, THE SAME CODE PATH. The patient's treatment
+ * plan page (routes/planPageWebhooks.js) emails its one-time code through this
+ * module too: composePlanCodeEmail / planCodeMessage / sendPlanCode. It is the
+ * same transactional email for the same reason (the patient has just asked for
+ * it on the page): the same named constant, the same transport, the same
+ * office gates (codeMaySend). Only the footer's one sentence differs (the
+ * `plan_code_request` audience: "...to open a treatment plan from {office}").
+ * Kept HERE, not in a module of its own, so this stays the one module that
+ * can mark an email transactional — and it can only ever do so for these two
+ * fixed code emails, whose words are composed here and nowhere else. The
+ * referral code email is byte for byte what it was.
  */
 
 const { randomUUID } = require('node:crypto');
@@ -121,6 +133,52 @@ async function sendCode({ tenantSlug, office, recipient, code }) {
   return referralLetter.transport(message, tenantSlug, office);
 }
 
+// ── (CB-P1) the patient plan page's code ────────────────────────────────────
+
+/**
+ * The plan page code email's words: the referral code's own words. Pure.
+ * No name, no plan, no amount, no link.
+ * @param {{ officeName: string, code: string }} input
+ * @returns {{ subject: string, text: string }}
+ */
+function composePlanCodeEmail(input) {
+  return composeCodeEmail(input);
+}
+
+/**
+ * The AdapterMessage for one plan page code email: transactional (no
+ * unsubscribe link, no List-Unsubscribe headers), its footer saying a code was
+ * requested to open a treatment plan.
+ * @param {{ tenantSlug: string|null, office: string, recipient: string, code: string, attemptId?: string }} input
+ */
+function planCodeMessage({ tenantSlug, office, recipient, code, attemptId = randomUUID() }) {
+  const composed = composePlanCodeEmail({ officeName: officeName(tenantSlug, office), code });
+  const rendered = emailContent.renderPlanPageCode({ tenantSlug, office, subject: composed.subject, text: composed.text });
+  return {
+    messageId: attemptId,
+    officeId: office,
+    caseId: null,
+    channel: 'email',
+    toAddress: recipient,
+    body: rendered.text,
+    subject: rendered.subject,
+    templateId: null,
+    html: rendered.html,
+    unsubscribeUrl: null,
+    transactional: TRANSACTIONAL_REFERRAL_PAGE_CODE,
+  };
+}
+
+/**
+ * Hand ONE plan page code email to the adapter. Resolves only once ACS
+ * accepted it; anything else throws, and nothing was sent.
+ * @param {{ tenantSlug: string|null, office: string, recipient: string, code: string }} input
+ */
+async function sendPlanCode({ tenantSlug, office, recipient, code }) {
+  const message = planCodeMessage({ tenantSlug, office, recipient, code });
+  return referralLetter.transport(message, tenantSlug, office);
+}
+
 module.exports = {
   CODE_TTL_MS,
   officeName,
@@ -128,4 +186,7 @@ module.exports = {
   codeMaySend,
   codeMessage,
   sendCode,
+  composePlanCodeEmail,
+  planCodeMessage,
+  sendPlanCode,
 };

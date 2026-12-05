@@ -44,6 +44,7 @@ import {
   TcReferralEmailPanel,
   TcReferralPatientEmailPanel,
   TcReferralSecurePagePanel,
+  TcPlanPagePanel,
   TcReferralsPanel,
 } from "./platform/TcReferralsPanel";
 
@@ -184,6 +185,8 @@ export default function AdminOfficeSettings() {
             <TcReferralPatientEmailPanel door="admin" />
             {/* SP-1a: the secure referral page, beside the other referral switches. */}
             <TcReferralSecurePagePanel door="admin" />
+            {/* CB-P1: the patient plan page, sent from the Consult Builder. */}
+            <TcPlanPagePanel door="admin" />
           </>
         )}
         {hyg && (

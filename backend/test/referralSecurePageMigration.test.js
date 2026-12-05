@@ -118,13 +118,23 @@ test('control: the office_setting key CHECK names officeSettingKeys; the index k
   // EL-2d (disclosed edit): 1790000000000 adds tc_nurture_send_enabled after
   // this migration, so THIS literal is the vocabulary minus that one key
   // (officeSettingsSeed.test.js pins the newest migration's literal == all of them).
-  assert.deepEqual(inList(key).sort(), keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled').sort());
+  // CB-P1 (disclosed edit): 1790100000000 adds tc_plan_page_enabled after it too.
+  assert.deepEqual(
+    inList(key).sort(),
+    keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_nurture_send_enabled' && k !== 'tc_plan_page_enabled').sort()
+  );
   assert.equal(keys.KIND.tc_referral_secure_page_enabled, 'switch');
   const [kind] = checks(up, 'public_link_index_kind_check');
-  assert.deepEqual(inList(kind), [...publicLinkIndex.KINDS]);
+  // CB-P1 (disclosed edit): 1790100000000 adds 'plan_page' after this
+  // migration, so THIS literal is the live KINDS minus that one kind
+  // (test/planPageMigrations.test.js pins the newest literal == all of them).
+  assert.deepEqual(inList(kind), publicLinkIndex.KINDS.filter((k) => k !== 'plan_page'));
   const [expiry] = checks(up, 'public_link_index_expiry_check');
   assert.match(expiry, /kind IN \('referral_link', 'referral_page'\) AND expires_at IS NOT NULL/);
-  assert.deepEqual([...publicLinkIndex.EXPIRING_KINDS], ['referral_link', 'referral_page']);
+  assert.deepEqual(
+    publicLinkIndex.EXPIRING_KINDS.filter((k) => k !== 'plan_page'),
+    ['referral_link', 'referral_page']
+  );
   const down = capture(controlMig, 'down');
   const guard = String(down[0].args[0]);
   assert.match(guard, /kind = 'referral_page'[\s\S]*RAISE EXCEPTION/);

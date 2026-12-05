@@ -383,3 +383,50 @@ DELETE — reset and disable are UPDATEs). **down()** refuses while any office
 block row exists, or any consult has a case type, a note, blocks, or the
 `intro` / `education` / `wait` section on (CB-1's contract cannot read `wait`
 on); otherwise it restores CB-1's sections CHECK exactly.
+
+## The patient plan page (CB-P1, `1797000000000_tc_plan_pages`)
+
+A coordinator sends the consult to the patient from the Consult Builder; the
+patient opens a server-rendered page (`/api/webhooks/plan-page/p?t=…`) with a
+one-time code emailed to the address the plan went to. Full design:
+`docs/reports/feature-tc-plan-page.md`.
+
+**`tc_plan_pages`** — one row per SENT VERSION (it is also the link's token row).
+`page_id` (uuid PK); `office_id`, `case_id` (FK → `tc_cases(office_id,
+case_id)` ON DELETE CASCADE); `version` (1, 2, … per case; UNIQUE with office
+and case); `token_hash` and `unsubscribe_token_hash` (SHA-256 hex, UNIQUE —
+the tokens themselves are in the email only); `recipient_address`
+(lowercased; the case's email, corrected only for a typo); **`content`**
+(jsonb object — the frozen snapshot, `TcPlanPageContent` in
+`shared/tc/planPage.ts`; PHI; never presenter notes, never a gallery title);
+`consult_version`; `sent_by`, `sent_at`; `expires_at` (7–90 days after
+`sent_at`, CHECK); `revoked_by`, `revoked_at`, `revoke_reason` (`revoked` |
+`superseded`, all three or none); `first_viewed_at`, `last_viewed_at`,
+`view_count` (moved together by one statement); `locked_until`.
+
+**`tc_plan_page_codes`** — the 6-digit codes: `code_hash` (scrypt) + `salt`,
+10 minutes, `attempts` 0–5, `killed_at`, `used_at`; FK → the version's
+`token_hash`. The code email is transactional: no unsubscribe hash.
+
+**`tc_plan_page_sessions`** — `page_id` (FK, the scope: ONE version only),
+`secret_hash` + `salt`, `trusted` (always false — CHECK), at most 2 hours.
+
+**Grants.** `carein_app`: pages SELECT, INSERT, UPDATE of only the revoke,
+view and lock columns (no DELETE — a sent page is the record of what a
+patient was shown); codes SELECT, INSERT, DELETE, UPDATE of attempts /
+killed_at / used_at; sessions SELECT, INSERT, DELETE. **down()** refuses while
+any version exists.
+
+**Control plane (`1790100000000_tc_plan_page_control`).** `public_link_index.kind`
+gains `plan_page` (must expire); `office_setting.setting_key` gains
+`tc_plan_page_enabled` (per office, default OFF). down() refuses while a
+`plan_page` link was issued or any office has the switch ON.
+
+**Audit.** Coordinator side: `tc_plan_page` (READ status, CREATE send — ERROR
+with `prior_state` `email_not_accepted` when ACS refused and the send rolled
+back — UPDATE revoke), `tc_plan_page.preview` (READ, resource = case),
+`tc_plan_page.superseded` (UPDATE), `tc_plan_page.unsubscribe_link`. Public
+side: `tc_plan.page_view`, `.page_code_prompt`, `.page_code_request`,
+`.page_verify`, `.page_image_view`, `.page_signout`, `.page_throttled`, as
+`system:plan-page` (unverified) or `system:plan-page-viewer` (verified) —
+never the patient's address. Ids and slugs only.

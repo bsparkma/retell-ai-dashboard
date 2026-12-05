@@ -42,6 +42,7 @@ async function bootstrap() {
   const emailWebhooksRouter = require('./routes/emailWebhooks');
   const referralLinkWebhooksRouter = require('./routes/referralLinkWebhooks');
   const referralPageWebhooksRouter = require('./routes/referralPageWebhooks');
+  const planPageWebhooksRouter = require('./routes/planPageWebhooks');
   const liveCallsRouter = require('./routes/liveCalls');
   const adminRouter = require('./routes/admin');
   const mangoRouter = require('./routes/mango');
@@ -317,6 +318,14 @@ async function bootstrap() {
   // went to, carries its OWN rate limiter and session cookie, audits every hit,
   // and answers the neutral page for every dead token or switched-off office.
   app.use('/api/webhooks/referral-page', referralPageWebhooksRouter);
+  // CB-P1: the patient's treatment plan page ("View your plan securely"). Same
+  // placement and reasoning as the secure referral page: a patient's browser
+  // carries no user identity, so no module guard; its token names its tenant
+  // (public_link_index kind 'plan_page', no legacy fallback), it emails a
+  // one-time code to the address the plan went to, carries its OWN rate
+  // limiter and session cookie, audits every hit, and answers one calm page
+  // for every dead, revoked or switched-off link.
+  app.use('/api/webhooks/plan-page', planPageWebhooksRouter);
   app.use('/api/webhooks', webhooksRouter);
   app.use('/api/live-calls', voiceModule, voiceSurface, liveCallsRouter);
   // OB-1: the /admin hub's read-only "Practice setup" card. The hub's own gate

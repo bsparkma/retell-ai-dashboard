@@ -132,7 +132,7 @@ var require_util = __commonJS({
     exports2.getElementAtPath = getElementAtPath;
     exports2.promiseAllObject = promiseAllObject;
     exports2.randomString = randomString;
-    exports2.esc = esc;
+    exports2.esc = esc2;
     exports2.isObject = isObject;
     exports2.isPlainObject = isPlainObject;
     exports2.shallowClone = shallowClone;
@@ -295,7 +295,7 @@ var require_util = __commonJS({
       }
       return str2;
     }
-    function esc(str2) {
+    function esc2(str2) {
       return JSON.stringify(str2);
     }
     exports2.captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {
@@ -14813,10 +14813,10 @@ var require_zod = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.z = void 0;
-    var z23 = __importStar(require_external());
-    exports2.z = z23;
+    var z24 = __importStar(require_external());
+    exports2.z = z24;
     __exportStar(require_external(), exports2);
-    exports2.default = z23;
+    exports2.default = z24;
   }
 });
 
@@ -15023,6 +15023,18 @@ __export(contract_entry_exports, {
   OPPORTUNITIES_WINDOW_MIN_MONTHS: () => OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent: () => OdTextConsent,
   OfficeId: () => OfficeId,
+  PLAN_PAGE_CSS: () => PLAN_PAGE_CSS,
+  PLAN_PAGE_ESTIMATE_NOTE: () => PLAN_PAGE_ESTIMATE_NOTE,
+  PLAN_PAGE_EXPIRY_CHOICES: () => PLAN_PAGE_EXPIRY_CHOICES,
+  PLAN_PAGE_EXPIRY_DAYS_DEFAULT: () => PLAN_PAGE_EXPIRY_DAYS_DEFAULT,
+  PLAN_PAGE_EXPIRY_DAYS_MAX: () => PLAN_PAGE_EXPIRY_DAYS_MAX,
+  PLAN_PAGE_EXPIRY_DAYS_MIN: () => PLAN_PAGE_EXPIRY_DAYS_MIN,
+  PLAN_PAGE_HISTORY_MAX: () => PLAN_PAGE_HISTORY_MAX,
+  PLAN_PAGE_PRESENTS_FROM: () => PLAN_PAGE_PRESENTS_FROM,
+  PLAN_PAGE_PUBLIC_PATH: () => PLAN_PAGE_PUBLIC_PATH,
+  PLAN_PAGE_REVOKE_REASONS: () => PLAN_PAGE_REVOKE_REASONS,
+  PLAN_PAGE_STATES: () => PLAN_PAGE_STATES,
+  PLAN_PAGE_VIDEO_NOTE: () => PLAN_PAGE_VIDEO_NOTE,
   PRIMARY_OFFSET: () => PRIMARY_OFFSET,
   PRINT_BLANK: () => PRINT_BLANK,
   PRINT_FONT_FACES: () => PRINT_FONT_FACES,
@@ -15039,6 +15051,8 @@ __export(contract_entry_exports, {
   PRINT_TEMPLATE_TYPE_KEYS: () => PRINT_TEMPLATE_TYPE_KEYS,
   PatientInterestLevel: () => PatientInterestLevel,
   PerioStatus: () => PerioStatus,
+  PlanPageRevokeReason: () => PlanPageRevokeReason,
+  PlanPageState: () => PlanPageState,
   PreauthEventType: () => PreauthEventType,
   PreauthStatus: () => PreauthStatus,
   PreauthType: () => PreauthType,
@@ -15116,6 +15130,8 @@ __export(contract_entry_exports, {
   TC_INTAKE_KIND_LABELS: () => TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS: () => TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS: () => TC_NOTIFICATION_LEVEL_LABELS,
+  TC_PLAN_PAGE_ERROR: () => TC_PLAN_PAGE_ERROR,
+  TC_PLAN_PAGE_ERROR_CODES: () => TC_PLAN_PAGE_ERROR_CODES,
   TC_PROVIDER_NAME_MAX: () => TC_PROVIDER_NAME_MAX,
   TC_PROVIDER_SUFFIX_MAX: () => TC_PROVIDER_SUFFIX_MAX,
   TC_REFERRAL_ALL_EVENT_VERBS: () => TC_REFERRAL_ALL_EVENT_VERBS,
@@ -15248,6 +15264,11 @@ __export(contract_entry_exports, {
   TcNotificationSource: () => TcNotificationSource,
   TcNurtureEnrollment: () => TcNurtureEnrollment,
   TcObjection: () => TcObjection,
+  TcPlanPageContent: () => TcPlanPageContent,
+  TcPlanPagePreviewRequest: () => TcPlanPagePreviewRequest,
+  TcPlanPageSendRequest: () => TcPlanPageSendRequest,
+  TcPlanPageStatus: () => TcPlanPageStatus,
+  TcPlanPageSummary: () => TcPlanPageSummary,
   TcPreauthCase: () => TcPreauthCase,
   TcPreauthStartCaseRequest: () => TcPreauthStartCaseRequest,
   TcProviderEntry: () => TcProviderEntry,
@@ -15323,14 +15344,18 @@ __export(contract_entry_exports, {
   Urgency: () => Urgency,
   Uuid: () => Uuid,
   VoiceHandoffDetail: () => VoiceHandoffDetail,
-  ZodError: () => import_zod22.ZodError,
+  ZodError: () => import_zod23.ZodError,
   addBusinessDays: () => addBusinessDays,
   allPresetViolations: () => allPresetViolations,
+  amortizeMonthlyCents: () => amortizeMonthlyCents,
   appointmentWhenLabel: () => appointmentWhenLabel,
   assertPresetsWithinCaps: () => assertPresetsWithinCaps,
   attachmentProblem: () => attachmentProblem,
+  buildPlanPageContent: () => buildPlanPageContent,
   caseFromRows: () => caseFromRows,
+  casePatientPortionCents: () => casePatientPortionCents,
   caseToRows: () => caseToRows,
+  cashDiscountCents: () => cashDiscountCents,
   checkoutCollectKey: () => checkoutCollectKey,
   checkoutHasHygieneData: () => checkoutHasHygieneData,
   checkoutItemKey: () => checkoutItemKey,
@@ -15363,6 +15388,7 @@ __export(contract_entry_exports, {
   fillNurtureCopy: () => fillNurtureCopy,
   fillPlaceholders: () => fillPlaceholders,
   fillReferralTemplate: () => fillReferralTemplate,
+  financingOptionsCents: () => financingOptionsCents,
   galleryToRow: () => galleryToRow,
   holdingLast: () => holdingLast,
   htmlToPlainText: () => htmlToPlainText,
@@ -15381,6 +15407,7 @@ __export(contract_entry_exports, {
   isPrintTemplateType: () => isPrintTemplateType,
   isReferralTemplateKind: () => isReferralTemplateKind,
   isVoiceHandoffDetail: () => isVoiceHandoffDetail,
+  itemPatientText: () => itemPatientText,
   keepAskedFor: () => keepAskedFor,
   layoutPrintDocument: () => layoutPrintDocument,
   libraryTemplateId: () => libraryTemplateId,
@@ -15400,7 +15427,18 @@ __export(contract_entry_exports, {
   paragraphsOf: () => paragraphsOf,
   parseLibraryTemplateId: () => parseLibraryTemplateId,
   pickNextTouch: () => pickNextTouch,
+  pickPresentationOptions: () => pickPresentationOptions,
   plainTextProblem: () => plainTextProblem,
+  planPageContentHash: () => planPageContentHash,
+  planPageDate: () => planPageDate,
+  planPageEscape: () => planPageEscape,
+  planPageExpiresAt: () => planPageExpiresAt,
+  planPageMoney: () => planPageMoney,
+  planPageMonthly: () => planPageMonthly,
+  planPageRecipientEdited: () => planPageRecipientEdited,
+  planPageRefusalSlug: () => planPageRefusalSlug,
+  planPageShell: () => planPageShell,
+  planPageStateOf: () => planPageStateOf,
   preauthToRow: () => preauthToRow,
   presetViolations: () => presetViolations,
   primaryToNumber: () => primaryToNumber,
@@ -15443,6 +15481,7 @@ __export(contract_entry_exports, {
   referralViewedDate: () => referralViewedDate,
   relativeLuminance: () => relativeLuminance,
   renderEmail: () => renderEmail,
+  renderPlanPageDocument: () => renderPlanPageDocument,
   resolveNotificationLevel: () => resolveNotificationLevel,
   safeUrl: () => safeUrl,
   samplePrintValues: () => samplePrintValues,
@@ -15472,7 +15511,7 @@ __export(contract_entry_exports, {
   videoUrlProblem: () => videoUrlProblem,
   wrapToChars: () => wrapToChars,
   wrapToWidth: () => wrapToWidth,
-  z: () => import_zod22.z
+  z: () => import_zod23.z
 });
 module.exports = __toCommonJS(contract_entry_exports);
 
@@ -15921,11 +15960,11 @@ var Body = import_zod5.z.string().max(CONSULT_BLOCK_BODY_MAX, `Wording: up to ${
   }
   const p = plainTextProblem(s);
   if (p) ctx.addIssue({ code: "custom", message: `Wording: ${p}` });
-  const paragraphs2 = paragraphsOf(s);
-  if (paragraphs2.length > CONSULT_BLOCK_PARAGRAPHS_MAX) {
+  const paragraphs3 = paragraphsOf(s);
+  if (paragraphs3.length > CONSULT_BLOCK_PARAGRAPHS_MAX) {
     ctx.addIssue({ code: "custom", message: `Wording: up to ${CONSULT_BLOCK_PARAGRAPHS_MAX} short paragraphs` });
   }
-  if (paragraphs2.some((x) => x.length > CONSULT_BLOCK_PARAGRAPH_MAX)) {
+  if (paragraphs3.some((x) => x.length > CONSULT_BLOCK_PARAGRAPH_MAX)) {
     ctx.addIssue({ code: "custom", message: `Wording: each paragraph up to ${CONSULT_BLOCK_PARAGRAPH_MAX} characters` });
   }
 });
@@ -18098,8 +18137,14 @@ function actionRow(a) {
   const link = `<a href="${escapeHtml(a.href)}" style="display:inline-block;background-color:#0f172a;color:#ffffff;padding:12px 28px;border-radius:8px;font-size:15px;font-weight:600;text-align:center;text-decoration:none">${escapeHtml(a.label)}</a>`;
   return row(link, "#ffffff", "8px 32px", "text-align:left");
 }
+function isCodeAudience(f) {
+  return f.audience === "code_request" || f.audience === "plan_code_request";
+}
 function footerReason(f, name) {
   if (!name) return "";
+  if (f.audience === "plan_code_request") {
+    return `You are receiving this because a code was requested to open a treatment plan from ${name}. If that was not you, you can ignore this email.`;
+  }
   if (f.audience === "code_request") {
     return `You are receiving this because a code was requested to open a referral from ${name}. If that was not you, you can ignore this email.`;
   }
@@ -18111,7 +18156,7 @@ function systemFooterHtml(f) {
   const link = f.unsubscribeUrl ? safeUrl(f.unsubscribeUrl) : null;
   const unsub = link ? `<a href="${escapeHtml(link)}" style="color:#475569;text-decoration:underline">Unsubscribe from these emails</a>` : `<span style="color:#475569;text-decoration:underline">Unsubscribe from these emails</span>`;
   const reason = footerReason(f, name);
-  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + (f.audience === "code_request" ? "" : `<div style="margin-top:8px">${unsub}</div>`) + `</td></tr>`;
+  return `<tr><td style="padding:20px 32px;color:#64748b;font-size:12px;line-height:1.6;text-align:center;font-family:${FONT}">` + (reason ? `<div>${escapeHtml(reason)}</div>` : "") + contact.map((c) => `<div>${lines(c)}</div>`).join("") + (isCodeAudience(f) ? "" : `<div style="margin-top:8px">${unsub}</div>`) + `</td></tr>`;
 }
 function systemFooterText(f) {
   const name = str(f.practiceName, "", 200).trim();
@@ -18119,7 +18164,7 @@ function systemFooterText(f) {
     footerReason(f, name),
     str(f.practiceAddress, "", 400).trim(),
     str(f.practicePhone, "", 60).trim(),
-    f.audience === "code_request" ? "" : f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
+    isCodeAudience(f) ? "" : f.unsubscribeUrl ? `Unsubscribe: ${f.unsubscribeUrl}` : "Unsubscribe: (link added when sent)"
   ];
   return parts.filter(Boolean).join("\n");
 }
@@ -22417,7 +22462,7 @@ function fillPlaceholders(text, values) {
 }
 function composePrintDocument(t, values) {
   const body = fillPlaceholders(t.body.replace(/\r\n?/g, "\n"), values);
-  const paragraphs2 = body.split(/\n\s*\n/).map((p) => p.split("\n").map((l) => l.trimEnd())).filter((lines2) => lines2.some((l) => l.trim() !== ""));
+  const paragraphs3 = body.split(/\n\s*\n/).map((p) => p.split("\n").map((l) => l.trimEnd())).filter((lines2) => lines2.some((l) => l.trim() !== ""));
   const signature = fillPlaceholders(t.signatureLine, values).trim();
   return {
     letterhead: {
@@ -22426,7 +22471,7 @@ function composePrintDocument(t, values) {
       phone: t.letterheadPhone.trim()
     },
     heading: t.heading.trim(),
-    paragraphs: paragraphs2,
+    paragraphs: paragraphs3,
     signatureLine: signature === "" ? null : signature
   };
 }
@@ -22671,8 +22716,509 @@ var NextTouchInput = import_zod21.z.object({
 }).strict();
 var NEXT_TOUCH_REQUIRED = "NEXT_TOUCH_REQUIRED";
 
+// shared/tc/planMoney.ts
+function amortizeMonthlyCents(principalCents, aprPct, months) {
+  if (months <= 0 || principalCents <= 0) return 0;
+  const r = aprPct / 100 / 12;
+  if (r === 0) return Math.round(principalCents / months);
+  const p = Math.round(principalCents);
+  const m = p * (r * Math.pow(1 + r, months)) / (Math.pow(1 + r, months) - 1);
+  return Math.round(m);
+}
+function effectiveApr(provider, isPromo, settings) {
+  const override = settings?.providerOverrides[provider.key];
+  if (isPromo) {
+    if (override && !override.promoEnabled) return override.regularApr;
+    return override?.promoApr ?? provider.promoApr;
+  }
+  return override?.regularApr ?? provider.regularApr;
+}
+function providerEnabled(provider, settings) {
+  if (!provider.enabled) return false;
+  if (settings && provider.key in settings.enabledProviders) {
+    return settings.enabledProviders[provider.key] === true;
+  }
+  return true;
+}
+function financingOptionsCents(patientPortionCents, providers, settings) {
+  const options = [];
+  for (const p of providers) {
+    if (!providerEnabled(p, settings)) continue;
+    const promoDisabled = settings?.providerOverrides[p.key]?.promoEnabled === false;
+    const seen = /* @__PURE__ */ new Set();
+    const push = (months, isPromo) => {
+      if (months <= 0 || seen.has(months)) return;
+      seen.add(months);
+      const apr = effectiveApr(p, isPromo, settings);
+      const monthlyCents = amortizeMonthlyCents(patientPortionCents, apr, months);
+      const totalCents = monthlyCents * months;
+      options.push({
+        providerKey: p.key,
+        providerLabel: p.label,
+        months,
+        apr,
+        isPromo,
+        monthlyCents,
+        totalCents,
+        interestCents: Math.max(0, totalCents - Math.round(patientPortionCents)),
+        eligible: patientPortionCents >= p.minAmountCents,
+        minAmountCents: p.minAmountCents
+      });
+    };
+    if (!promoDisabled) for (const months of p.promoTerms) push(months, true);
+    for (const months of p.terms) push(months, false);
+  }
+  return options;
+}
+function cashDiscountCents(patientPortionCents, config) {
+  const rounded = Math.round(patientPortionCents);
+  if (!config?.cashDiscountEnabled) {
+    return { enabled: false, percent: 0, discountedCents: rounded, savingsCents: 0 };
+  }
+  const savingsCents = Math.round(rounded * config.cashDiscountPercent / 100);
+  return {
+    enabled: true,
+    percent: config.cashDiscountPercent,
+    discountedCents: rounded - savingsCents,
+    savingsCents
+  };
+}
+function casePatientPortionCents(c) {
+  const itemized = c.phases.reduce(
+    (sum, p) => sum + p.items.reduce((s, i) => s + i.patientPortionCents, 0),
+    0
+  );
+  return itemized > 0 ? itemized : c.caseValueCents;
+}
+function pickPresentationOptions(options) {
+  return options.filter((o) => o.eligible && o.monthlyCents > 0).sort((a, b) => {
+    if (a.isPromo !== b.isPromo) return a.isPromo ? -1 : 1;
+    return a.monthlyCents - b.monthlyCents;
+  }).slice(0, 4);
+}
+function itemPatientText(item) {
+  const desc = item.patientDescription.trim();
+  return desc || item.procedureName;
+}
+
+// shared/tc/planPage.ts
+var import_zod22 = __toESM(require_zod(), 1);
+var PLAN_PAGE_EXPIRY_DAYS_DEFAULT = 30;
+var PLAN_PAGE_EXPIRY_DAYS_MIN = 7;
+var PLAN_PAGE_EXPIRY_DAYS_MAX = 90;
+var PLAN_PAGE_EXPIRY_CHOICES = [7, 14, 30, 60, 90];
+var PLAN_PAGE_HISTORY_MAX = 10;
+var PLAN_PAGE_PUBLIC_PATH = "/api/webhooks/plan-page";
+var PLAN_PAGE_ESTIMATE_NOTE = "These figures are estimates, not a guarantee of insurance payment. Your insurance decides what it pays.";
+var PLAN_PAGE_VIDEO_NOTE = "The video opens on {host}, outside this page.";
+var PLAN_PAGE_PRESENTS_FROM = ["hygiene_review", "diagnosed", "pending_tc", "pending_pt"];
+var PLAN_PAGE_STATES = ["live", "expired", "revoked", "superseded"];
+var PlanPageState = import_zod22.z.enum(PLAN_PAGE_STATES);
+var PLAN_PAGE_REVOKE_REASONS = ["revoked", "superseded"];
+var PlanPageRevokeReason = import_zod22.z.enum(PLAN_PAGE_REVOKE_REASONS);
+var TC_PLAN_PAGE_ERROR_CODES = [
+  "PLAN_PAGE_DISABLED",
+  // 409 — the office's tc_plan_page_enabled switch is off
+  "PLAN_PAGE_NO_CONSULT",
+  // 400 — the consult was never saved
+  "PLAN_PAGE_CONSULT_CHANGED",
+  // 409 — the consult was saved since the panel loaded it (preview again)
+  "PLAN_PAGE_BLOCK_UNUSABLE",
+  // 400 — a chosen content block is no longer usable
+  "PLAN_PAGE_GALLERY_UNUSABLE",
+  // 400 — a picked gallery case is no longer presentable
+  "PLAN_PAGE_UNPRICED_ITEM",
+  // 400 — the plan has an item with no fee
+  "PLAN_PAGE_FINANCING_UNAVAILABLE",
+  // 400 — a chosen monthly option is no longer offered
+  "PLAN_PAGE_NO_EMAIL",
+  // 400 — no usable patient email address
+  "PLAN_PAGE_EMAIL_OPTED_OUT",
+  // 409 — the address unsubscribed from the office's email
+  "PLAN_PAGE_EMAIL_UNAVAILABLE",
+  // 503 — email cannot go out from this office right now
+  "PLAN_PAGE_EMAIL_FAILED",
+  // 502 — the email service did not take it; nothing was saved
+  // CB-P1 fix round 1:
+  "RECIPIENT_CONFIRM_REQUIRED",
+  // 409 — the address differs from the case's; confirm it (confirmRecipient: true)
+  "PLAN_CHANGED_SINCE_PREVIEW"
+  // 409 — what a send would freeze is not what was previewed; preview again
+];
+var TC_PLAN_PAGE_ERROR = {
+  PLAN_PAGE_DISABLED: "PLAN_PAGE_DISABLED",
+  PLAN_PAGE_NO_CONSULT: "PLAN_PAGE_NO_CONSULT",
+  PLAN_PAGE_CONSULT_CHANGED: "PLAN_PAGE_CONSULT_CHANGED",
+  PLAN_PAGE_BLOCK_UNUSABLE: "PLAN_PAGE_BLOCK_UNUSABLE",
+  PLAN_PAGE_GALLERY_UNUSABLE: "PLAN_PAGE_GALLERY_UNUSABLE",
+  PLAN_PAGE_UNPRICED_ITEM: "PLAN_PAGE_UNPRICED_ITEM",
+  PLAN_PAGE_FINANCING_UNAVAILABLE: "PLAN_PAGE_FINANCING_UNAVAILABLE",
+  PLAN_PAGE_NO_EMAIL: "PLAN_PAGE_NO_EMAIL",
+  PLAN_PAGE_EMAIL_OPTED_OUT: "PLAN_PAGE_EMAIL_OPTED_OUT",
+  PLAN_PAGE_EMAIL_UNAVAILABLE: "PLAN_PAGE_EMAIL_UNAVAILABLE",
+  PLAN_PAGE_EMAIL_FAILED: "PLAN_PAGE_EMAIL_FAILED",
+  RECIPIENT_CONFIRM_REQUIRED: "RECIPIENT_CONFIRM_REQUIRED",
+  PLAN_CHANGED_SINCE_PREVIEW: "PLAN_CHANGED_SINCE_PREVIEW"
+};
+function planPageRefusalSlug(code) {
+  return code.toLowerCase().replace(/^plan_page_/, "");
+}
+var Text = (max) => import_zod22.z.string().max(max);
+var NonNegInt = import_zod22.z.number().int().min(0);
+var Iso = import_zod22.z.string().datetime({ offset: true });
+var Uuid2 = import_zod22.z.string().uuid();
+var PlanTextBlock = import_zod22.z.object({
+  title: Text(200),
+  paragraphs: import_zod22.z.array(Text(1200)).max(8)
+}).strict();
+var PlanVideo = import_zod22.z.object({
+  url: Text(300).refine((u) => videoUrlProblem(u) === null, "Not an allowed video link"),
+  host: Text(60)
+}).strict();
+var PlanWaitBlock = import_zod22.z.object({
+  condition: Text(100),
+  stages: import_zod22.z.array(import_zod22.z.object({ label: Text(60), sentence: Text(300) }).strict()).max(4),
+  note: Text(400)
+}).strict();
+var PlanLine = import_zod22.z.object({
+  text: Text(2e3),
+  tooth: Text(60),
+  feeCents: NonNegInt,
+  insuranceEstCents: NonNegInt,
+  patientPortionCents: NonNegInt
+}).strict();
+var PlanOption = import_zod22.z.object({
+  providerLabel: Text(80),
+  months: import_zod22.z.number().int().min(1).max(120),
+  apr: import_zod22.z.number().min(0).max(100),
+  isPromo: import_zod22.z.boolean(),
+  monthlyCents: NonNegInt
+}).strict();
+var TcPlanPageContent = import_zod22.z.object({
+  schemaVersion: import_zod22.z.literal(1),
+  office: import_zod22.z.object({ name: Text(200), phone: Text(60).nullable() }).strict(),
+  personalNote: Text(CONSULT_PERSONAL_NOTE_MAX),
+  welcome: PlanTextBlock.nullable(),
+  education: PlanTextBlock.extend({ video: PlanVideo.nullable() }).strict().nullable(),
+  plan: import_zod22.z.object({
+    phases: import_zod22.z.array(import_zod22.z.object({ name: Text(200), lines: import_zod22.z.array(PlanLine).max(100) }).strict()).max(50),
+    totals: import_zod22.z.object({ feeCents: NonNegInt, insuranceEstCents: NonNegInt, patientPortionCents: NonNegInt }).strict()
+  }).strict().nullable(),
+  investment: import_zod22.z.object({
+    patientPortionCents: NonNegInt,
+    options: import_zod22.z.array(PlanOption).max(CONSULT_FINANCING_MAX),
+    payInFull: import_zod22.z.object({ cents: NonNegInt, savingsCents: NonNegInt, discountPercent: import_zod22.z.number().min(0).max(100) }).strict().nullable()
+  }).strict().nullable(),
+  ifWeWait: import_zod22.z.array(PlanWaitBlock).max(CONSULT_BLOCKS_MAX),
+  gallery: import_zod22.z.array(import_zod22.z.object({ galleryId: Uuid2, category: Text(200), description: Text(4e3) }).strict()).max(CONSULT_GALLERY_PICKS_MAX),
+  nextSteps: import_zod22.z.object({ block: PlanTextBlock.nullable(), line: Text(CONSULT_NEXT_STEP_MAX) }).strict().nullable(),
+  /** The estimate (and the link) is valid until this instant. */
+  expiresAt: Iso
+}).strict();
+function refuse2(code, error) {
+  return { ok: false, code, error };
+}
+function videoOf(raw) {
+  if (!raw || videoUrlProblem(raw) !== null) return null;
+  let host;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!CONSULT_VIDEO_HOSTS.includes(host)) return null;
+  return { url: raw, host: host.includes("vimeo") ? "Vimeo" : "YouTube" };
+}
+function buildPlanPageContent(input) {
+  const consult = input.consult;
+  if (!consult || consult.version < 1) {
+    return refuse2("PLAN_PAGE_NO_CONSULT", "Save the consult in the builder before sending it to the patient.");
+  }
+  const on = new Set(consult.sectionsOn);
+  const byKey = new Map(input.library.map((b) => [b.key, b]));
+  const chosen = [];
+  for (const key of consult.blocks) {
+    const b = byKey.get(key);
+    const fits = b && consult.caseType ? consultBlockFits(b, consult.caseType) : false;
+    if (!b || !b.usable || !b.content || !fits) {
+      return refuse2(
+        "PLAN_PAGE_BLOCK_UNUSABLE",
+        "A content block in this consult can no longer be used (its wording is not approved, it was disabled, or it does not fit the case type). Open the builder, swap or remove it, then send."
+      );
+    }
+    chosen.push(b);
+  }
+  const blocksOf = (kind) => chosen.filter((b) => b.kind === kind);
+  const textBlock = (b) => {
+    if (!b || !b.content || b.content.kind === "if_we_wait") return null;
+    return { title: b.content.title, paragraphs: paragraphsOf(b.content.body) };
+  };
+  const phases = input.tcCase.phases;
+  const showsMoney = on.has("plan") || on.has("investment");
+  if (showsMoney && phases.some((p) => p.items.some((i) => i.feeCents === 0))) {
+    return refuse2(
+      "PLAN_PAGE_UNPRICED_ITEM",
+      "The plan has a procedure with no fee. Price every procedure on the case (or switch off Your plan and Your investment), then send."
+    );
+  }
+  let gallery = [];
+  if (on.has("patients_like_you")) {
+    const found = new Map(input.gallery.map((g) => [g.galleryId, g]));
+    for (const id of consult.galleryPicks) {
+      const g = found.get(id);
+      if (!g || !g.presentable) {
+        return refuse2(
+          "PLAN_PAGE_GALLERY_UNUSABLE",
+          "A picked before-and-after case can no longer be shown (consent was removed, or it was deleted). Open Patients like you, remove it, then send."
+        );
+      }
+    }
+    gallery = consult.galleryPicks.map((id) => {
+      const g = found.get(id);
+      return { galleryId: id, category: g.category, description: g.description };
+    });
+  }
+  let investment = null;
+  if (on.has("investment")) {
+    const portion = casePatientPortionCents(input.tcCase);
+    const all = financingOptionsCents(portion, input.financing.providers, input.financing.settings);
+    const options = [];
+    for (const c of consult.financingChoices) {
+      const o = all.find((x) => x.providerKey === c.providerKey && x.months === c.termMonths);
+      if (!o || !o.eligible || o.monthlyCents <= 0) {
+        return refuse2(
+          "PLAN_PAGE_FINANCING_UNAVAILABLE",
+          "A chosen monthly option is no longer offered for this amount. Open Your investment, choose again, then send."
+        );
+      }
+      options.push({
+        providerLabel: o.providerLabel,
+        months: o.months,
+        apr: o.apr,
+        isPromo: o.isPromo,
+        monthlyCents: o.monthlyCents
+      });
+    }
+    options.sort((a, b) => a.isPromo !== b.isPromo ? a.isPromo ? -1 : 1 : a.monthlyCents - b.monthlyCents);
+    const cash = cashDiscountCents(portion, input.financing.config);
+    investment = {
+      patientPortionCents: Math.max(0, Math.round(portion)),
+      options,
+      payInFull: consult.showPayInFull ? { cents: cash.discountedCents, savingsCents: cash.savingsCents, discountPercent: cash.percent } : null
+    };
+  }
+  let plan = null;
+  if (on.has("plan")) {
+    const outPhases = phases.filter((p) => p.items.length > 0).map((p) => ({
+      name: p.name,
+      lines: p.items.map((i) => ({
+        text: itemPatientText(i),
+        tooth: i.tooth,
+        feeCents: i.feeCents,
+        insuranceEstCents: i.insuranceEstCents,
+        patientPortionCents: i.patientPortionCents
+      }))
+    }));
+    const sum = (f) => outPhases.reduce((s, p) => s + p.lines.reduce((t, l) => t + f(l), 0), 0);
+    plan = {
+      phases: outPhases,
+      totals: {
+        feeCents: sum((l) => l.feeCents),
+        insuranceEstCents: sum((l) => l.insuranceEstCents),
+        patientPortionCents: sum((l) => l.patientPortionCents)
+      }
+    };
+  }
+  const edu2 = blocksOf("education")[0];
+  const education = on.has("education") && edu2 && edu2.content && edu2.content.kind === "education" ? {
+    title: edu2.content.title,
+    paragraphs: paragraphsOf(edu2.content.body),
+    video: videoOf(edu2.content.videoUrl)
+  } : null;
+  const ifWeWait = on.has("wait") ? blocksOf("if_we_wait").flatMap(
+    (b) => b.content && b.content.kind === "if_we_wait" ? [
+      {
+        condition: b.content.condition,
+        stages: b.content.stages.map((s) => ({ label: s.label, sentence: s.sentence })),
+        note: CONSULT_IF_WE_WAIT_NOTE
+      }
+    ] : []
+  ) : [];
+  const nextBlock = on.has("next_step") ? textBlock(blocksOf("next_steps")[0]) : null;
+  const nextLine = on.has("next_step") ? consult.nextStep.trim() : "";
+  const content = {
+    schemaVersion: 1,
+    office: { name: input.office.name, phone: input.office.phone },
+    personalNote: consult.personalNote.trim(),
+    welcome: on.has("intro") ? textBlock(blocksOf("intro")[0]) : null,
+    education,
+    plan,
+    investment,
+    ifWeWait,
+    gallery,
+    nextSteps: nextBlock || nextLine ? { block: nextBlock, line: nextLine } : null,
+    expiresAt: input.expiresAt
+  };
+  return { ok: true, content: TcPlanPageContent.parse(content) };
+}
+function planPageEscape(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+var esc = planPageEscape;
+var usdExact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+var usdWhole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+function planPageMoney(cents) {
+  return usdExact.format(Math.round(cents) / 100);
+}
+function planPageMonthly(cents) {
+  return usdWhole.format(Math.round(cents) / 100);
+}
+function planPageDate(iso) {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  return new Date(t).toLocaleDateString("en-US", {
+    timeZone: "America/Chicago",
+    month: "long",
+    day: "numeric",
+    year: "numeric"
+  });
+}
+var PLAN_PAGE_CSS = '*{box-sizing:border-box}body{margin:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#0f172a;font-size:16px;line-height:1.55;overflow-wrap:anywhere}main{max-width:640px;margin:0 auto;padding:20px 16px 40px;background:#fff;min-height:100vh}@media (min-width:680px){main{margin:32px auto;border-radius:12px;min-height:0;padding:32px}}h1{font-size:24px;line-height:1.25;margin:4px 0 16px}h2{font-size:19px;margin:0 0 10px}h3{font-size:16px;margin:16px 0 6px}p{margin:0 0 12px}section{margin:0 0 24px;padding:0 0 4px}.office{color:#475569;font-size:14px;margin:0}.note{background:#f8fafc;border-left:4px solid #0f766e;border-radius:6px;padding:12px 14px;white-space:pre-wrap}.muted{color:#475569;font-size:14px}.lines{list-style:none;padding:0;margin:0}.lines li{border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin:0 0 10px}.line-name{font-weight:600;margin:0 0 6px}.tooth{font-weight:400;color:#475569;font-size:14px}.money{display:grid;grid-template-columns:1fr auto;gap:2px 12px;font-size:14px;margin:0}.money dt{color:#475569}.money dd{margin:0;text-align:right}.money .yours{font-weight:700;color:#0f172a}.totals{border-top:2px solid #0f172a;padding-top:10px}.headline{font-size:34px;font-weight:800;line-height:1.15;margin:4px 0 4px;color:#0f766e}.options{list-style:none;padding:0;margin:8px 0 12px}.options li{border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:0 0 8px}.total{font-size:18px;font-weight:700;margin:12px 0 6px}.payfull{border:2px solid #16a34a;border-radius:8px;padding:10px 12px;margin:10px 0}.stages{padding-left:20px;margin:0 0 8px}.stages li{margin:0 0 6px}.pair{margin:0 0 18px}.imgs{display:grid;grid-template-columns:1fr 1fr;gap:8px}.imgs img,.ph{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px;background:#e2e8f0;display:block}.ph{display:flex;align-items:center;justify-content:center;color:#475569;font-size:13px;text-align:center;padding:6px}.cap{font-size:13px;color:#475569;margin:4px 0 0}.valid{border-top:1px solid #e2e8f0;padding-top:16px}a{color:#1d4ed8}label{display:block;font-size:15px;margin:0 0 6px}input[type=text]{font-size:20px;letter-spacing:4px;padding:10px;width:100%;max-width:220px;margin:0 0 14px;border:1px solid #cbd5e1;border-radius:6px}button{font-size:16px;padding:12px 20px;border:0;border-radius:8px;background:#0f172a;color:#fff;cursor:pointer;width:100%;max-width:320px}button.secondary{background:#e2e8f0;color:#0f172a}form{margin:0 0 14px}.err{color:#b91c1c}.ok{color:#166534}footer{margin-top:28px;font-size:12px;color:#64748b}';
+function planPageShell(title, inner) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title><style>${PLAN_PAGE_CSS}</style></head><body><main>${inner}</main></body></html>`;
+}
+function paragraphs2(list) {
+  return list.map((p) => `<p>${esc(p)}</p>`).join("");
+}
+function telHref(phone) {
+  const digits = phone.replace(/[^\d+]/g, "");
+  return digits.replace(/\D/g, "").length >= 7 ? `tel:${digits}` : null;
+}
+function renderPlanPageDocument(content, { imageSrc, after = "" }) {
+  const c = content;
+  const parts = [];
+  parts.push(
+    `<header><p class="office">${esc(c.office.name)}</p><h1>Your treatment plan</h1></header>`
+  );
+  if (c.personalNote) parts.push(`<section class="note" data-section="note">${esc(c.personalNote)}</section>`);
+  if (c.welcome) {
+    parts.push(`<section data-section="welcome"><h2>${esc(c.welcome.title)}</h2>${paragraphs2(c.welcome.paragraphs)}</section>`);
+  }
+  if (c.education) {
+    const v = c.education.video;
+    parts.push(
+      `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs2(c.education.paragraphs)}` + // The schema already refuses any other link; the renderer re-checks, so
+      // it can never emit a non-allow-listed href whatever it is handed.
+      (v && videoUrlProblem(v.url) === null ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p><p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>` : "") + "</section>"
+    );
+  }
+  if (c.plan) {
+    const phases = c.plan.phases.map(
+      (p) => `<h3>${esc(p.name)}</h3><ul class="lines">` + p.lines.map(
+        (l) => `<li><p class="line-name">${esc(l.text)}${l.tooth ? ` <span class="tooth">(tooth ${esc(l.tooth)})</span>` : ""}</p><dl class="money"><dt>Fee</dt><dd>${esc(planPageMoney(l.feeCents))}</dd><dt>Insurance estimate</dt><dd>${esc(planPageMoney(l.insuranceEstCents))}</dd><dt class="yours">Your portion</dt><dd class="yours">${esc(planPageMoney(l.patientPortionCents))}</dd></dl></li>`
+      ).join("") + "</ul>"
+    ).join("");
+    const t = c.plan.totals;
+    parts.push(
+      `<section data-section="plan"><h2>Your plan</h2>` + (c.plan.phases.length ? phases : '<p class="muted">We will go over your plan together.</p>') + `<dl class="money totals"><dt>Total fees</dt><dd>${esc(planPageMoney(t.feeCents))}</dd><dt>Insurance estimate</dt><dd>${esc(planPageMoney(t.insuranceEstCents))}</dd><dt class="yours">Your portion</dt><dd class="yours">${esc(planPageMoney(t.patientPortionCents))}</dd></dl></section>`
+    );
+  }
+  if (c.investment) {
+    const inv = c.investment;
+    const [first, ...rest] = inv.options;
+    const termOf = (o) => `${o.months} months with ${o.providerLabel} \xB7 ${o.apr === 0 ? "0% interest" : `${o.apr}% APR`}`;
+    parts.push(
+      `<section data-section="investment"><h2>Your investment</h2>` + (first ? `<p class="headline">about ${esc(planPageMonthly(first.monthlyCents))}/month</p><p class="muted">${esc(termOf(first))}</p>` + (rest.length ? `<ul class="options">${rest.map((o) => `<li>about ${esc(planPageMonthly(o.monthlyCents))}/month \xB7 ${esc(termOf(o))}</li>`).join("")}</ul>` : "") : "") + `<p class="total">Total for your plan: ${esc(planPageMoney(inv.patientPortionCents))}</p>` + (inv.payInFull ? `<p class="payfull">Pay in full: <strong>${esc(planPageMoney(inv.payInFull.cents))}</strong>` + (inv.payInFull.savingsCents > 0 ? ` \xB7 you save ${esc(planPageMoney(inv.payInFull.savingsCents))}` : "") + "</p>" : "") + `<p class="muted">${esc(PLAN_PAGE_ESTIMATE_NOTE)}</p></section>`
+    );
+  }
+  if (c.ifWeWait.length) {
+    parts.push(
+      `<section data-section="wait"><h2>If we wait</h2>` + c.ifWeWait.map(
+        (w) => `<h3>${esc(w.condition)}</h3><ol class="stages">${w.stages.map((s) => `<li><strong>${esc(s.label)}.</strong> ${esc(s.sentence)}</li>`).join("")}</ol><p class="muted">${esc(w.note)}</p>`
+      ).join("") + "</section>"
+    );
+  }
+  if (c.gallery.length) {
+    const img = (id, side) => {
+      const src = imageSrc(id, side);
+      const label = side === "before" ? "Before" : "After";
+      return src ? `<img src="${esc(src)}" alt="${label}" loading="lazy">` : `<div class="ph" role="img" aria-label="${label} photo">${label} photo</div>`;
+    };
+    parts.push(
+      `<section data-section="gallery"><h2>Patients like you</h2>` + c.gallery.map(
+        (g) => `<figure class="pair"><div class="imgs">${img(g.galleryId, "before")}${img(g.galleryId, "after")}</div><figcaption class="cap">${esc([g.category, g.description].filter(Boolean).join(" \u2014 "))}</figcaption></figure>`
+      ).join("") + "</section>"
+    );
+  }
+  if (c.nextSteps) {
+    const n = c.nextSteps;
+    parts.push(
+      `<section data-section="next"><h2>Next steps</h2>` + (n.block ? `<h3>${esc(n.block.title)}</h3>${paragraphs2(n.block.paragraphs)}` : "") + (n.line ? `<p>${esc(n.line)}</p>` : "") + "</section>"
+    );
+  }
+  const tel = c.office.phone ? telHref(c.office.phone) : null;
+  parts.push(
+    `<section class="valid" data-section="valid"><p>This estimate is valid until ${esc(planPageDate(c.expiresAt))}.</p>` + (c.office.phone ? `<p>Questions? Call ${esc(c.office.name)} at ${tel ? `<a href="${esc(tel)}">${esc(c.office.phone)}</a>` : esc(c.office.phone)}.</p>` : "") + "</section>"
+  );
+  parts.push(after);
+  return planPageShell(`Your treatment plan \u2014 ${c.office.name}`, parts.join(""));
+}
+var ContentHash = import_zod22.z.string().regex(/^[0-9a-f]{64}$/, "Not a content hash");
+var TcPlanPageSendRequest = import_zod22.z.object({
+  recipient: import_zod22.z.string().trim().min(3).max(320),
+  expiryDays: import_zod22.z.number().int().min(PLAN_PAGE_EXPIRY_DAYS_MIN).max(PLAN_PAGE_EXPIRY_DAYS_MAX),
+  consultVersion: import_zod22.z.number().int().min(1),
+  previewHash: ContentHash,
+  confirmRecipient: import_zod22.z.boolean().optional()
+}).strict();
+var TcPlanPagePreviewRequest = import_zod22.z.object({
+  expiryDays: import_zod22.z.number().int().min(PLAN_PAGE_EXPIRY_DAYS_MIN).max(PLAN_PAGE_EXPIRY_DAYS_MAX),
+  consultVersion: import_zod22.z.number().int().min(1)
+}).strict();
+var TcPlanPageSummary = import_zod22.z.object({
+  pageId: Uuid2,
+  version: import_zod22.z.number().int().min(1),
+  recipient: Text(320),
+  sentAt: Iso,
+  sentBy: Text(320),
+  expiresAt: Iso,
+  revokedAt: Iso.nullable(),
+  revokedBy: Text(320).nullable(),
+  revokeReason: PlanPageRevokeReason.nullable(),
+  firstViewedAt: Iso.nullable(),
+  lastViewedAt: Iso.nullable(),
+  viewCount: NonNegInt,
+  state: PlanPageState
+}).strict();
+var TcPlanPageStatus = import_zod22.z.object({
+  enabled: import_zod22.z.boolean(),
+  pages: import_zod22.z.array(TcPlanPageSummary).max(PLAN_PAGE_HISTORY_MAX)
+}).strict();
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v;
+    return `{${Object.keys(o).filter((k) => o[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+function planPageContentHash(content) {
+  const { expiresAt: _expiresAt, ...shown } = content;
+  return sha256Hex(canonicalJson(shown));
+}
+function planPageRecipientEdited(typed, onFile) {
+  return typed.trim().toLowerCase() !== String(onFile ?? "").trim().toLowerCase();
+}
+function planPageStateOf(row2, now) {
+  if (row2.revokeReason) return row2.revokeReason;
+  return Date.parse(row2.expiresAt) > now.getTime() ? "live" : "expired";
+}
+function planPageExpiresAt(at, days) {
+  return new Date(at.getTime() + days * 24 * 60 * 60 * 1e3).toISOString();
+}
+
 // ../backend/tc/contract.entry.ts
-var import_zod22 = __toESM(require_zod());
+var import_zod23 = __toESM(require_zod());
 
 // shared/hyg/teeth.ts
 var UPPER_PRIMARY = "ABCDEFGHIJ".split("");
@@ -22905,6 +23451,18 @@ function odToothText(tooth) {
   OPPORTUNITIES_WINDOW_MIN_MONTHS,
   OdTextConsent,
   OfficeId,
+  PLAN_PAGE_CSS,
+  PLAN_PAGE_ESTIMATE_NOTE,
+  PLAN_PAGE_EXPIRY_CHOICES,
+  PLAN_PAGE_EXPIRY_DAYS_DEFAULT,
+  PLAN_PAGE_EXPIRY_DAYS_MAX,
+  PLAN_PAGE_EXPIRY_DAYS_MIN,
+  PLAN_PAGE_HISTORY_MAX,
+  PLAN_PAGE_PRESENTS_FROM,
+  PLAN_PAGE_PUBLIC_PATH,
+  PLAN_PAGE_REVOKE_REASONS,
+  PLAN_PAGE_STATES,
+  PLAN_PAGE_VIDEO_NOTE,
   PRIMARY_OFFSET,
   PRINT_BLANK,
   PRINT_FONT_FACES,
@@ -22921,6 +23479,8 @@ function odToothText(tooth) {
   PRINT_TEMPLATE_TYPE_KEYS,
   PatientInterestLevel,
   PerioStatus,
+  PlanPageRevokeReason,
+  PlanPageState,
   PreauthEventType,
   PreauthStatus,
   PreauthType,
@@ -22998,6 +23558,8 @@ function odToothText(tooth) {
   TC_INTAKE_KIND_LABELS,
   TC_NOTIFICATION_EVENT_LABELS,
   TC_NOTIFICATION_LEVEL_LABELS,
+  TC_PLAN_PAGE_ERROR,
+  TC_PLAN_PAGE_ERROR_CODES,
   TC_PROVIDER_NAME_MAX,
   TC_PROVIDER_SUFFIX_MAX,
   TC_REFERRAL_ALL_EVENT_VERBS,
@@ -23130,6 +23692,11 @@ function odToothText(tooth) {
   TcNotificationSource,
   TcNurtureEnrollment,
   TcObjection,
+  TcPlanPageContent,
+  TcPlanPagePreviewRequest,
+  TcPlanPageSendRequest,
+  TcPlanPageStatus,
+  TcPlanPageSummary,
   TcPreauthCase,
   TcPreauthStartCaseRequest,
   TcProviderEntry,
@@ -23208,11 +23775,15 @@ function odToothText(tooth) {
   ZodError,
   addBusinessDays,
   allPresetViolations,
+  amortizeMonthlyCents,
   appointmentWhenLabel,
   assertPresetsWithinCaps,
   attachmentProblem,
+  buildPlanPageContent,
   caseFromRows,
+  casePatientPortionCents,
   caseToRows,
+  cashDiscountCents,
   checkoutCollectKey,
   checkoutHasHygieneData,
   checkoutItemKey,
@@ -23245,6 +23816,7 @@ function odToothText(tooth) {
   fillNurtureCopy,
   fillPlaceholders,
   fillReferralTemplate,
+  financingOptionsCents,
   galleryToRow,
   holdingLast,
   htmlToPlainText,
@@ -23263,6 +23835,7 @@ function odToothText(tooth) {
   isPrintTemplateType,
   isReferralTemplateKind,
   isVoiceHandoffDetail,
+  itemPatientText,
   keepAskedFor,
   layoutPrintDocument,
   libraryTemplateId,
@@ -23282,7 +23855,18 @@ function odToothText(tooth) {
   paragraphsOf,
   parseLibraryTemplateId,
   pickNextTouch,
+  pickPresentationOptions,
   plainTextProblem,
+  planPageContentHash,
+  planPageDate,
+  planPageEscape,
+  planPageExpiresAt,
+  planPageMoney,
+  planPageMonthly,
+  planPageRecipientEdited,
+  planPageRefusalSlug,
+  planPageShell,
+  planPageStateOf,
   preauthToRow,
   presetViolations,
   primaryToNumber,
@@ -23325,6 +23909,7 @@ function odToothText(tooth) {
   referralViewedDate,
   relativeLuminance,
   renderEmail,
+  renderPlanPageDocument,
   resolveNotificationLevel,
   safeUrl,
   samplePrintValues,
