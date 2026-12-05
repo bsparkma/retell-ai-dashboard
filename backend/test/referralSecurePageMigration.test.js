@@ -127,7 +127,7 @@ test('control: the office_setting key CHECK names officeSettingKeys; the index k
   const [kind] = checks(up, 'public_link_index_kind_check');
   // CB-P1 (disclosed edit): 1790100000000 adds 'plan_page' after this
   // migration, so THIS literal is the live KINDS minus that one kind
-  // (planPageControlMigration.test.js pins the newest literal == all of them).
+  // (test/planPageMigrations.test.js pins the newest literal == all of them).
   assert.deepEqual(inList(kind), publicLinkIndex.KINDS.filter((k) => k !== 'plan_page'));
   const [expiry] = checks(up, 'public_link_index_expiry_check');
   assert.match(expiry, /kind IN \('referral_link', 'referral_page'\) AND expires_at IS NOT NULL/);
