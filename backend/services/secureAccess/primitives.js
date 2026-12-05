@@ -114,7 +114,7 @@ function csrfFor(label, secret) {
  * @param {string} presented @param {string} expected
  */
 function csrfMatches(presented, expected) {
-  if (!presented) return false;
+  if (typeof presented !== 'string' || !presented) return false;
   const x = Buffer.from(presented, 'utf8');
   const y = Buffer.from(expected, 'utf8');
   return x.length === y.length && crypto.timingSafeEqual(x, y);
