@@ -24,7 +24,7 @@
  * emits a script.
  */
 import { z } from "zod";
-import { OPEN_CASE_STATUSES } from "./contract";
+import { OPEN_CASE_STATUSES, TERMINAL_CASE_STATUSES } from "./contract";
 import { plainTextProblem, sha256Hex } from "./consultContent";
 import {
   PLAN_ACCEPT_TIMES,
@@ -66,12 +66,29 @@ export const PLAN_ACCEPT_DRAFT_CONSENT =
 
 /**
  * The case statuses an acceptance MOVES to Accepted from: the open working
- * statuses (contract OPEN_CASE_STATUSES), including nurture — a long-tail case
- * whose patient says yes is exactly the outcome. A terminal status (accepted,
- * partially_accepted, scheduled, started, completed) or lost is never moved:
- * the acceptance is still recorded, and the TC sees that it did not move.
+ * statuses, including nurture and considering — a patient who says yes is
+ * exactly the outcome (PM interim ruling, fix round 1, awaiting Beau).
+ * NOT financing_pending: the acceptance is recorded, the status is kept
+ * (financing is still open) and the follow-up says so. A terminal status
+ * (accepted, partially_accepted, scheduled, started, completed) or lost is
+ * never moved either: the acceptance is still recorded.
  */
-export const PLAN_ACCEPT_MOVES_FROM = OPEN_CASE_STATUSES;
+export const PLAN_ACCEPT_MOVES_FROM = [
+  "hygiene_review",
+  "diagnosed",
+  "pending_tc",
+  "pending_pt",
+  "presented",
+  "considering",
+  "nurture",
+] as const satisfies readonly (typeof OPEN_CASE_STATUSES)[number][];
+
+/**
+ * A case already scheduled, in treatment or completed gets NO "Schedule this
+ * patient" follow-up on acceptance — only the recorded acceptance and a case
+ * event (PM interim ruling, fix round 1, awaiting Beau).
+ */
+export const PLAN_ACCEPT_NO_FOLLOWUP = ["scheduled", "started", "completed"] as const satisfies readonly (typeof TERMINAL_CASE_STATUSES)[number][];
 
 /** Refusal codes of the coordinator's accept / consent routes (each with its HTTP status). */
 export const TC_PLAN_ACCEPT_ERROR_CODES = [
@@ -79,7 +96,7 @@ export const TC_PLAN_ACCEPT_ERROR_CODES = [
   "PLAN_ACCEPT_CONSENT_INVALID", // 400 — the wording is empty, too long or not plain text
   "PLAN_ACCEPT_CONSENT_DRAFT", // 400 — the shipped placeholder cannot be approved
   "PLAN_ACCEPT_CONSENT_CHANGED", // 409 — what was approved is not what is stored now
-  "PLAN_ACCEPT_NOT_ACCEPTED", // 409 — a chart note for an acceptance that does not exist
+  "PLAN_ACCEPT_NOT_ACCEPTED", // 404 on the record route (no acceptance on that version); 409 on the chart-item route
 ] as const;
 export type TcPlanAcceptErrorCode = (typeof TC_PLAN_ACCEPT_ERROR_CODES)[number];
 
@@ -100,6 +117,32 @@ export function planAcceptConsentProblem(text: string): string | null {
   if (text.trim() === "") return "The wording is empty";
   if (text.length > PLAN_ACCEPT_CONSENT_MAX) return `The wording is longer than ${PLAN_ACCEPT_CONSENT_MAX} characters`;
   return plainTextProblem(text);
+}
+
+/** Lower-case, one space for any whitespace, one hyphen for any dash, straight apostrophes. Pure. */
+function draftNormal(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D-]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/ ?- ?/g, "-")
+    .trim();
+}
+
+/** The placeholder's own instruction sentence (its distinctive body), normalized. */
+const DRAFT_BODY = draftNormal("Replace this text with your office's own approved financial consent");
+const DRAFT_MARKER_NORMAL = draftNormal(PLAN_ACCEPT_DRAFT_MARKER);
+
+/**
+ * (Fix round 1, F2) Is this still CareIN's draft placeholder, however lightly
+ * disguised? True when the text carries the marker or the placeholder's
+ * instruction sentence, after folding case, whitespace, dashes (– — -) and
+ * apostrophes. Such wording can never be approved. Pure.
+ */
+export function planAcceptConsentIsDraft(text: string): boolean {
+  const n = draftNormal(text);
+  return n.includes(DRAFT_MARKER_NORMAL) || n.includes(DRAFT_BODY);
 }
 
 /** PUT /api/tc/plan-accept/consent — the wording, against the version the editor loaded. */
@@ -325,7 +368,8 @@ export interface PlanAcceptRecordInput {
 }
 
 /** The record's own policy: no script, no external anything, no images (photos show as boxes). */
-export const PLAN_ACCEPT_RECORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; form-action 'none'; base-uri 'none'";
+export const PLAN_ACCEPT_RECORD_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 /** "January 4, 2027, 3:05 PM" (Central). */
 function stamp(iso: string): string {
@@ -382,7 +426,7 @@ export function renderPlanAcceptRecordDocument(r: PlanAcceptRecordInput): string
  */
 export function planChartNoteText(
   event: PlanChartEvent,
-  facts: { version: number; at: string; expiresAt?: string; typedName?: string; preferredTimes?: readonly string[] },
+  facts: { version: number; at: string; expiresAt?: string; preferredTimes?: readonly string[] },
 ): string {
   if (event === "sent") {
     return (
@@ -392,9 +436,8 @@ export function planChartNoteText(
   }
   return (
     `Patient accepted the treatment plan and estimate online (plan version ${facts.version}) on ${stamp(facts.at)}, ` +
-    `after reading the office's financial consent, by ticking the acceptance box and typing their full name` +
-    (facts.typedName ? ` (${facts.typedName})` : "") +
-    `. Preferred appointment times: ${planAcceptTimesText(facts.preferredTimes ?? [])}. The accepted plan record is in CareIN.`
+    "after reading the office's financial consent (typed signature on file in CareIN). " +
+    `Preferred appointment times: ${planAcceptTimesText(facts.preferredTimes ?? [])}. The accepted plan record is in CareIN.`
   );
 }
 

@@ -450,8 +450,10 @@ server refuses to approve). `consent_text` (plain text, ≤ 4000), `version`,
 offered only while approved AND the hash matches the stored text.
 
 **`tc_plan_page_acceptances`** — ONE IMMUTABLE row per sent version
-(`page_id` UNIQUE, FK → `tc_plan_pages` CASCADE; `office_id, case_id` FK →
-`tc_cases` CASCADE). `version`, `typed_name` (PHI), `accepted_at`,
+(`page_id` UNIQUE, FK → `tc_plan_pages` ON DELETE RESTRICT; `office_id,
+case_id` FK → `tc_cases` ON DELETE RESTRICT — a case or page with an
+acceptance cannot be deleted; `DELETE /api/tc/cases/:id` answers 409
+`CASE_HAS_ACCEPTED_PLAN`). `version`, `typed_name` (PHI), `accepted_at`,
 `device_label` ("iPhone · Safari"), `user_agent_hash` and `ip_hash` (SHA-256;
 the IP salted with the page id — never the raw values), `preferred_times`
 (text[] ⊆ `mornings, afternoons, early_week, late_week`), `note` (PHI, ≤ 300),
@@ -469,17 +471,26 @@ is the EXISTING AT-2 "Log to chart" path, on that item, by the TC's Confirm.
 **What an acceptance does, in one transaction** (holding the case row `FOR
 UPDATE`): re-checks the version is not revoked or expired; finds an existing
 acceptance (idempotent "already accepted"); moves the case to `accepted`
-through `caseStatus.applyStatusChange` — only from an OPEN status
-(`OPEN_CASE_STATUSES`, nurture included), never from a terminal status or
-`lost` (the acceptance is still recorded, `case_moved = false`); that
-transition stops any running nurture; adds a "Schedule this patient" follow-up
-(`tc_followups`, kind followup, phone call, due today, source auto, owner = the
-case's assigned TC) carrying the preferred times; inserts the acceptance.
+re-reads the office's consent wording `FOR SHARE` and the accept switch and
+refuses (`accept_unavailable`, nothing written) unless the wording is still
+approved and is the very wording the page showed; moves the case to `accepted`
+through `caseStatus.applyStatusChange` — only from `PLAN_ACCEPT_MOVES_FROM`
+(the open statuses, nurture and considering included, NOT `financing_pending`),
+never from a terminal status or `lost` (the acceptance is still recorded,
+`case_moved = false`, plus a `note_added` event by the verified viewer); that
+transition stops any running nurture; adds a follow-up (`tc_followups`, kind
+followup, phone call, due today, source auto, owner = the case's assigned TC)
+carrying the preferred times — "Schedule this patient", or "Patient accepted
+online — financing still pending" from `financing_pending`, and NONE when the
+case is already `scheduled`, `started` or `completed`; inserts the
+acceptance.
 The success audit rows are written after the commit.
 
 **Grants.** `carein_app`: acceptances and chart items SELECT, INSERT only;
 consent SELECT, INSERT, UPDATE of the wording / version / approval columns. No
-DELETE anywhere. **down()** refuses while any acceptance or consent row exists.
+DELETE grant on any of the three. (The table owner can still delete rows
+outside the app; the RESTRICT keys stop a case or page delete from taking an
+acceptance with it.) **down()** refuses while any acceptance or consent row exists.
 
 **Control plane (`1790200000000_tc_plan_accept_control`).**
 `office_setting.setting_key` gains `tc_plan_accept_enabled` (per office,

@@ -6,7 +6,10 @@
  *   GET  /activity?office=           the alert watch's feed: the first verified
  *                                    view of each version, and each acceptance,
  *                                    in the last 24 hours. Ids and times only —
- *                                    no name, no address, no words.
+ *                                    no name, no address, no words. Empty
+ *                                    (enabled: false) unless the office's plan
+ *                                    page AND accept switches are on; audited
+ *                                    only when it returns an event.
  *   GET  /consent?office=            the office's financial-consent wording (or
  *                                    the clearly marked draft placeholder when it
  *                                    has saved none), its approval and the switch.
@@ -51,11 +54,11 @@ const {
   TcPlanAcceptConsentState,
   TcPlanActivity,
   PLAN_ACCEPT_DRAFT_CONSENT,
-  PLAN_ACCEPT_DRAFT_MARKER,
   PLAN_ACTIVITY_WINDOW_HOURS,
   PLAN_ACTIVITY_MAX,
   planAcceptConsentHash,
   planAcceptConsentProblem,
+  planAcceptConsentIsDraft,
   planAcceptRefusalSlug,
 } = contract;
 
@@ -109,7 +112,12 @@ router.get(
   requireOffice,
   h(async (req, res) => {
     const office = req.tcOffice;
-    const enabled = (await tcPlanPage.isEnabled(sessionTenantSlug(req), office)) === true;
+    // (Fix round 1, F3) The whole feed — opened AND accepted — is "Accept this
+    // plan"'s: with the office's accept switch off (or the plan page off) it is
+    // empty, so the dashboard behaves exactly as CB-P1 did.
+    const tenantSlug = sessionTenantSlug(req);
+    const enabled =
+      (await tcPlanPage.isEnabled(tenantSlug, office)) === true && (await tcPlanAccept.isEnabled(tenantSlug, office)) === true;
     if (!enabled) return res.json({ success: true, activity: TcPlanActivity.parse({ enabled: false, events: [] }) });
     const since = new Date(clock().getTime() - PLAN_ACTIVITY_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
     const { viewed, accepted } = await tenantDb.withTenantDb(req, async (pool) => ({
@@ -122,8 +130,9 @@ router.get(
     ]
       .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
       .slice(-PLAN_ACTIVITY_MAX);
-    // No PHI is served (ids and times), but who watched what is on the record.
-    await auditTc(req, 'READ', 'tc_plan_page.activity', null, { office });
+    // No PHI is served (ids and times), but who saw what is on the record —
+    // only when something was served: an empty poll writes no row (F3).
+    if (events.length > 0) await auditTc(req, 'READ', 'tc_plan_page.activity', null, { office });
     return res.json({ success: true, activity: TcPlanActivity.parse({ enabled: true, events }) });
   })
 );
@@ -197,7 +206,8 @@ router.post(
       const text = String(row.consent_text);
       const hash = planAcceptConsentHash(text);
       if (hash !== body.contentHash) return { code: 'PLAN_ACCEPT_CONSENT_CHANGED' };
-      if (text.includes(PLAN_ACCEPT_DRAFT_MARKER)) return { code: 'PLAN_ACCEPT_CONSENT_DRAFT' };
+      // (F2) The marker or the placeholder's instruction sentence, folded for case, spacing and dashes.
+      if (planAcceptConsentIsDraft(text)) return { code: 'PLAN_ACCEPT_CONSENT_DRAFT' };
       if (planAcceptConsentProblem(text)) return { code: 'PLAN_ACCEPT_CONSENT_INVALID' };
       const done = await store.approveConsent(client, { office, version: body.version, hash, by, at });
       return done === null ? { code: 'PLAN_ACCEPT_CONSENT_CONFLICT' } : { ok: true };

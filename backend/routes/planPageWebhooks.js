@@ -93,6 +93,7 @@ const { planPageShell, planPageEscape: esc, renderPlanPageDocument, TcPlanPageCo
 const {
   TcPlanAcceptForm,
   PLAN_ACCEPT_MOVES_FROM,
+  PLAN_ACCEPT_NO_FOLLOWUP,
   renderPlanAcceptSection,
   planAcceptDeviceLabel,
   planAcceptTimesInOrder,
@@ -595,11 +596,28 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
         if (!row || row.revoked_at != null || !(new Date(row.expires_at).getTime() > at.getTime())) return { gone: true };
         if (await acceptStore.acceptanceFor(client, office, pageId)) return { already: true };
 
+        // (Fix round 1, F4) The gates again, INSIDE the transaction: the
+        // office's wording re-read FOR SHARE (a concurrent save or approval
+        // waits for this commit), still approved, still the very wording the
+        // page showed; and the accept switch still ON. Otherwise nothing is
+        // written and the outcome is accept_unavailable.
+        const consentNow = acceptStore.approvedConsentOf(await acceptStore.findConsent(client, office, { forShare: true }));
+        let switchOn = false;
+        try {
+          switchOn = (await tcPlanAccept.isEnabled(sessionTenantSlug(req), office)) === true;
+        } catch {
+          switchOn = false;
+        }
+        if (!switchOn || !consentNow || consentNow.hash !== form.consent || consentNow.hash !== consent.hash) {
+          return { unavailable: true };
+        }
+
         const caseId = String(live.row.case_id);
         const fromStatus = String(locked.rows[0].status);
         // Forward only: an open status moves to Accepted through the existing
         // transition (which stops any running nurture in this transaction).
-        // A terminal status or lost is left alone; the acceptance is still kept.
+        // financing_pending, a terminal status or lost is left alone; the
+        // acceptance is still kept, and the timeline says so.
         let moved = false;
         let stoppedEnrollments = [];
         if (PLAN_ACCEPT_MOVES_FROM.includes(fromStatus)) {
@@ -616,26 +634,47 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
           stoppedEnrollments = moved ? applied.stoppedEnrollments || [] : [];
         }
 
-        const followupId = randomUUID();
-        const assigned = locked.rows[0].assigned_tc;
-        await caseStore.insertFollowupRow(client, {
-          followup_id: followupId,
-          case_id: caseId,
-          office_id: office,
-          kind: 'followup',
-          due_date: officeToday(at),
-          channel: 'phone_call',
-          status: 'pending',
-          talking_point: scheduleTalkingPoint(Number(live.row.version), times, form.note),
-          outcome_note: '',
-          completed_at: null,
-          completed_by: null,
-          source: 'auto',
-          patient_responded: null,
-          nurture_type: null,
-          legacy_id: null,
-          owner: assigned == null || String(assigned).trim() === '' ? null : String(assigned),
-        });
+        if (!moved) {
+          // The case keeps its status: one plain event on its timeline (by the
+          // verified viewer, so never charted on its own).
+          await caseStore.insertEventRow(client, {
+            event_id: randomUUID(),
+            case_id: caseId,
+            office_id: office,
+            ts: acceptedAt,
+            type: 'note_added',
+            description: `Patient accepted the treatment plan online (plan version ${Number(live.row.version)}); the case was left at ${fromStatus.replace(/_/g, ' ')}.`,
+            actor: VIEWER_ACTOR,
+            detail: null,
+            legacy_id: null,
+          });
+        }
+
+        // (PM interim ruling) Already scheduled, in treatment or completed: no
+        // follow-up. financing_pending: a follow-up that says financing is open.
+        let followupId = null;
+        if (!PLAN_ACCEPT_NO_FOLLOWUP.includes(fromStatus)) {
+          followupId = randomUUID();
+          const assigned = locked.rows[0].assigned_tc;
+          await caseStore.insertFollowupRow(client, {
+            followup_id: followupId,
+            case_id: caseId,
+            office_id: office,
+            kind: 'followup',
+            due_date: officeToday(at),
+            channel: 'phone_call',
+            status: 'pending',
+            talking_point: scheduleTalkingPoint(Number(live.row.version), times, form.note, fromStatus),
+            outcome_note: '',
+            completed_at: null,
+            completed_by: null,
+            source: 'auto',
+            patient_responded: null,
+            nurture_type: null,
+            legacy_id: null,
+            owner: assigned == null || String(assigned).trim() === '' ? null : String(assigned),
+          });
+        }
 
         await acceptStore.insertAcceptance(client, {
           acceptanceId,
@@ -660,6 +699,10 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
         return { caseId, fromStatus, moved, stoppedEnrollments, followupId };
       });
 
+      if (outcome.unavailable) {
+        await refused(viewer, 'UNAUTHORIZED', ACCEPT_REFUSED.UNAVAILABLE);
+        return backToPage(res, token);
+      }
       if (outcome.gone) {
         await refused(viewer, 'UNAUTHORIZED', ACCEPT_REFUSED.GONE);
         return send(res, 200, NEUTRAL_PAGE);
@@ -683,7 +726,9 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
       if (outcome.moved) {
         await audit(viewer, { action: 'UPDATE', resourceType: 'tc_case', resourceId: outcome.caseId, result: 'SUCCESS', office, priorState: outcome.fromStatus });
       }
-      await audit(viewer, { action: 'CREATE', resourceType: 'tc_followup', resourceId: outcome.followupId, result: 'SUCCESS', office, sourceRef: `plan_page:${pageId}` });
+      if (outcome.followupId) {
+        await audit(viewer, { action: 'CREATE', resourceType: 'tc_followup', resourceId: outcome.followupId, result: 'SUCCESS', office, sourceRef: `plan_page:${pageId}` });
+      }
       for (const id of outcome.stoppedEnrollments) {
         await audit(viewer, { action: 'UPDATE', resourceType: 'tc_nurture_enrollment.stopped', resourceId: id, result: 'SUCCESS', office });
       }
@@ -816,9 +861,14 @@ function officeToday(at) {
 }
 
 /** The follow-up's talking point: what to do, and when the patient said suits them. */
-function scheduleTalkingPoint(version, times, note) {
+function scheduleTalkingPoint(version, times, note, fromStatus) {
+  // (PM interim ruling) financing still open: say so instead of "schedule".
+  const lead =
+    fromStatus === 'financing_pending'
+      ? `Patient accepted online — financing still pending (plan version ${version}). `
+      : `Schedule this patient: they accepted their treatment plan online (plan version ${version}). `;
   return (
-    `Schedule this patient: they accepted their treatment plan online (plan version ${version}). ` +
+    lead +
     `Preferred times: ${planAcceptTimesText(times)}.` +
     (note ? ` Patient's note: ${note}` : '')
   );

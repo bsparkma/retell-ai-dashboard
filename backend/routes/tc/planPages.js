@@ -632,6 +632,7 @@ router.get(
       'Content-Security-Policy': PLAN_ACCEPT_RECORD_CSP,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer',
     });
     return res.status(200).type('text/html; charset=utf-8').send(html);
@@ -683,7 +684,6 @@ router.post(
         text = planChartNoteText('accepted', {
           version: Number(page.version),
           at: iso(a.accepted_at),
-          typedName: String(a.typed_name),
           preferredTimes: acceptStore.timesOf(a.preferred_times),
         });
       }

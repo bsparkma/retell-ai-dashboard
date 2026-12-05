@@ -429,8 +429,8 @@ test('R: the switch turned off after the page opened → refused; a bad form →
 
 // ── T ───────────────────────────────────────────────────────────────────────
 
-test('T: an acceptance on a terminal or lost case is recorded but the case is never moved', async (t) => {
-  for (const status of ['scheduled', 'lost', 'partially_accepted']) {
+test('T: an acceptance on a terminal, lost or financing-pending case is recorded but the case is never moved', async (t) => {
+  for (const status of ['scheduled', 'lost', 'partially_accepted', 'financing_pending']) {
     await t.test(status, async (tt) => {
       const app = await boot(tt);
       await approveConsent(app);
@@ -445,8 +445,10 @@ test('T: an acceptance on a terminal or lost case is recorded but the case is ne
       assert.equal(auditsOf(app.db, 'tc_case').filter((a) => a.user_id === 'system:plan-page-viewer').length, 0);
     });
   }
-  // And every open status moves forward (nurture included).
+  // Every status it moves from is open (nurture and considering included); never financing_pending or a terminal one.
   for (const status of contract.PLAN_ACCEPT_MOVES_FROM) assert.ok(contract.OPEN_CASE_STATUSES.includes(status));
+  assert.ok(contract.PLAN_ACCEPT_MOVES_FROM.includes('nurture') && contract.PLAN_ACCEPT_MOVES_FROM.includes('considering'));
+  assert.equal(contract.PLAN_ACCEPT_MOVES_FROM.includes('financing_pending'), false);
   assert.equal(contract.PLAN_ACCEPT_MOVES_FROM.some((s) => contract.TERMINAL_CASE_STATUSES.includes(s)), false);
 });
 
@@ -598,6 +600,9 @@ test('C: the chart-note button makes ONE note item per event; the EXISTING Log-t
   const accEv = app.db.table('tc_case_events').find((e) => `case_event:${e.event_id}` === acc.itemId);
   assert.match(accEv.description, /^Patient accepted the treatment plan and estimate online \(plan version 1\)/);
   assert.match(accEv.description, /Preferred appointment times: Mornings, Early in the week\./);
+  // (PM interim ruling) The typed name stays out of the ready-made note.
+  assert.match(accEv.description, /\(typed signature on file in CareIN\)/);
+  assert.ok(!accEv.description.includes(TYPED_NAME), 'no typed name in the chart note');
   assert.equal(od.posts.length, 0);
 
   // The EXISTING AT-2 preview: chartable, the case's office, the "CareIN TC" type.
@@ -731,4 +736,176 @@ test('Z: the accept files reach no Open Dental, no AI, no SMS, no email; no SELE
     const src = fs.readFileSync(path.join(__dirname, f), 'utf8');
     assert.doesNotMatch(src, /messaging|sendLink|sendPlanCode/, f);
   }
+});
+
+// ── fix round 1 ─────────────────────────────────────────────────────────────
+
+const followupsOf = (db, caseId) => db.table('tc_followups').filter((f) => f.case_id === caseId);
+
+test('F1: a case with an accepted plan cannot be deleted — 409 CASE_HAS_ACCEPTED_PLAN, before and against the FK', async (t) => {
+  const app = await boot(t);
+  await approveConsent(app);
+  const o = await opened(app);
+  const view = await page(app.baseUrl, 'GET', o.path, { cookie: o.cookie });
+  assert.equal((await accept(app, { ...o, html: view.text })).status, 303);
+  const r = await api(app.baseUrl, 'DELETE', `/api/tc/cases/${o.caseId}?office=roland`);
+  assert.deepEqual([r.status, r.body.code], [409, 'CASE_HAS_ACCEPTED_PLAN']);
+  assert.match(r.body.error, /The patient accepted a treatment plan on this case online, so it cannot be deleted/);
+  assert.ok(caseRow(app.db, o.caseId), 'the case stays');
+  assert.equal(acceptances(app.db).length, 1, 'the acceptance stays');
+  assert.equal(app.db.table('tc_plan_pages').length, 1, 'the page stays');
+  assert.equal(auditsOf(app.db, 'tc_case').filter((a) => a.action === 'DELETE').length, 0);
+
+  // An acceptance landing between the check and the delete: either RESTRICT FK maps to the same answer.
+  for (const constraint of ['tc_plan_page_acceptances_case_fk', 'tc_plan_page_acceptances_page_fk']) {
+    const other = await readyCase(app.baseUrl);
+    const idx = app.db.overrides.length;
+    app.db.onQuery(/^DELETE FROM tc_cases/, () => {
+      const err = new Error(`violates foreign key constraint "${constraint}"`);
+      Object.assign(err, { code: '23503', constraint });
+      throw err;
+    });
+    const raced = await api(app.baseUrl, 'DELETE', `/api/tc/cases/${other.caseId}?office=roland`);
+    assert.deepEqual([raced.status, raced.body.code], [409, 'CASE_HAS_ACCEPTED_PLAN'], constraint);
+    app.db.overrides.splice(idx, 1);
+  }
+  // A case with no acceptance still deletes.
+  const plain = await readyCase(app.baseUrl);
+  assert.equal((await api(app.baseUrl, 'DELETE', `/api/tc/cases/${plain.caseId}?office=roland`)).status, 200);
+});
+
+test('F2: the draft placeholder cannot be approved however it is disguised — en dash marker, marker removed, case and spacing', async (t) => {
+  const app = await boot(t);
+  const P = '/api/tc/plan-accept/consent';
+  const body = contract.PLAN_ACCEPT_DRAFT_CONSENT.slice(contract.PLAN_ACCEPT_DRAFT_MARKER.length).trim();
+  let version = 0;
+  for (const text of [
+    contract.PLAN_ACCEPT_DRAFT_CONSENT.replace('[DRAFT - NOT APPROVED]', '[DRAFT – NOT APPROVED]'),
+    contract.PLAN_ACCEPT_DRAFT_CONSENT.replace('[DRAFT - NOT APPROVED]', '[draft—not   approved]'),
+    body,
+    body.replace("Replace this text with your office's own", 'REPLACE  this text\nwith your office’s own'),
+    `Our consent. ${contract.PLAN_ACCEPT_DRAFT_MARKER.toLowerCase()}`,
+  ]) {
+    const saved = (await ok(await api(app.baseUrl, 'PUT', `${P}?office=roland`, { text, baseVersion: version }))).consent;
+    version = saved.version;
+    const r = await api(app.baseUrl, 'POST', `${P}/approve?office=roland`, { version, contentHash: saved.contentHash });
+    assert.deepEqual([r.status, r.body.code], [400, 'PLAN_ACCEPT_CONSENT_DRAFT'], JSON.stringify(text.slice(0, 40)));
+    assert.equal(contract.planAcceptConsentIsDraft(text), true);
+  }
+  assert.equal(contract.planAcceptConsentIsDraft(CONSENT), false);
+  assert.equal(contract.planAcceptConsentIsDraft('This draft was approved by the office.'), false);
+});
+
+test('F3: with the accept switch OFF the feed is empty (opened AND accepted), and an empty poll writes no audit row', async (t) => {
+  const app = await boot(t, { accept: false });
+  const o = await opened(app);
+  await page(app.baseUrl, 'GET', o.path, { cookie: o.cookie });
+  assert.ok(app.db.table('tc_plan_pages')[0].first_viewed_at, 'the page was viewed');
+  const before = auditsOf(app.db, 'tc_plan_page.activity').length;
+  const off = (await ok(await api(app.baseUrl, 'GET', '/api/tc/plan-accept/activity?office=roland'))).activity;
+  assert.deepEqual(off, { enabled: false, events: [] });
+  assert.equal(auditsOf(app.db, 'tc_plan_page.activity').length, before, 'no audit row while off');
+
+  // On, but nothing in the window: still no row. With an event: one row.
+  withEnv(t, 'TC_PLAN_ACCEPT_ENABLED_ROLAND', 'true');
+  app.clock.advance(25 * HOUR);
+  const empty = (await ok(await api(app.baseUrl, 'GET', '/api/tc/plan-accept/activity?office=roland'))).activity;
+  assert.deepEqual(empty, { enabled: true, events: [] });
+  assert.equal(auditsOf(app.db, 'tc_plan_page.activity').length, before, 'an empty poll writes nothing');
+  app.clock.advance(MIN);
+  await ok(await sendPlan(app.baseUrl, o.caseId));
+  const { token, path } = linkOf(app.acsCalls, 1);
+  await page(app.baseUrl, 'GET', path, { cookie: await openWithCode(app, token, 1) });
+  const one = (await ok(await api(app.baseUrl, 'GET', '/api/tc/plan-accept/activity?office=roland'))).activity;
+  assert.equal(one.events.length, 1);
+  assert.equal(auditsOf(app.db, 'tc_plan_page.activity').length, before + 1);
+});
+
+test('F4: the consent and the switch are re-checked INSIDE the transaction — a change since the page drew it writes nothing', async (t) => {
+  for (const change of ['wording_unapproved', 'wording_changed', 'switch_off']) {
+    await t.test(change, async (tt) => {
+      const app = await boot(tt);
+      await approveConsent(app);
+      const o = await opened(app);
+      const view = await page(app.baseUrl, 'GET', o.path, { cookie: o.cookie });
+      const followups = app.db.table('tc_followups').length;
+      // Fires only on the in-transaction FOR SHARE read: the gate before it saw the approved wording.
+      app.db.overrides.unshift({
+        regex: /FROM tc_plan_accept_consent WHERE office_id = \$1 FOR SHARE$/,
+        fn: (_text, params) => {
+          const row = { ...app.db.table('tc_plan_accept_consent').find((r) => r.office_id === params[0]) };
+          if (change === 'wording_unapproved') Object.assign(row, { approved: false, approved_hash: null, approved_by: null, approved_at: null });
+          if (change === 'wording_changed') {
+            row.consent_text = `${CONSENT} Changed.`;
+            row.approved_hash = contract.planAcceptConsentHash(row.consent_text);
+          }
+          if (change === 'switch_off') withEnv(tt, 'TC_PLAN_ACCEPT_ENABLED_ROLAND', undefined);
+          return { rows: [row] };
+        },
+      });
+      const r = await accept(app, { ...o, html: view.text });
+      assert.equal(r.status, 303);
+      assert.equal(acceptances(app.db).length, 0, 'no acceptance');
+      assert.equal(caseRow(app.db, o.caseId).status, 'presented', 'not moved');
+      assert.equal(app.db.table('tc_followups').length, followups, 'no follow-up');
+      const rows = auditsOf(app.db, 'tc_plan.page_accept').filter((a) => a.action === 'CREATE' && a.result !== 'SUCCESS');
+      assert.deepEqual([rows.at(-1).result, rows.at(-1).prior_state], ['UNAUTHORIZED', 'accept_unavailable']);
+      assert.equal(auditsOf(app.db, 'tc_plan.page_accept').filter((a) => a.result === 'SUCCESS').length, 0);
+    });
+  }
+});
+
+test('rulings: nurture and considering move; financing_pending is kept with a financing follow-up; scheduled / started / completed get no follow-up', async (t) => {
+  const run = async (tt, status) => {
+    const app = await boot(tt);
+    await approveConsent(app);
+    const o = await opened(app);
+    caseRow(app.db, o.caseId).status = status;
+    const before = followupsOf(app.db, o.caseId).length;
+    const view = await page(app.baseUrl, 'GET', o.path, { cookie: o.cookie });
+    assert.equal((await accept(app, { ...o, html: view.text })).status, 303);
+    return { app, o, added: followupsOf(app.db, o.caseId).slice(before) };
+  };
+  for (const status of ['nurture', 'considering']) {
+    await t.test(status, async (tt) => {
+      const { app, o, added } = await run(tt, status);
+      assert.equal(caseRow(app.db, o.caseId).status, 'accepted');
+      assert.equal(added.length, 1);
+      assert.match(added[0].talking_point, /^Schedule this patient/);
+    });
+  }
+  await t.test('financing_pending', async (tt) => {
+    const { app, o, added } = await run(tt, 'financing_pending');
+    assert.equal(caseRow(app.db, o.caseId).status, 'financing_pending');
+    assert.equal(acceptances(app.db)[0].case_moved, false);
+    assert.equal(auditsOf(app.db, 'tc_plan.page_accept').at(-1).prior_state, 'case_kept:financing_pending');
+    assert.equal(added.length, 1);
+    assert.match(added[0].talking_point, /^Patient accepted online — financing still pending \(plan version 1\)\./);
+  });
+  for (const status of ['scheduled', 'started', 'completed']) {
+    await t.test(status, async (tt) => {
+      const { app, o, added } = await run(tt, status);
+      assert.equal(caseRow(app.db, o.caseId).status, status);
+      assert.equal(added.length, 0, 'no follow-up');
+      assert.equal(acceptances(app.db)[0].followup_id, null);
+      const ev = app.db.table('tc_case_events').filter((e) => e.case_id === o.caseId && e.type === 'note_added').at(-1);
+      assert.match(ev.description, new RegExp(`^Patient accepted the treatment plan online \\(plan version 1\\); the case was left at ${status}\\.$`));
+      assert.equal(ev.actor, 'system:plan-page-viewer');
+      assert.equal(auditsOf(app.db, 'tc_plan.page_accept').at(-1).prior_state, `case_kept:${status}`);
+      assert.equal(auditsOf(app.db, 'tc_followup').filter((a) => a.user_id === 'system:plan-page-viewer').length, 0);
+    });
+  }
+});
+
+test('F5: the record cannot be framed — frame-ancestors none in the header and the meta, X-Frame-Options DENY', async (t) => {
+  const app = await boot(t);
+  await approveConsent(app);
+  const o = await opened(app);
+  const view = await page(app.baseUrl, 'GET', o.path, { cookie: o.cookie });
+  await accept(app, { ...o, html: view.text });
+  const pageId = app.db.table('tc_plan_pages')[0].page_id;
+  const r = await fetch(`${app.baseUrl}/api/tc/cases/${o.caseId}/plan-pages/${pageId}/record?office=roland`);
+  assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(r.headers.get('x-frame-options'), 'DENY');
+  assert.match(await r.text(), /<meta http-equiv="Content-Security-Policy" content="[^"]*frame-ancestors &#39;none&#39;/);
 });

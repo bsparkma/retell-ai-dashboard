@@ -53,6 +53,8 @@ const CHART_ITEM_COLS = ['office_id', 'page_id', 'event', 'event_id', 'created_b
 const STATEMENTS = Object.freeze({
   CONSENT_FIND: `SELECT ${CONSENT_COLS.join(', ')} FROM tc_plan_accept_consent WHERE office_id = $1`,
   CONSENT_FIND_FOR_UPDATE: `SELECT ${CONSENT_COLS.join(', ')} FROM tc_plan_accept_consent WHERE office_id = $1 FOR UPDATE`,
+  // (F4) The accept transaction's re-read: a concurrent save or approval waits for its commit.
+  CONSENT_FIND_FOR_SHARE: `SELECT ${CONSENT_COLS.join(', ')} FROM tc_plan_accept_consent WHERE office_id = $1 FOR SHARE`,
   CONSENT_INSERT:
     'INSERT INTO tc_plan_accept_consent (office_id, consent_text, version, approved, approved_hash, approved_by, approved_at, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
   CONSENT_SAVE:
@@ -75,8 +77,9 @@ const STATEMENTS = Object.freeze({
 // ── consent ─────────────────────────────────────────────────────────────────
 
 /** The office's stored wording row, or null (nothing saved: the placeholder applies). */
-async function findConsent(q, office, { forUpdate = false } = {}) {
-  const res = await q.query(forUpdate ? STATEMENTS.CONSENT_FIND_FOR_UPDATE : STATEMENTS.CONSENT_FIND, [office]);
+async function findConsent(q, office, { forUpdate = false, forShare = false } = {}) {
+  const sql = forUpdate ? STATEMENTS.CONSENT_FIND_FOR_UPDATE : forShare ? STATEMENTS.CONSENT_FIND_FOR_SHARE : STATEMENTS.CONSENT_FIND;
+  const res = await q.query(sql, [office]);
   return res.rows[0] || null;
 }
 

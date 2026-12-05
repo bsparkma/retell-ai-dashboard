@@ -15030,6 +15030,7 @@ __export(contract_entry_exports, {
   PLAN_ACCEPT_NAME_MAX: () => PLAN_ACCEPT_NAME_MAX,
   PLAN_ACCEPT_NAME_MIN: () => PLAN_ACCEPT_NAME_MIN,
   PLAN_ACCEPT_NOTE_MAX: () => PLAN_ACCEPT_NOTE_MAX,
+  PLAN_ACCEPT_NO_FOLLOWUP: () => PLAN_ACCEPT_NO_FOLLOWUP,
   PLAN_ACCEPT_RECORD_CSP: () => PLAN_ACCEPT_RECORD_CSP,
   PLAN_ACCEPT_TIMES: () => PLAN_ACCEPT_TIMES,
   PLAN_ACCEPT_TIME_LABELS: () => PLAN_ACCEPT_TIME_LABELS,
@@ -15459,6 +15460,7 @@ __export(contract_entry_exports, {
   pickPresentationOptions: () => pickPresentationOptions,
   plainTextProblem: () => plainTextProblem,
   planAcceptConsentHash: () => planAcceptConsentHash,
+  planAcceptConsentIsDraft: () => planAcceptConsentIsDraft,
   planAcceptConsentProblem: () => planAcceptConsentProblem,
   planAcceptDeviceLabel: () => planAcceptDeviceLabel,
   planAcceptRefusalSlug: () => planAcceptRefusalSlug,
@@ -23304,7 +23306,16 @@ var PLAN_ACCEPT_DRAFT_MARKER = "[DRAFT - NOT APPROVED]";
 var PLAN_ACCEPT_DRAFT_CONSENT = `${PLAN_ACCEPT_DRAFT_MARKER} Replace this text with your office's own approved financial consent before turning on online acceptance.
 
 I have read this treatment plan and its estimate. I understand the figures are an estimate, not a guarantee of insurance payment, and that I am responsible for any amount my insurance does not pay. I understand the plan may change if my dentist finds something new, and that the office will review any change with me first.`;
-var PLAN_ACCEPT_MOVES_FROM = OPEN_CASE_STATUSES;
+var PLAN_ACCEPT_MOVES_FROM = [
+  "hygiene_review",
+  "diagnosed",
+  "pending_tc",
+  "pending_pt",
+  "presented",
+  "considering",
+  "nurture"
+];
+var PLAN_ACCEPT_NO_FOLLOWUP = ["scheduled", "started", "completed"];
 var TC_PLAN_ACCEPT_ERROR_CODES = [
   "PLAN_ACCEPT_CONSENT_CONFLICT",
   // 409 — the wording was saved since this was opened
@@ -23315,7 +23326,7 @@ var TC_PLAN_ACCEPT_ERROR_CODES = [
   "PLAN_ACCEPT_CONSENT_CHANGED",
   // 409 — what was approved is not what is stored now
   "PLAN_ACCEPT_NOT_ACCEPTED"
-  // 409 — a chart note for an acceptance that does not exist
+  // 404 on the record route (no acceptance on that version); 409 on the chart-item route
 ];
 function planAcceptRefusalSlug(code) {
   return code.toLowerCase();
@@ -23328,6 +23339,15 @@ function planAcceptConsentProblem(text) {
   if (text.trim() === "") return "The wording is empty";
   if (text.length > PLAN_ACCEPT_CONSENT_MAX) return `The wording is longer than ${PLAN_ACCEPT_CONSENT_MAX} characters`;
   return plainTextProblem(text);
+}
+function draftNormal(text) {
+  return text.toLowerCase().replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D-]/g, "-").replace(/\s+/g, " ").replace(/ ?- ?/g, "-").trim();
+}
+var DRAFT_BODY = draftNormal("Replace this text with your office's own approved financial consent");
+var DRAFT_MARKER_NORMAL = draftNormal(PLAN_ACCEPT_DRAFT_MARKER);
+function planAcceptConsentIsDraft(text) {
+  const n = draftNormal(text);
+  return n.includes(DRAFT_MARKER_NORMAL) || n.includes(DRAFT_BODY);
 }
 var TcPlanAcceptConsentSaveRequest = import_zod23.z.object({
   text: import_zod23.z.string().max(PLAN_ACCEPT_CONSENT_MAX),
@@ -23392,7 +23412,7 @@ function renderPlanAcceptSection(input) {
   const box = (t) => `<label class="check"><input type="checkbox" name="times" value="${esc2(t)}"${v.times.includes(t) ? " checked" : ""}><span>${esc2(PLAN_ACCEPT_TIME_LABELS[t])}</span></label>`;
   return ACCEPT_CSS + '<section class="accept" data-section="accept" id="accept"><h2>Accept this plan</h2>' + (input.error ? `<p class="err" role="alert">${esc2(input.error)}</p>` : "") + `<form method="post" action="${PLAN_PAGE_PUBLIC_PATH}/p/accept"><input type="hidden" name="t" value="${esc2(input.token)}"><input type="hidden" name="csrf" value="${esc2(input.csrf)}"><input type="hidden" name="consent" value="${esc2(input.consentHash)}"><p class="consent">${esc2(input.consentText)}</p><label class="check"><input type="checkbox" name="agree" value="yes" required><span>I accept this treatment plan and estimate</span></label><label for="accept-name">Your full name</label><input type="text" class="name" id="accept-name" name="name" autocomplete="name" minlength="${PLAN_ACCEPT_NAME_MIN}" maxlength="${PLAN_ACCEPT_NAME_MAX}" required value="${esc2(v.name)}"><fieldset><legend>Request my appointment (optional)</legend><p class="muted">When suits you best?</p>` + PLAN_ACCEPT_TIMES.map(box).join("") + `<label for="accept-note">Anything the office should know? (optional)</label><textarea id="accept-note" name="note" maxlength="${PLAN_ACCEPT_NOTE_MAX}">${esc2(v.note)}</textarea></fieldset><button type="submit">Accept this plan</button></form><p class="muted">Accepting does not book an appointment. The office will call you to schedule.</p></section>`;
 }
-var PLAN_ACCEPT_RECORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; form-action 'none'; base-uri 'none'";
+var PLAN_ACCEPT_RECORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 function stamp(iso) {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
@@ -23417,7 +23437,7 @@ function planChartNoteText(event, facts) {
   if (event === "sent") {
     return `Treatment plan sent to the patient by secure email link (plan version ${facts.version}) on ${stamp(facts.at)}.` + (facts.expiresAt ? ` Estimate valid until ${planPageDate(facts.expiresAt)}.` : "");
   }
-  return `Patient accepted the treatment plan and estimate online (plan version ${facts.version}) on ${stamp(facts.at)}, after reading the office's financial consent, by ticking the acceptance box and typing their full name` + (facts.typedName ? ` (${facts.typedName})` : "") + `. Preferred appointment times: ${planAcceptTimesText(facts.preferredTimes ?? [])}. The accepted plan record is in CareIN.`;
+  return `Patient accepted the treatment plan and estimate online (plan version ${facts.version}) on ${stamp(facts.at)}, after reading the office's financial consent (typed signature on file in CareIN). Preferred appointment times: ${planAcceptTimesText(facts.preferredTimes ?? [])}. The accepted plan record is in CareIN.`;
 }
 var PLAN_ACTIVITY_KINDS = ["viewed", "accepted"];
 var PlanActivityKind = import_zod23.z.enum(PLAN_ACTIVITY_KINDS);
@@ -23680,6 +23700,7 @@ function odToothText(tooth) {
   PLAN_ACCEPT_NAME_MAX,
   PLAN_ACCEPT_NAME_MIN,
   PLAN_ACCEPT_NOTE_MAX,
+  PLAN_ACCEPT_NO_FOLLOWUP,
   PLAN_ACCEPT_RECORD_CSP,
   PLAN_ACCEPT_TIMES,
   PLAN_ACCEPT_TIME_LABELS,
@@ -24109,6 +24130,7 @@ function odToothText(tooth) {
   pickPresentationOptions,
   plainTextProblem,
   planAcceptConsentHash,
+  planAcceptConsentIsDraft,
   planAcceptConsentProblem,
   planAcceptDeviceLabel,
   planAcceptRefusalSlug,
