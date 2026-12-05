@@ -289,13 +289,19 @@ type switches on the ones it fills. Stored CB-1 consults stay valid with no
 data rewrite (the new section list is a superset; the new columns default).
 
 **Content rules (plain text only, everywhere).** No HTML (`<` `>`), no markdown
-(lists, headings, bold, links), no web addresses, no control characters
-(`plainTextProblem`). Caps: title 80, body 1200 in at most 4 paragraphs of 500;
+(lists, headings, bold, links), no web addresses (any `://`, `www.`, or a bare
+domain — a word, a dot, 2+ letters with no space after the dot — so
+`yt.be/x` is refused and "Dr. Smith" is fine), no C0/C1 control characters,
+bidi controls (U+202A–U+202E, U+2066–U+2069), zero-width characters
+(U+200B–U+200D, U+FEFF) or U+2028/U+2029 (`plainTextProblem`). Caps: title 80, body 1200 in at most 4 paragraphs of 500;
 if-we-wait condition 60, 3–4 stages, stage label 40, stage sentence 200 and ONE
-sentence; personal note 600; custom blocks per office 30. An education block's
-`videoUrl` is https on youtube.com / www.youtube.com / youtu.be / vimeo.com /
-player.vimeo.com, no login part — **stored only** (never embedded, linked or
-fetched). Every if-we-wait block is shown with the fixed, non-editable
+sentence (one closing mark, at the end; the full stops of Dr., Mr., Mrs., Ms.,
+vs., e.g. and i.e. do not count); personal note 600; custom blocks per office 30. An education block's
+`videoUrl` must contain no whitespace, control character, backslash or angle
+bracket; parse as a URL; be https; name exactly one of youtube.com /
+www.youtube.com / youtu.be / vimeo.com / player.vimeo.com (no look-alike, no
+trailing dot); carry no port and no login part; and equal its parsed `href`
+(so what is stored IS the parsed href) — **stored only** in this slice. Every if-we-wait block is shown with the fixed, non-editable
 `CONSULT_IF_WE_WAIT_NOTE` ("a general example … does not describe your own
 teeth").
 
@@ -323,10 +329,22 @@ office acts on a block:
 | `approved`, `approved_hash`, `approved_by`, `approved_at` | approved ⇔ hash ⇔ who ⇔ when (CHECK); hash is 64 hex |
 | `version` | ≥ 1; every write names `baseVersion` (0 = no row) — stale → **409 `CONSULT_CONTENT_VERSION_CONFLICT`** |
 
-A stored wording that no longer passes the content rules is ignored (fail
-closed): a shipped block falls back to CareIN's wording, unapproved; a custom
-block is left out of the library. A row for a key CareIN no longer ships is
-left out.
+**An office's own wording is never discarded silently.** When stored office
+wording (or a custom block's case types) no longer passes today's rules, the
+block is listed as "This office's wording needs attention" — `content` null,
+`attention = { problem, stored }`, not usable. Approve is refused (400
+`CONSULT_BLOCK_NEEDS_ATTENTION`); Disable / Enable carry the stored wording and
+approval through untouched (writes read the row, not the merged view). Only an
+explicit Edit (fixing it) or "Use CareIN's wording" changes it. A row for a key
+CareIN no longer ships is left out.
+
+Re-enabling a disabled block keeps its approval, **by design**: disabling hides
+a block without changing its wording, and an approval only counts while its
+stored hash equals the hash of the wording now.
+
+Two first writes to the same never-touched block (two people approving at
+once) both find no row; the primary key refuses the second INSERT, which the
+route answers as **409 `CONSULT_CONTENT_VERSION_CONFLICT`**, never a 500.
 
 `tc_consults` gains `case_type` (NULL or one of the seven), `personal_note`
 (text NOT NULL DEFAULT '', ≤ 600, shown to the patient) and `block_keys`

@@ -314,6 +314,55 @@ office manager.
    on, your note is still there, and the top right says **Saved**. (Optional:
    press **Gum health** — it asks before replacing your picks.)
 
+## Review round 1
+
+Independent review: PASS, RED, no blocking finding. Fix round on new commits
+only. No pre-CB-T test was touched this round.
+
+| Item | Change | Tests |
+|---|---|---|
+| **1** video link | `videoUrlProblem` (the shared rule the server enforces) now refuses any whitespace, control character, backslash or angle bracket in the RAW string before parsing (URL parsing would quietly strip a tab or turn `\` into `/`), then requires https, a host exactly in the allowlist (no look-alike, no trailing dot), no port, no login part, and **raw === parsed `href`**. Because the two must be equal, what is stored is the parsed href. | Shared: port, default `:443` (dropped by the parser → refused), tab inside, newline after, newline/space before, zero-width, backslash before `@`, `<script>` in the path, userinfo, two look-alike hosts, trailing dot, upper-case host, missing trailing slash, http, `javascript:`; four valid links stored as their href. Backend: a valid link stored as `new URL(x).href`; four probes refused over HTTP |
+| **2** racing first approvals | `mutate` (and add-block) map Postgres `23505` to **409 `CONSULT_CONTENT_VERSION_CONFLICT`**. | Backend: the store's INSERT throws unique_violation once (the other approver committed in between) → 409, no audit row |
+| **3** plain text | `plainTextProblem` also refuses C1 controls (U+0080–U+009F), bidi controls (U+202A–U+202E, U+2066–U+2069), zero-width (U+200B–U+200D, U+FEFF) and U+2028/U+2029. The web-address check no longer lists endings: it refuses `://`, `www.`, and a bare domain — word, dot, 2+ letters with no space after the dot, followed by `/`, space, punctuation or the end. "Dr. Smith", "e.g.", "The end." stay valid. **No shipped wording changed**: every shipped block passes, and the digest of every `key:hash` is unchanged (`0658e5f7…4b90`, pinned by a test). | Shared: each new character refused (block wording and the personal note); `yt.be/x`, `ourpractice.com`, `ourpractice.com today`, `…dentistry.`, `example://x`, `www.example` refused; six ordinary sentences accepted |
+| **4** one-sentence stages | `isOneSentence`: exactly one closing mark, at the end, ignoring the full stops of Dr., Mr., Mrs., Ms., vs., e.g., i.e. | "Dr. Smith can help.", "Mrs. Lee and Mr. Day can help.", "…e.g. over months.", "…vs. fillings…" valid; "One. Two." and no ending refused |
+| **5** save request case types | `ConsultBlockSaveRequest.caseTypes` refuses duplicates (no CHECK added). | Shared + backend (400 `VALIDATION_FAILED`) |
+| **6** never discard office wording | The merge no longer falls back to CareIN's wording or drops a custom block. Stored office wording (or custom case types) that fails today's rules lists the block with **`attention: { problem, stored }`**, `content`/`contentHash` null, not usable ("This office's wording needs attention", the failing rule named, the stored text shown as plain text). Writes now read what they keep from the ROW, not the merged view, so Disable/Enable carry the stored wording and approval through byte for byte. **Approve is refused** for such a block (400 **`CONSULT_BLOCK_NEEDS_ATTENTION`**, new code) — approving wording that fails the rules cannot make it usable, so the honest answer is "fix it first"; it is untouched. Only Edit (which opens with the stored text) or "Use CareIN's wording" changes it. The builder never offers such a block. | Shared: flagged shipped and custom rows (bad wording, bad case type). Backend: approve refused; disable → enable keeps `own_content` and `approved_hash` exactly; a consult cannot use it; Edit fixes it; reset refused for a custom one. Client: chip, rule, stored text, no Approve, Edit prefilled; builder does not offer it |
+| **7** builder before the library loads | The seven case types are disabled while the library is null, with "Loading this office's wording…"; on a failure, "Couldn't load this office's wording: …" and **Try again** (reloads the library). | Client: disabled + line + click saves nothing; failure + Try again calls the reload |
+| **8** re-enable keeps approval | Recorded as intended in `routes/tc/consultContent.js` (`kept`) and `docs/TC_SCHEMA.md`: disabling hides a block without changing its wording, and an approval only counts while its stored hash equals the hash of the wording now. | (existing disable/enable test) |
+| **9** FOR SHARE, two real sessions | Throwaway Postgres 16 (same cluster, restarted), as `carein_app`. Session A ran the store's exact `SELECT_KEYS_FOR_SHARE` statement in a transaction and held it 4 s. Session B, with `lock_timeout = 1s`: the **reset** UPDATE and the **disable** UPDATE each failed *canceling statement due to lock timeout*. B's disable without a timeout **waited**, and went through 2 ms after A committed (version 1 → 2). The cluster was stopped afterwards. | — |
+
+**Vocabulary added this round (RED):** error code `CONSULT_BLOCK_NEEDS_ATTENTION`
+(consumers: `consultContent.js`, `TC_CONSULT_ERROR_CODES` + `TC_CONSULT_ERROR`;
+CB-1's key-equality test passes; the library page hides Approve for such a
+block and shows the server message otherwise); `TcConsultBlock.attention`
+(consumers: the shared merge, `consultBlockDisplayTitle`,
+`consultEditableFromStored`, library card/editor, builder `slotsFor`);
+`TcConsultBlock.content` / `contentHash` now nullable and `caseTypes` may be
+empty (every reader updated — `tsc` is the check). `isOneSentence`,
+`consultBlockDisplayTitle`, `consultEditableFromStored` exported.
+`contract.gen.cjs` regenerated with the pinned toolchain.
+
+**Test edits this round:** one CB-T test (added in this slice, not a pre-CB-T
+test) changed its premise as item 6 asked:
+`tests/tc-consult-content.test.ts` "the office's own wording replaces CareIN's;
+stored wording that breaks the rules falls back, unapproved" → "…is KEPT and
+flagged, never replaced" (old: `wording` "careIn"; new: `wording` "office",
+`content` null, `attention` names the rule and holds the stored wording).
+
+**Shipped wording:** unchanged. Appendix A stands as written.
+
+**Gates this round (Node 22.23.5, pnpm 10.4.1):**
+
+| Gate | Result |
+|---|---|
+| `node --check server.js` | ok |
+| `node --test` | **5716 tests, 5713 pass, 0 fail, 3 skipped** |
+| `node scripts/shard-runner.mjs` | 4 shards green, **5716 / 5713 pass / 0 fail / 3 skipped** |
+| `pnpm run check` | clean |
+| `pnpm run test` | **268 files passed, 50 skipped; 3974 passed, 288 skipped** |
+
+No Node 22 deserialize flake and no OOM kill this round.
+
 ## Appendix A — CareIN's shipped wording (for the dentist's review)
 
 Every word a patient can read from CareIN's library, exactly as shipped in `new-dashboard/shared/tc/consultContent.ts`. Nothing here is usable in an office until that office approves it. "Fits" lists the case types a block can be used for; the template line shows what each case type starts with.
