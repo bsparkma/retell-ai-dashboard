@@ -325,3 +325,25 @@ const PLAN_PAGE: SwitchPanelConfig = {
 export function TcPlanPagePanel({ door }: OfficeSwitchPanelProps = {}) {
   return <OfficeSwitchPanel config={PLAN_PAGE} door={door} />;
 }
+
+/** CB-A: the one plain sentence the "Accept this plan" switch is described with. */
+export const PLAN_ACCEPT_SENTENCE =
+  "Patients can accept their treatment plan on the plan page: they read the office's financial consent, tick to accept and type their full name. Offered only once the office has approved its own consent wording.";
+
+const PLAN_ACCEPT: SwitchPanelConfig = {
+  prefix: "tc-plan-accept",
+  path: "tc-plan-accept-offices",
+  noun: "Accept this plan",
+  icon: <FileLock2 className="w-4 h-4" />,
+  title: "TC plan acceptance (patient page)",
+  description: PLAN_ACCEPT_SENTENCE,
+  confirmDescription:
+    "Patients in this office will be able to accept their plan online once the office's financial consent wording is approved. An acceptance moves the case to Accepted and alerts the team. Nothing is written to Open Dental. You can turn it off again at any time, instantly.",
+  load: () => api.getTcPlanAcceptOffices(),
+  save: (office, enabled) => api.setTcPlanAcceptOfficeEnabled(office, enabled),
+};
+
+/** The "Accept this plan" switch (CB-A). */
+export function TcPlanAcceptPanel({ door }: OfficeSwitchPanelProps = {}) {
+  return <OfficeSwitchPanel config={PLAN_ACCEPT} door={door} />;
+}

@@ -74,7 +74,14 @@ import type {
   TcPlanPageSendRequest,
   TcPlanPageStatus,
   TcPlanPageSummary,
+  PlanChartEvent,
 } from "@shared/tc/planPage";
+import type {
+  TcPlanAcceptConsentApproveRequest,
+  TcPlanAcceptConsentSaveRequest,
+  TcPlanAcceptConsentState,
+  TcPlanActivity,
+} from "@shared/tc/planAccept";
 import type { ServedFunnel } from "./reports/funnel";
 
 type CaseStatusId = z.infer<typeof CaseStatus>;
@@ -1370,6 +1377,79 @@ export function revokePlanPage(office: OfficeId, caseId: string, pageId: string)
     office,
     body: {},
   }).then((r) => r.status);
+}
+
+// ── "Accept this plan" (CB-A) ──────────────────────────────────────────────
+
+/**
+ * The ready-made chart note for a plan event: the activity item the existing
+ * "Log to chart" dialog opens (made once per page and event; writes nothing to
+ * Open Dental — only the dialog's Confirm does).
+ */
+export function makePlanChartItem(
+  office: OfficeId,
+  caseId: string,
+  pageId: string,
+  event: PlanChartEvent,
+): Promise<{ itemId: string; created: boolean }> {
+  return tcRequest<{ itemId: string; created: boolean }>(planPages(caseId, `/${pageId}/chart-item`), {
+    method: "POST",
+    office,
+    body: { event },
+  });
+}
+
+/** The printable "Accepted plan" record, as an object URL the caller opens (and revokes). */
+export async function openPlanAcceptRecord(office: OfficeId, caseId: string, pageId: string): Promise<string> {
+  const url = new URL(`${BASE}${planPages(caseId, `/${pageId}/record`)}`, window.location.origin);
+  url.searchParams.set("office", office);
+  const res = await fetch(url.toString(), {
+    credentials: "include",
+    headers: DASHBOARD_TOKEN ? { Authorization: `Bearer ${DASHBOARD_TOKEN}` } : {},
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) {
+    let code: string | null = null;
+    let message = `HTTP ${res.status}`;
+    try {
+      const obj = (await res.json()) as { error?: unknown; code?: unknown };
+      if (typeof obj.error === "string") message = obj.error;
+      if (typeof obj.code === "string") code = obj.code;
+    } catch {
+      /* not JSON */
+    }
+    throw new TcApiError(message, res.status, code, null, []);
+  }
+  return URL.createObjectURL(new Blob([await res.text()], { type: "text/html" }));
+}
+
+/** The office's financial-consent wording (or the draft placeholder), its approval and the switch. */
+export function getPlanAcceptConsent(office: OfficeId): Promise<TcPlanAcceptConsentState> {
+  return tcRequest<{ consent: TcPlanAcceptConsentState }>("/tc/plan-accept/consent", { office }).then((r) => r.consent);
+}
+
+/** Save new wording over the version the editor loaded. Clears any approval. */
+export function savePlanAcceptConsent(office: OfficeId, body: TcPlanAcceptConsentSaveRequest): Promise<TcPlanAcceptConsentState> {
+  return tcRequest<{ consent: TcPlanAcceptConsentState }>("/tc/plan-accept/consent", { method: "PUT", office, body }).then(
+    (r) => r.consent,
+  );
+}
+
+/** Approve exactly the wording the approver read (its version and hash). */
+export function approvePlanAcceptConsent(
+  office: OfficeId,
+  body: TcPlanAcceptConsentApproveRequest,
+): Promise<TcPlanAcceptConsentState> {
+  return tcRequest<{ consent: TcPlanAcceptConsentState }>("/tc/plan-accept/consent/approve", {
+    method: "POST",
+    office,
+    body,
+  }).then((r) => r.consent);
+}
+
+/** The alert watch's feed: first views and acceptances in the last day. Ids and times only. */
+export function getPlanActivity(office: OfficeId): Promise<TcPlanActivity> {
+  return tcRequest<{ activity: TcPlanActivity }>("/tc/plan-accept/activity", { office }).then((r) => r.activity);
 }
 
 // ── Consult content library (CB-T) ─────────────────────────────────────────
