@@ -14828,6 +14828,16 @@ __export(contract_entry_exports, {
   CHECKOUT_INBOX_DISMISS_REASON: () => CHECKOUT_INBOX_DISMISS_REASON,
   CHECKOUT_PHASE_NAME_RE: () => CHECKOUT_PHASE_NAME_RE,
   CHECKOUT_QUESTION_MAX: () => CHECKOUT_QUESTION_MAX,
+  CONSULT_DEFAULT_SECTIONS_ON: () => CONSULT_DEFAULT_SECTIONS_ON,
+  CONSULT_FINANCING_MAX: () => CONSULT_FINANCING_MAX,
+  CONSULT_FINDINGS_MAX: () => CONSULT_FINDINGS_MAX,
+  CONSULT_FINDING_TEXT_MAX: () => CONSULT_FINDING_TEXT_MAX,
+  CONSULT_GALLERY_PICKS_MAX: () => CONSULT_GALLERY_PICKS_MAX,
+  CONSULT_NEXT_STEP_MAX: () => CONSULT_NEXT_STEP_MAX,
+  CONSULT_PRESENTER_NOTES_MAX: () => CONSULT_PRESENTER_NOTES_MAX,
+  CONSULT_SECTIONS: () => CONSULT_SECTIONS,
+  CONSULT_SECTIONS_COMING_SOON: () => CONSULT_SECTIONS_COMING_SOON,
+  CONSULT_SECTION_LABELS: () => CONSULT_SECTION_LABELS,
   CaseCategory: () => CaseCategory,
   CaseEventType: () => CaseEventType,
   CaseStatus: () => CaseStatus,
@@ -14838,6 +14848,8 @@ __export(contract_entry_exports, {
   CommunicationStatus: () => CommunicationStatus,
   ConsentSource: () => ConsentSource,
   ConsentState: () => ConsentState,
+  ConsultSectionKey: () => ConsultSectionKey,
+  ConsultTooth: () => ConsultTooth,
   ContactAttemptDetail: () => ContactAttemptDetail,
   ContactPreference: () => ContactPreference,
   DEFAULT_NOTIFICATION_LEVEL: () => DEFAULT_NOTIFICATION_LEVEL,
@@ -15053,6 +15065,8 @@ __export(contract_entry_exports, {
   TC_CHECKOUT_WAITING: () => TC_CHECKOUT_WAITING,
   TC_CHECKOUT_WORKUP_SECTIONS: () => TC_CHECKOUT_WORKUP_SECTIONS,
   TC_CHECKOUT_WORKUP_SECTION_LABELS: () => TC_CHECKOUT_WORKUP_SECTION_LABELS,
+  TC_CONSULT_ERROR: () => TC_CONSULT_ERROR,
+  TC_CONSULT_ERROR_CODES: () => TC_CONSULT_ERROR_CODES,
   TC_EMAIL_IDENTITY_ADDRESS: () => TC_EMAIL_IDENTITY_ADDRESS,
   TC_EMAIL_IDENTITY_ADDRESS_LABEL: () => TC_EMAIL_IDENTITY_ADDRESS_LABEL,
   TC_EMAIL_IDENTITY_FIELD_LABELS: () => TC_EMAIL_IDENTITY_FIELD_LABELS,
@@ -15155,6 +15169,11 @@ __export(contract_entry_exports, {
   TcCheckoutWorkupRequest: () => TcCheckoutWorkupRequest,
   TcCollectAtCheckout: () => TcCollectAtCheckout,
   TcCommunication: () => TcCommunication,
+  TcConsult: () => TcConsult,
+  TcConsultDocument: () => TcConsultDocument,
+  TcConsultFinancingChoice: () => TcConsultFinancingChoice,
+  TcConsultFinding: () => TcConsultFinding,
+  TcConsultSaveRequest: () => TcConsultSaveRequest,
   TcContactConsent: () => TcContactConsent,
   TcEmailIdentityField: () => TcEmailIdentityField,
   TcEmailIdentityFieldState: () => TcEmailIdentityFieldState,
@@ -15279,6 +15298,7 @@ __export(contract_entry_exports, {
   communicationToRow: () => communicationToRow,
   composePrintDocument: () => composePrintDocument,
   contrastOnWhite: () => contrastOnWhite,
+  defaultConsultDocument: () => defaultConsultDocument,
   defaultNextTouchDate: () => defaultNextTouchDate,
   defaultPrintTemplate: () => defaultPrintTemplate,
   effectivePrintStyling: () => effectivePrintStyling,
@@ -15297,6 +15317,7 @@ __export(contract_entry_exports, {
   hygieneMessagePill: () => hygieneMessagePill,
   hygieneMessagePillLabel: () => hygieneMessagePillLabel,
   intensityFor: () => intensityFor,
+  isConsultSectionBuilt: () => isConsultSectionBuilt,
   isContactAttemptDetail: () => isContactAttemptDetail,
   isDefaultStyling: () => isDefaultStyling,
   isHttpsLink: () => isHttpsLink,
@@ -16201,7 +16222,18 @@ var TcGalleryCase = import_zod5.z.object({
   doctorName: ShortText,
   beforeBlobKey: ShortText.min(1),
   afterBlobKey: ShortText.min(1),
-  createdAt: IsoTimestamp
+  createdAt: IsoTimestamp,
+  // CB-1: the office keeps the patient's consent on file (teeth only, never
+  // faces). Only a marked case may be picked into a consult. Defaults keep
+  // rows read before the column existed (and the legacy importer) parseable;
+  // the mark is set ONLY by PUT /api/tc/gallery/:id/consent, never by a create.
+  consentOnFile: import_zod5.z.boolean().default(false),
+  consentBy: ShortText.nullable().default(null),
+  consentAt: IsoTimestamp.nullable().default(null),
+  // CB-1 (PM ruling): a gallery row saved from a smile simulation (linked by
+  // tc_smile_simulations.gallery_id) is an AI picture, not a real result. It
+  // is derived on read, never stored, and can never be picked into a consult.
+  fromSimulation: import_zod5.z.boolean().default(false)
 });
 var TcSmileSimulation = import_zod5.z.object({
   simId: Uuid,
@@ -16334,6 +16366,102 @@ var TcLegacyUserMapEntry = import_zod5.z.object({
   displayName: ShortText,
   legacyRole: ShortText
 });
+var CONSULT_SECTIONS = [
+  "images",
+  "found",
+  "wait",
+  "new_smile",
+  "patients_like_you",
+  "plan",
+  "investment",
+  "next_step"
+];
+var ConsultSectionKey = import_zod5.z.enum(CONSULT_SECTIONS);
+var CONSULT_SECTIONS_COMING_SOON = ["images", "wait", "new_smile"];
+var CONSULT_SECTION_LABELS = {
+  images: "Your images",
+  found: "What we found",
+  wait: "If we wait",
+  new_smile: "Your new smile",
+  patients_like_you: "Patients like you",
+  plan: "Your plan",
+  investment: "Your investment",
+  next_step: "Next step"
+};
+function isConsultSectionBuilt(key) {
+  return !CONSULT_SECTIONS_COMING_SOON.includes(key);
+}
+var CONSULT_DEFAULT_SECTIONS_ON = CONSULT_SECTIONS.filter(isConsultSectionBuilt);
+var CONSULT_FINDINGS_MAX = 20;
+var CONSULT_FINDING_TEXT_MAX = 300;
+var CONSULT_GALLERY_PICKS_MAX = 6;
+var CONSULT_FINANCING_MAX = 4;
+var CONSULT_NEXT_STEP_MAX = 500;
+var CONSULT_PRESENTER_NOTES_MAX = 2e3;
+var ConsultTooth = import_zod5.z.number().int().refine((t) => t >= 1 && t <= 32 || t >= 101 && t <= 120, "Not a tooth number");
+var TcConsultFinding = import_zod5.z.object({
+  text: import_zod5.z.string().trim().min(1).max(CONSULT_FINDING_TEXT_MAX),
+  teeth: import_zod5.z.array(ConsultTooth).max(32)
+}).strict();
+var TcConsultFinancingChoice = import_zod5.z.object({
+  providerKey: import_zod5.z.string().min(1).max(60),
+  termMonths: import_zod5.z.number().int().min(1).max(120)
+}).strict();
+function noDuplicates(key) {
+  return (list) => new Set(list.map(key)).size === list.length;
+}
+var TcConsultDocument = import_zod5.z.object({
+  sectionsOn: import_zod5.z.array(ConsultSectionKey).max(CONSULT_SECTIONS.length).refine(noDuplicates((k) => k), "A section is listed twice").refine((list) => list.every(isConsultSectionBuilt), "A coming-soon section cannot be switched on"),
+  findings: import_zod5.z.array(TcConsultFinding).max(CONSULT_FINDINGS_MAX),
+  galleryPicks: import_zod5.z.array(Uuid).max(CONSULT_GALLERY_PICKS_MAX).refine(noDuplicates((id) => id), "A gallery case is picked twice"),
+  financingChoices: import_zod5.z.array(TcConsultFinancingChoice).max(CONSULT_FINANCING_MAX).refine(
+    noDuplicates((c) => `${c.providerKey}|${c.termMonths}`),
+    "A financing option is chosen twice"
+  ),
+  showPayInFull: import_zod5.z.boolean(),
+  nextStep: import_zod5.z.string().max(CONSULT_NEXT_STEP_MAX),
+  /** PRIVATE to the presenter — never shown to the patient. */
+  presenterNotes: import_zod5.z.string().max(CONSULT_PRESENTER_NOTES_MAX)
+}).strict();
+var TcConsult = TcConsultDocument.extend({
+  caseId: Uuid,
+  officeId: OfficeId,
+  version: import_zod5.z.number().int().min(0),
+  createdAt: IsoTimestamp.nullable(),
+  createdBy: ShortText.nullable(),
+  updatedAt: IsoTimestamp.nullable(),
+  updatedBy: ShortText.nullable()
+}).strict();
+var TcConsultSaveRequest = TcConsultDocument.extend({
+  baseVersion: import_zod5.z.number().int().min(0)
+}).strict();
+function defaultConsultDocument() {
+  return {
+    sectionsOn: [...CONSULT_DEFAULT_SECTIONS_ON],
+    findings: [],
+    galleryPicks: [],
+    financingChoices: [],
+    showPayInFull: true,
+    nextStep: "",
+    presenterNotes: ""
+  };
+}
+var TC_CONSULT_ERROR_CODES = [
+  "CONSULT_VERSION_CONFLICT",
+  // 409 — someone saved since this document was loaded
+  "GALLERY_PICK_UNKNOWN",
+  // 400 — not a gallery case of THIS office
+  "GALLERY_PICK_SIMULATED",
+  // 400 — an AI smile simulation, not a real result
+  "GALLERY_PICK_NOT_CONSENTED"
+  // 400 — the case has no consent on file
+];
+var TC_CONSULT_ERROR = {
+  CONSULT_VERSION_CONFLICT: "CONSULT_VERSION_CONFLICT",
+  GALLERY_PICK_UNKNOWN: "GALLERY_PICK_UNKNOWN",
+  GALLERY_PICK_SIMULATED: "GALLERY_PICK_SIMULATED",
+  GALLERY_PICK_NOT_CONSENTED: "GALLERY_PICK_NOT_CONSENTED"
+};
 
 // shared/tc/rows.ts
 function caseToRows(tcCase, newId) {
@@ -21752,6 +21880,16 @@ function odToothText(tooth) {
   CHECKOUT_INBOX_DISMISS_REASON,
   CHECKOUT_PHASE_NAME_RE,
   CHECKOUT_QUESTION_MAX,
+  CONSULT_DEFAULT_SECTIONS_ON,
+  CONSULT_FINANCING_MAX,
+  CONSULT_FINDINGS_MAX,
+  CONSULT_FINDING_TEXT_MAX,
+  CONSULT_GALLERY_PICKS_MAX,
+  CONSULT_NEXT_STEP_MAX,
+  CONSULT_PRESENTER_NOTES_MAX,
+  CONSULT_SECTIONS,
+  CONSULT_SECTIONS_COMING_SOON,
+  CONSULT_SECTION_LABELS,
   CaseCategory,
   CaseEventType,
   CaseStatus,
@@ -21762,6 +21900,8 @@ function odToothText(tooth) {
   CommunicationStatus,
   ConsentSource,
   ConsentState,
+  ConsultSectionKey,
+  ConsultTooth,
   ContactAttemptDetail,
   ContactPreference,
   DEFAULT_NOTIFICATION_LEVEL,
@@ -21977,6 +22117,8 @@ function odToothText(tooth) {
   TC_CHECKOUT_WAITING,
   TC_CHECKOUT_WORKUP_SECTIONS,
   TC_CHECKOUT_WORKUP_SECTION_LABELS,
+  TC_CONSULT_ERROR,
+  TC_CONSULT_ERROR_CODES,
   TC_EMAIL_IDENTITY_ADDRESS,
   TC_EMAIL_IDENTITY_ADDRESS_LABEL,
   TC_EMAIL_IDENTITY_FIELD_LABELS,
@@ -22079,6 +22221,11 @@ function odToothText(tooth) {
   TcCheckoutWorkupRequest,
   TcCollectAtCheckout,
   TcCommunication,
+  TcConsult,
+  TcConsultDocument,
+  TcConsultFinancingChoice,
+  TcConsultFinding,
+  TcConsultSaveRequest,
   TcContactConsent,
   TcEmailIdentityField,
   TcEmailIdentityFieldState,
@@ -22203,6 +22350,7 @@ function odToothText(tooth) {
   communicationToRow,
   composePrintDocument,
   contrastOnWhite,
+  defaultConsultDocument,
   defaultNextTouchDate,
   defaultPrintTemplate,
   effectivePrintStyling,
@@ -22221,6 +22369,7 @@ function odToothText(tooth) {
   hygieneMessagePill,
   hygieneMessagePillLabel,
   intensityFor,
+  isConsultSectionBuilt,
   isContactAttemptDetail,
   isDefaultStyling,
   isHttpsLink,
