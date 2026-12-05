@@ -20,6 +20,9 @@
  *                     (FEATURE_DISABLED) until items 39 (SMS) and 40 (email).
  *   /cases/:caseId/consult  the Consult Builder (CB-1): GET / PUT the case's
  *                     one saved consult (whole document, optimistic version).
+ *   /consult-content  the consult content library (CB-T): read on tc.full;
+ *                     approve / edit / reset / disable / add need
+ *                     tc.consult_content (admin + office).
  *                     Postgres-only.
  *   /gallery          before/after metadata (blob keys only), and the consent
  *                     mark (CB-1: PUT / DELETE /:id/consent)
@@ -97,6 +100,9 @@ router.use('/cases/from-call', tcFull, require('./intakeFromCall'));
 // (GET/PUT /cases/:caseId/consult). Registered before /cases; its two routes
 // carry requireOffice themselves, and every other /cases path falls through.
 router.use('/cases', tcFull, require('./consults'));
+// CB-T: the consult content library. Read on tc.full; every write also needs
+// tc.consult_content (admin + office), checked per route in consultContent.js.
+router.use('/consult-content', tcFull, require('./consultContent'));
 router.use('/cases', tcFull, require('./cases'));
 router.use('/followups', tcFull, require('./followups'));
 router.use('/hygiene-intakes', requirePermission('tc.hygiene'), require('./hygiene'));

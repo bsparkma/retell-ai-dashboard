@@ -24,6 +24,17 @@
  * The plan is not stored: it is read live from the case (phase and item ids are
  * regenerated on every plan save and Open Dental pull).
  *
+ * CB-T — content blocks. The document carries a case type, a personal note and
+ * the chosen content block keys. A save refuses (400) any block that is not
+ * this office's (CONSULT_BLOCK_UNKNOWN — another office's custom block is
+ * unknown here), is disabled (CONSULT_BLOCK_DISABLED), is not approved in its
+ * current wording (CONSULT_BLOCK_NOT_APPROVED), does not fit the case type
+ * (CONSULT_BLOCK_WRONG_CASE_TYPE), or exceeds a kind's limit
+ * (CONSULT_BLOCK_KIND_LIMIT). The save locks the office rows of the chosen
+ * blocks (FOR SHARE) until it commits. A READ drops a stored block that has
+ * since become unusable and names it in `droppedBlocks`; the stored order is
+ * kept for the rest.
+ *
  * Audit: every read and write, resource type `tc_consult`, resource id = the
  * case id (one consult per case), office stamped. Ids only — findings, next
  * step and presenter notes are never copied into audit_log (hard rule 8).
@@ -37,8 +48,17 @@ const { randomUUID } = require('node:crypto');
 const { contract, requireOffice, actorEmail, parseBody, h, auditTc, iso, notFound } = require('./helpers');
 const { withTenantTx } = require('./tx');
 const tenantDb = require('../../platform/tenantDb');
+const contentStore = require('./consultContentStore');
 
-const { TcConsult, TcConsultSaveRequest, Uuid, defaultConsultDocument, TC_CONSULT_ERROR } = contract;
+const {
+  TcConsult,
+  TcConsultSaveRequest,
+  Uuid,
+  defaultConsultDocument,
+  TC_CONSULT_ERROR,
+  CONSULT_BLOCK_KIND_MAX,
+  consultBlockFits,
+} = contract;
 
 // Mounted at /cases (before the case router), with the gate on each route
 // rather than router.use, so requests for other /cases paths pass through
@@ -59,6 +79,9 @@ const COLS = [
   'show_pay_in_full',
   'next_step',
   'presenter_notes',
+  'case_type',
+  'personal_note',
+  'block_keys',
   'created_at',
   'created_by',
   'updated_at',
@@ -71,8 +94,56 @@ function jsonArray(v) {
   return Array.isArray(v) ? v : [];
 }
 
-/** DB row (or none) → contract entity, with picks narrowed to `allowedPicks`. */
-function toContract(office, caseId, row, allowedPicks) {
+/**
+ * Which of `keys` a consult of `caseType` may show now: usable in this office
+ * and fitting. Returns the kept keys (stored order) and the dropped ones.
+ */
+function narrowBlocks(keys, caseType, blocks) {
+  const byKey = new Map(blocks.map((b) => [b.key, b]));
+  const kept = [];
+  const dropped = [];
+  for (const k of keys) {
+    const b = byKey.get(k);
+    if (b && b.usable && caseType && consultBlockFits(b, caseType)) kept.push(k);
+    else dropped.push(k);
+  }
+  return { kept, dropped };
+}
+
+/**
+ * The first reason `keys` cannot be saved for `caseType`, or null.
+ * @returns {{ code: string, error: string } | null}
+ */
+function blockRefusal(keys, caseType, blocks) {
+  const byKey = new Map(blocks.map((b) => [b.key, b]));
+  const perKind = { intro: 0, education: 0, if_we_wait: 0, next_steps: 0 };
+  for (const k of keys) {
+    const b = byKey.get(k);
+    if (!b) {
+      return { code: TC_CONSULT_ERROR.CONSULT_BLOCK_UNKNOWN, error: "A chosen content block is not one of this office's" };
+    }
+    if (b.disabled) {
+      return { code: TC_CONSULT_ERROR.CONSULT_BLOCK_DISABLED, error: 'A chosen content block has been disabled by the office' };
+    }
+    if (b.approval !== 'approved') {
+      return {
+        code: TC_CONSULT_ERROR.CONSULT_BLOCK_NOT_APPROVED,
+        error: 'A chosen content block is waiting for an office manager to approve its wording',
+      };
+    }
+    if (!caseType || !consultBlockFits(b, caseType)) {
+      return { code: TC_CONSULT_ERROR.CONSULT_BLOCK_WRONG_CASE_TYPE, error: "A chosen content block does not fit this case type" };
+    }
+    perKind[b.kind] += 1;
+    if (perKind[b.kind] > CONSULT_BLOCK_KIND_MAX[b.kind]) {
+      return { code: TC_CONSULT_ERROR.CONSULT_BLOCK_KIND_LIMIT, error: 'Too many content blocks of one kind' };
+    }
+  }
+  return null;
+}
+
+/** DB row (or none) → contract entity, with picks narrowed to `allowedPicks` and blocks to `blocks`' usable ones. */
+function toContract(office, caseId, row, allowedPicks, blocks) {
   if (!row) {
     return TcConsult.parse({
       ...defaultConsultDocument(),
@@ -83,9 +154,12 @@ function toContract(office, caseId, row, allowedPicks) {
       createdBy: null,
       updatedAt: null,
       updatedBy: null,
+      droppedBlocks: [],
     });
   }
   const picks = (row.gallery_picks || []).map(String).filter((id) => allowedPicks.has(id));
+  const caseType = row.case_type == null ? null : String(row.case_type);
+  const { kept, dropped } = narrowBlocks((row.block_keys || []).map(String), caseType, blocks);
   return TcConsult.parse({
     sectionsOn: row.sections_on || [],
     findings: jsonArray(row.findings),
@@ -94,6 +168,10 @@ function toContract(office, caseId, row, allowedPicks) {
     showPayInFull: row.show_pay_in_full,
     nextStep: row.next_step,
     presenterNotes: row.presenter_notes,
+    caseType,
+    personalNote: row.personal_note ?? '',
+    blocks: kept,
+    droppedBlocks: dropped,
     caseId: row.case_id,
     officeId: row.office_id,
     version: Number(row.version),
@@ -180,7 +258,8 @@ router.get(
       if (!(await caseExists(pool, office, caseId, false))) return null;
       const row = await loadRow(pool, office, caseId);
       const { presentable } = await galleryStatus(pool, office, row ? (row.gallery_picks || []).map(String) : [], false);
-      return toContract(office, caseId, row, presentable);
+      const blocks = row && (row.block_keys || []).length > 0 ? await contentStore.loadBlocks(pool, office) : [];
+      return toContract(office, caseId, row, presentable, blocks);
     });
     if (!consult) return notFound(res, 'case');
 
@@ -236,6 +315,10 @@ router.put(
         };
       }
 
+      const blocks = input.blocks.length > 0 ? await contentStore.loadBlocksForSave(client, office, input.blocks) : [];
+      const blocked = blockRefusal(input.blocks, input.caseType, blocks);
+      if (blocked) return { kind: 'refused', status: 400, code: blocked.code, error: blocked.error };
+
       const conflict = {
         kind: 'refused',
         status: 409,
@@ -251,8 +334,9 @@ router.put(
         if (input.baseVersion !== 0) return conflict;
         await client.query(
           `INSERT INTO tc_consults (consult_id, office_id, case_id, version, sections_on, findings, gallery_picks,
-              financing_choices, show_pay_in_full, next_step, presenter_notes, created_by, updated_by)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10, $11, $12, $13)`,
+              financing_choices, show_pay_in_full, next_step, presenter_notes, created_by, updated_by, case_type,
+              personal_note, block_keys)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16)`,
           [
             randomUUID(),
             office,
@@ -267,6 +351,9 @@ router.put(
             input.presenterNotes,
             actor,
             actor,
+            input.caseType,
+            input.personalNote,
+            input.blocks,
           ]
         );
       } else {
@@ -274,7 +361,7 @@ router.put(
         const upd = await client.query(
           `UPDATE tc_consults SET version = $4, sections_on = $5, findings = $6::jsonb, gallery_picks = $7,
               financing_choices = $8::jsonb, show_pay_in_full = $9, next_step = $10, presenter_notes = $11,
-              updated_at = now(), updated_by = $12
+              updated_at = now(), updated_by = $12, case_type = $13, personal_note = $14, block_keys = $15
             WHERE office_id = $1 AND case_id = $2 AND version = $3
             RETURNING consult_id`,
           [
@@ -290,6 +377,9 @@ router.put(
             input.nextStep,
             input.presenterNotes,
             actor,
+            input.caseType,
+            input.personalNote,
+            input.blocks,
           ]
         );
         if (upd.rows.length === 0) return conflict;
@@ -297,7 +387,7 @@ router.put(
 
       // Read back what was persisted — the response is the stored row, never the request.
       const row = await loadRow(client, office, caseId);
-      return { kind: 'ok', created: !existing, consult: toContract(office, caseId, row, presentable) };
+      return { kind: 'ok', created: !existing, consult: toContract(office, caseId, row, presentable, blocks) };
     }).catch((err) => {
       // Two first saves racing past the case lock cannot both insert: the
       // UNIQUE (office_id, case_id) refuses the second, which is a conflict.

@@ -132,6 +132,16 @@ test('the office notification default is admin + office only (item 53 / PM addit
   }
 });
 
+test('the consult content library is admin + office only; tc chooses blocks but cannot edit them (CB-T)', () => {
+  for (const role of TENANT_ROLES) {
+    assert.equal(
+      roleHasPermission(role, 'tc.consult_content'),
+      role === 'admin' || role === 'office',
+      `${role} and tc.consult_content`
+    );
+  }
+});
+
 test("tc is read-only on voice: reads yes, every voice write no", () => {
   assert.ok(roleHasPermission('tc', 'voice.read'));
   for (const action of ['voice.write', 'voice.sync', 'voice.transcribe', 'voice.chart_write', 'voice.send_to_tc']) {

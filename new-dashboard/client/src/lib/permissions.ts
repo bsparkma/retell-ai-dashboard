@@ -26,6 +26,7 @@ export const ACTIONS = [
   "rcm.read",
   "rcm.settings",
   "rcm.write",
+  "tc.consult_content",
   "tc.full",
   "tc.hygiene",
   "tc.notification_defaults",
