@@ -80,6 +80,9 @@ export * from "../../new-dashboard/shared/tc/planPage";
 // CB-A: "Accept this plan" — the consent hash, the accept form, the section and
 // the printable record, the device label and the ready-made chart-note wording.
 export * from "../../new-dashboard/shared/tc/planAccept";
+// CB-P2: the office logo — its allowed types, size limits, the magic-byte
+// reader the upload route refuses by, and the settings card's shapes.
+export * from "../../new-dashboard/shared/tc/officeLogo";
 // The routes compose small request shapes (status-transition bodies, complete/
 // reschedule payloads) from contract pieces; export the SAME zod instance so
 // those shapes and the contract schemas share one library version.

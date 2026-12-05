@@ -480,3 +480,94 @@ describe("P — Send to patient", () => {
     expect(html).not.toMatch(/Watch a short video/);
   });
 });
+
+// ── CB-P2: "What we found" on the patient page ──────────────────────────────
+
+const FINDINGS = [
+  { text: "A cracked filling <img src=x onerror=alert(1)> & \"decay\"", teeth: [30] },
+  { text: "Early gum disease", teeth: [3, 14] },
+];
+
+/** A CB-P1 snapshot (no findings key). */
+const OLD_SNAPSHOT = {
+  schemaVersion: 1,
+  office: { name: "Roland Family Dental", phone: "(918) 555-0100" },
+  personalNote: "It was good to see you today.",
+  welcome: { title: "Welcome", paragraphs: ["We are glad you are here."] },
+  education: { title: "Implants", paragraphs: ["An implant replaces the root."], video: null },
+  plan: {
+    phases: [{ name: "Phase 1", lines: [{ text: "Implant", tooth: "30", feeCents: 300000, insuranceEstCents: 100000, patientPortionCents: 200000 }] }],
+    totals: { feeCents: 300000, insuranceEstCents: 100000, patientPortionCents: 200000 },
+  },
+  investment: {
+    patientPortionCents: 200000,
+    options: [{ providerLabel: "CareCredit", months: 12, apr: 0, isPromo: true, monthlyCents: 16667 }],
+    payInFull: { cents: 190000, savingsCents: 10000, discountPercent: 5 },
+  },
+  ifWeWait: [],
+  gallery: [{ galleryId: "11111111-1111-4111-8111-111111111111", category: "Implants", description: "Lower right" }],
+  nextSteps: { block: null, line: "Call us to book." },
+  expiresAt: "2027-01-04T18:00:00.000Z",
+};
+/** sha256 of develop 83b40fd5's renderer output for OLD_SNAPSHOT (the backend test pins the same value). */
+const OLD_RENDER_SHA256 = "0885fed590603d164629363d02964601e6caa2eeb24d8f13254ab7bd3a6b95ac";
+
+describe("CB-P2 — What we found", () => {
+  it("enters the snapshot only with its section on and at least one finding", () => {
+    expect(built(undefined, { findings: FINDINGS }).findings).toEqual(FINDINGS);
+    expect("findings" in built(undefined, { findings: [] })).toBe(false);
+    expect("findings" in built()).toBe(false);
+    const off = built(undefined, { findings: FINDINGS, sectionsOn: ["intro", "education", "plan"] });
+    expect("findings" in off).toBe(false);
+  });
+
+  it("is drawn escaped, under its own heading, after the welcome and before the treatment, the plan and the fees", () => {
+    const html = renderPlanPageDocument(built(undefined, { findings: FINDINGS }), { imageSrc: () => null });
+    expect(html).toContain('<section data-section="found"><h2>What we found</h2><ul>');
+    expect(html).toContain(
+      '<li>A cracked filling &lt;img src=x onerror=alert(1)&gt; &amp; &quot;decay&quot; <span class="tooth">(tooth #30)</span></li>',
+    );
+    expect(html).toContain('<li>Early gum disease <span class="tooth">(teeth #3, #14)</span></li>');
+    expect(html).not.toMatch(/<img src=x/);
+    const at = (s: string) => html.indexOf(`data-section="${s}"`);
+    expect(at("welcome")).toBeLessThan(at("found"));
+    expect(at("found")).toBeLessThan(at("education"));
+    expect(at("found")).toBeLessThan(at("plan"));
+    expect(at("found")).toBeLessThan(at("investment"));
+  });
+
+  it("an old snapshot without findings still parses and draws byte for byte as before (and with no logo)", async () => {
+    const content = TcPlanPageContent.parse(OLD_SNAPSHOT);
+    const opts = { imageSrc: (id: string, s: string) => `/img/${id}/${s}`, after: "<form>x</form>" };
+    const sha = async (s: string) =>
+      Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    expect(await sha(renderPlanPageDocument(content, opts))).toBe(OLD_RENDER_SHA256);
+    expect(await sha(renderPlanPageDocument(content, { ...opts, logoSrc: null }))).toBe(OLD_RENDER_SHA256);
+  });
+
+  it("the strict snapshot refuses an empty list, a blank finding and a stray key", () => {
+    const base = TcPlanPageContent.parse(OLD_SNAPSHOT);
+    for (const findings of [[], [{ text: "", teeth: [] }], [{ text: "ok", teeth: [], presenterNote: "x" }]]) {
+      expect(TcPlanPageContent.safeParse({ ...base, findings }).success).toBe(false);
+    }
+  });
+
+  it("the coordinator's preview shows What we found (the frame is the rendered snapshot)", async () => {
+    const api = fakeApi({ enabled: true, accept: ACCEPT_OFF, pages: [] });
+    const content = built(undefined, { findings: FINDINGS });
+    api.preview = vi.fn(async () => ({
+      html: renderPlanPageDocument(content, { imageSrc: () => null }),
+      content,
+      previewHash: PREVIEW_HASH,
+    })) as unknown as PlanPageApi["preview"];
+    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
+    fireEvent.click(await screen.findByTestId("plan-page-preview"));
+    const frame = (await screen.findByTestId("plan-page-frame")) as HTMLIFrameElement;
+    const srcdoc = frame.getAttribute("srcdoc") ?? "";
+    expect(srcdoc).toBe(renderPlanPageDocument(content, { imageSrc: () => null }));
+    expect(srcdoc).toContain("<h2>What we found</h2>");
+    expect(srcdoc).toContain("Early gum disease");
+  });
+});

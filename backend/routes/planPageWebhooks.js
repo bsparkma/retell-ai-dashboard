@@ -20,6 +20,25 @@
  *   POST /p/accept                        (CB-A) accept THIS version: session + CSRF,
  *                                         a strict form, the office's accept switch
  *                                         ON and approved consent wording on file
+ *   GET  /p/logo?t=&v=                    (CB-P2) the office's CURRENT logo, for the
+ *                                         page header: a live link AND its session
+ *                                         (the photos' rule); the office is the
+ *                                         version row's, never a parameter
+ *
+ * (CB-P2) THE OFFICE LOGO. When the version row's office has a logo
+ * (tc_office_logos) and logo storage is set up, the header draws it from
+ * /p/logo — same origin, so the CSP (img-src 'self') is unchanged. It is the
+ * office's logo AT VIEW TIME, not frozen into the snapshot (a logo is the
+ * office's identity, not part of the quote). Without a logo the page is byte
+ * for byte what it was. The logo route answers only a LIVE link with a
+ * session for that very version — a dead link, no session, or no logo is the
+ * neutral page (404). It takes no office, case or key: `v` only busts the
+ * browser's cache when the logo is replaced and selects nothing. Served with
+ * the exact content type stored at upload, nosniff, and
+ * `Cache-Control: private, max-age=300` — private because its URL carries the
+ * link's token (no shared cache may keep it), short so a replaced logo shows
+ * within minutes even without the new `v`. A logo is not PHI, so a served
+ * logo is not audited; a refused one is (`tc_plan.page_logo_view`).
  *
  * (CB-A) "ACCEPT THIS PLAN". Drawn after the plan (the renderer's trusted
  * `after` slot) only while the office's tc_plan_accept_enabled switch is ON —
@@ -86,10 +105,12 @@ const tcPlanAccept = require('../config/tcPlanAccept');
 const acceptStore = require('./tc/planAcceptStore');
 const caseStore = require('./tc/caseStore');
 const caseStatus = require('./tc/caseStatus');
+const logoAssets = require('../services/tc/printAssetStore');
+const logoStore = require('./tc/officeLogoStore');
 const { createHash, randomUUID } = require('node:crypto');
 
 const { access } = pageAccess;
-const { planPageShell, planPageEscape: esc, renderPlanPageDocument, TcPlanPageContent } = contract;
+const { planPageShell, planPageEscape: esc, renderPlanPageDocument, TcPlanPageContent, officeLogoInspect } = contract;
 const {
   TcPlanAcceptForm,
   PLAN_ACCEPT_MOVES_FROM,
@@ -495,6 +516,48 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
     }
   });
 
+  // ── GET /p/logo (CB-P2): the office's current logo, for THIS live link ────
+  router.get('/p/logo', async (req, res) => {
+    const at = clock();
+    const token = tokenOf(req);
+    const resourceType = 'tc_plan.page_logo_view';
+    const live = await resolveOrAnswer(req, res, { token, at, action: 'READ', resourceType, label: 'logo' });
+    if (!live) return undefined;
+    try {
+      const session = await access.sessionFor(req, live, at);
+      if (!session) {
+        await access.auditHit(req, { action: 'READ', resourceType, result: 'UNAUTHORIZED', live });
+        return send(res, 404, NEUTRAL_PAGE);
+      }
+      access.markLive(res);
+      // The office is the VERSION ROW's: nothing in the request can name another.
+      const office = live.row.office_id;
+      const row = logoAssets.isConfigured() ? await tenantDb.withTenantDb(req, (pool) => logoStore.rowFor(pool, office)) : null;
+      if (!row) return send(res, 404, NEUTRAL_PAGE);
+      let bytes;
+      try {
+        bytes = await logoAssets.getLogo(String(row.blob_key));
+      } catch {
+        bytes = null;
+      }
+      const contentType = String(row.content_type);
+      // The bytes must still be what was stored: the type the upload found.
+      const found = bytes ? officeLogoInspect(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length)) : null;
+      if (!found || found.contentType !== contentType) {
+        console.error(`${LOG} logo unreadable office=${office}`);
+        return send(res, 502, UNAVAILABLE_PAGE);
+      }
+      res.status(200);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Length', String(bytes.length));
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.end(bytes);
+    } catch (err) {
+      console.error(`${LOG} logo FAILED (503):`, err && err.message ? err.message : err);
+      return send(res, 503, UNAVAILABLE_PAGE);
+    }
+  });
+
   // ── POST /p/signout: session + CSRF ───────────────────────────────────────
   router.post('/p/signout', async (req, res) => {
     const at = clock();
@@ -563,7 +626,8 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
           return send(res, 503, UNAVAILABLE_PAGE);
         }
         const acceptHtml = acceptSectionHtml(state, { token, session, error, values: typedValues(req.body) });
-        return send(res, status, planDocument(content, { token, session, acceptHtml }));
+        const logoSrc = await logoSrcFor(req, live, token);
+        return send(res, status, planDocument(content, { token, session, acceptHtml, logoSrc }));
       };
       const parsed = TcPlanAcceptForm.safeParse(req.body);
       if (!parsed.success) {
@@ -776,10 +840,33 @@ async function renderPlan(req, res, { live, session, token, at }) {
   }
   // (CB-A) Read BEFORE the disclosure is recorded, so a failed read serves nothing.
   const acceptHtml = acceptSectionHtml(await acceptStateOf(req, live), { token, session });
+  // (CB-P2) The office's current logo, if it has one (else the header is unchanged).
+  const logoSrc = await logoSrcFor(req, live, token);
   await access.auditHit(asViewer(req), { action: 'READ', resourceType: 'tc_plan.page_view', result: 'SUCCESS', live });
   const counted = await tenantDb.withTenantDb(req, (pool) => pageStore.markView(pool, { hash: live.hash, at: at.toISOString() }));
   if (counted === null) return send(res, 200, NEUTRAL_PAGE); // revoked between the resolve and now
-  return send(res, 200, planDocument(content, { token, session, acceptHtml }));
+  return send(res, 200, planDocument(content, { token, session, acceptHtml, logoSrc }));
+}
+
+/**
+ * (CB-P2) The header logo's same-origin src for this live link, or null (no
+ * logo, or logo storage not set up here — then the header is unchanged). The
+ * office is the version row's. `v` is the logo id: it changes on a replace.
+ */
+async function logoSrcFor(req, live, token) {
+  if (!logoAssets.isConfigured()) return null;
+  // The logo is cosmetic and not part of the snapshot: a failed lookup (a DB
+  // error, or this image running before its migration) must never cost the
+  // patient their plan — it draws the header without a logo instead.
+  let row;
+  try {
+    row = await tenantDb.withTenantDb(req, (pool) => logoStore.rowFor(pool, live.row.office_id));
+  } catch {
+    console.warn(`[plan-page] logo lookup failed office=${live.row.office_id}; drawing without a logo`);
+    return null;
+  }
+  if (!row) return null;
+  return `${COOKIE_PATH}/p/logo?t=${encodeURIComponent(token)}&v=${encodeURIComponent(String(row.logo_id))}`;
 }
 
 /**
@@ -787,7 +874,7 @@ async function renderPlan(req, res, { live, session, token, at }) {
  * is one, then the sign-out form. With no accept section the bytes are
  * exactly CB-P1's (the `after` slot is the sign-out form alone).
  */
-function planDocument(content, { token, session, acceptHtml }) {
+function planDocument(content, { token, session, acceptHtml, logoSrc = null }) {
   const t = encodeURIComponent(token);
   const signout =
     `<form method="post" action="${COOKIE_PATH}/p/signout">${hidden(token)}` +
@@ -797,6 +884,7 @@ function planDocument(content, { token, session, acceptHtml }) {
   return renderPlanPageDocument(content, {
     imageSrc: (galleryId, side) => `${COOKIE_PATH}/p/img/${galleryId}/${side}?t=${t}`,
     after: acceptHtml + signout,
+    ...(logoSrc ? { logoSrc } : {}),
   });
 }
 

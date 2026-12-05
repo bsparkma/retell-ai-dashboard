@@ -241,6 +241,8 @@ async function gather(q, req, office, caseId) {
             sectionsOn: (row.sections_on || []).map(String),
             caseType: row.case_type == null ? null : String(row.case_type),
             personalNote: String(row.personal_note ?? ''),
+            // (CB-P2) "What we found" — the stored findings, as the builder saved them.
+            findings: consults.jsonArray(row.findings),
             blocks: (row.block_keys || []).map(String),
             galleryPicks: picks,
             financingChoices: consults.jsonArray(row.financing_choices),

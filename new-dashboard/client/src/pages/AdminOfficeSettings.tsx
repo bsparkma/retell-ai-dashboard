@@ -24,6 +24,10 @@
  *     CareIN turns them on.
  *   - The email identity. It already has a practice home (TC settings →
  *     Practice info); this page links there instead of drawing a second copy.
+ *
+ * (CB-P2) The office logo (shown on TC's patient plan page) is here too, as a
+ * card of its own: an image, not a switch, under the same admin.all gate and
+ * the tc module.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "wouter";
@@ -37,6 +41,7 @@ import { api, type RunbookSwitchState } from "@/lib/api";
 import { hasModule } from "@/lib/modules";
 import { NURTURE_AUTO_SEND_ON_NOTE } from "@shared/tc/nurture";
 import HygienePanel from "./platform/HygienePanel";
+import OfficeLogoPanel from "./admin/OfficeLogoPanel";
 import { TcCheckoutPanel } from "./platform/TcCheckoutPanel";
 import {
   TcAutoCheckoutPanel,
@@ -190,6 +195,8 @@ export default function AdminOfficeSettings() {
             <TcPlanPagePanel door="admin" />
             {/* CB-A: "Accept this plan" on the patient plan page. */}
             <TcPlanAcceptPanel door="admin" />
+            {/* CB-P2: the office logo at the top of the patient plan page. */}
+            <OfficeLogoPanel />
           </>
         )}
         {hyg && (

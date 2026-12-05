@@ -2437,6 +2437,15 @@ export const api = {
     return request<RunbookSwitchState>(`${OFFICE_SWITCH_BASE.admin}/runbook-switches`);
   },
 
+  /**
+   * (CB-P2) Every office's plan-page logo, the practice's door only. Upload,
+   * remove and the preview bytes go through features/tc/officeLogoApi.ts (TC's
+   * transport: ?office=, multipart).
+   */
+  async getOfficeLogos(): Promise<unknown> {
+    return request<unknown>(`${OFFICE_SWITCH_BASE.admin}/office-logos`);
+  },
+
   // --- call-store jobs (existing /api/admin endpoints, super_admin-gated) ----
   // Deliberately NOT re-homed under /api/platform: forking a job that destroys
   // records would mean two copies of its safety rules.

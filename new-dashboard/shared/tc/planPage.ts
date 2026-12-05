@@ -15,9 +15,22 @@
  *
  * WHAT NEVER ENTERS THE SNAPSHOT: the presenter notes (private to the
  * presenter), a gallery case's `title` (legacy titles embed patient names),
- * the patient's name, PatNum, phone or address, the findings, and anything
- * not switched on in the builder. TcPlanPageContent is strict: a snapshot
- * carrying any other key does not parse.
+ * the patient's name, PatNum, phone or address, and anything not switched
+ * on in the builder. TcPlanPageContent is strict: a snapshot carrying any
+ * other key does not parse.
+ *
+ * (CB-P2, Beau's ruling 12/05) "WHAT WE FOUND" — the consult's findings (the
+ * coordinator's patient-wording text and the teeth, exactly as the builder
+ * stores and shows them) — enters the snapshot when the builder's "What we
+ * found" section is on and there is at least one finding. The key is
+ * OPTIONAL: a version sent before CB-P2 has no `findings` and still parses
+ * and draws byte for byte as it did; an empty list is no key at all, never
+ * an empty section.
+ *
+ * (CB-P2) THE OFFICE LOGO is not in the snapshot. The renderer takes an
+ * optional `logoSrc` (the public page's own same-origin logo route, which
+ * serves the office's CURRENT logo); without one the header is byte for byte
+ * what it was.
  *
  * ONE BUILDER (buildPlanPageContent) — the server's send and the server's
  * preview both call it, with the same inputs. ONE RENDERER
@@ -46,7 +59,9 @@ import {
 } from "./consultContent";
 import {
   CONSULT_FINANCING_MAX,
+  CONSULT_FINDINGS_MAX,
   CONSULT_GALLERY_PICKS_MAX,
+  TcConsultFinding,
   CONSULT_NEXT_STEP_MAX,
   type LibraryFinancingConfig,
   type LibraryFinancingProvider,
@@ -60,6 +75,7 @@ import {
   financingOptionsCents,
   itemPatientText,
 } from "./planMoney";
+import { teethText } from "../hyg/teeth";
 
 // ── Fixed values ────────────────────────────────────────────────────────────
 
@@ -237,6 +253,13 @@ export const TcPlanPageContent = z
       .array(z.object({ galleryId: Uuid, category: Text(200), description: Text(4000) }).strict())
       .max(CONSULT_GALLERY_PICKS_MAX),
     nextSteps: z.object({ block: PlanTextBlock.nullable(), line: Text(CONSULT_NEXT_STEP_MAX) }).strict().nullable(),
+    /**
+     * (CB-P2) "What we found": the consult's findings, each the builder's own
+     * shape and rules (TcConsultFinding: 1–300 characters, the teeth). Absent
+     * on a snapshot sent before CB-P2, and absent (never empty) when the
+     * section is off or has no finding.
+     */
+    findings: z.array(TcConsultFinding).min(1).max(CONSULT_FINDINGS_MAX).optional(),
     /** The estimate (and the link) is valid until this instant. */
     expiresAt: Iso,
   })
@@ -251,6 +274,8 @@ export interface PlanPageConsultInput {
   sectionsOn: readonly string[];
   caseType: string | null;
   personalNote: string;
+  /** (CB-P2) The findings as stored; absent reads as none. */
+  findings?: readonly TcConsultFinding[];
   blocks: readonly string[];
   galleryPicks: readonly string[];
   financingChoices: readonly TcConsultFinancingChoice[];
@@ -453,6 +478,12 @@ export function buildPlanPageContent(input: PlanPageBuildInput): PlanPageBuildRe
       )
     : [];
 
+  // (CB-P2) What we found: only with its section on, and only when there is
+  // one. No finding → no key (a snapshot without findings is what CB-P1 froze).
+  const findings = on.has("found")
+    ? (consult.findings ?? []).map((f) => ({ text: f.text, teeth: [...f.teeth] }))
+    : [];
+
   const nextBlock = on.has("next_step") ? textBlock(blocksOf("next_steps")[0]) : null;
   const nextLine = on.has("next_step") ? consult.nextStep.trim() : "";
 
@@ -467,6 +498,7 @@ export function buildPlanPageContent(input: PlanPageBuildInput): PlanPageBuildRe
     ifWeWait,
     gallery,
     nextSteps: nextBlock || nextLine ? { block: nextBlock, line: nextLine } : null,
+    ...(findings.length ? { findings } : {}),
     expiresAt: input.expiresAt,
   };
   return { ok: true, content: TcPlanPageContent.parse(content) };
@@ -568,21 +600,53 @@ function telHref(phone: string): string | null {
 export type PlanPageImageSrc = (galleryId: string, side: "before" | "after") => string | null;
 
 /**
+ * (CB-P2) The logo's own scoped style, emitted only with a logo so the page's
+ * stylesheet (PLAN_PAGE_CSS) — and every page without a logo — is unchanged.
+ * Capped by CSS whatever the image's own size.
+ */
+export const PLAN_PAGE_LOGO_CSS =
+  ".logo{display:block;max-width:220px;max-height:80px;width:auto;height:auto;margin:0 0 10px;object-fit:contain}";
+
+/** (CB-P2) "tooth #30" / "teeth #3, #14" / "" — the builder's own tooth names. */
+function findingTeeth(teeth: readonly number[]): string {
+  if (!teeth.length) return "";
+  return `${teeth.length === 1 ? "tooth" : "teeth"} ${teethText(teeth)}`;
+}
+
+/**
  * Draw the snapshot: the sections in the page's order, each escaped.
  * `after` is trusted HTML the caller adds at the end (the page's sign-out form).
+ * (CB-P2) `logoSrc` is the same-origin src of the office's current logo; absent
+ * or null, the header is exactly what it was.
  */
 export function renderPlanPageDocument(
   content: TcPlanPageContent,
-  { imageSrc, after = "" }: { imageSrc: PlanPageImageSrc; after?: string },
+  { imageSrc, after = "", logoSrc = null }: { imageSrc: PlanPageImageSrc; after?: string; logoSrc?: string | null },
 ): string {
   const c = content;
   const parts: string[] = [];
+  const logo = logoSrc
+    ? `<style>${PLAN_PAGE_LOGO_CSS}</style><img class="logo" src="${esc(logoSrc)}" alt="">`
+    : "";
   parts.push(
-    `<header><p class="office">${esc(c.office.name)}</p><h1>Your treatment plan</h1></header>`,
+    `<header>${logo}<p class="office">${esc(c.office.name)}</p><h1>Your treatment plan</h1></header>`,
   );
   if (c.personalNote) parts.push(`<section class="note" data-section="note">${esc(c.personalNote)}</section>`);
   if (c.welcome) {
     parts.push(`<section data-section="welcome"><h2>${esc(c.welcome.title)}</h2>${paragraphs(c.welcome.paragraphs)}</section>`);
+  }
+  // (CB-P2) What we found — after the welcome, before the treatment, the plan and the fees.
+  if (c.findings && c.findings.length) {
+    parts.push(
+      `<section data-section="found"><h2>What we found</h2><ul>` +
+        c.findings
+          .map((f) => {
+            const teeth = findingTeeth(f.teeth);
+            return `<li>${esc(f.text)}${teeth ? ` <span class="tooth">(${esc(teeth)})</span>` : ""}</li>`;
+          })
+          .join("") +
+        "</ul></section>",
+    );
   }
   if (c.education) {
     const v = c.education.video;
