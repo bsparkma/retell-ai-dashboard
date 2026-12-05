@@ -20,6 +20,8 @@
  *                     (FEATURE_DISABLED) until items 39 (SMS) and 40 (email).
  *   /cases/:caseId/consult  the Consult Builder (CB-1): GET / PUT the case's
  *                     one saved consult (whole document, optimistic version).
+ *   /cases/:caseId/plan-pages  the patient plan page (CB-P1): status, preview,
+ *                     send (snapshot + secure link email), revoke.
  *   /consult-content  the consult content library (CB-T): read on tc.full;
  *                     approve / edit / reset / disable / add need
  *                     tc.consult_content (admin + office).
@@ -100,6 +102,10 @@ router.use('/cases/from-call', tcFull, require('./intakeFromCall'));
 // (GET/PUT /cases/:caseId/consult). Registered before /cases; its two routes
 // carry requireOffice themselves, and every other /cases path falls through.
 router.use('/cases', tcFull, require('./consults'));
+// CB-P1: the patient plan page — send, preview, status, revoke
+// (/cases/:caseId/plan-pages…). Registered before /cases, like the consult;
+// the office gate is on each of its routes.
+router.use('/cases', tcFull, require('./planPages'));
 // CB-T: the consult content library. Read on tc.full; every write also needs
 // tc.consult_content (admin + office), checked per route in consultContent.js.
 router.use('/consult-content', tcFull, require('./consultContent'));
