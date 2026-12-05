@@ -248,7 +248,7 @@ function createSecureAccess(adapter) {
     return { row: s, secret: c.secret, csrf: csrfFor(c.secret) };
   }
 
-  /** Does the presented CSRF value match the session's? (Can throw — see primitives.csrfMatches.) */
+  /** Does the presented CSRF value match the session's? (Never throws — see primitives.csrfMatches.) */
   function csrfMatches(presented, session) {
     return p.csrfMatches(presented, session.csrf);
   }

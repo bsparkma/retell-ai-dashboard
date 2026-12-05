@@ -620,6 +620,17 @@ test('G: no session, another address\'s session, missing or wrong CSRF — refus
   assert.ok(findingsAudits(app.db).some((r) => r.result === 'UNAUTHORIZED' && r.prior_state === 'csrf'));
 });
 
+test('G: a CSRF value of the right length in characters but not in bytes is refused 403 like any wrong value, nothing stored', async (t) => {
+  const app = await boot(t);
+  const a = await ready(app);
+  const res = await findings(app, a.token, { cookie: a.cookie, csrf: `\u00e9${a.csrf.slice(1)}`, files: [{ name: 'x.pdf', bytes: PDF() }] });
+  assert.equal(res.status, 403);
+  assert.match(res.html, /This page has expired/);
+  assert.equal(findingsEvents(app.db, a.id).length, 0);
+  assert.equal(app.puts.length, 0);
+  assert.ok(findingsAudits(app.db).some((r) => r.result === 'UNAUTHORIZED' && r.prior_state === 'csrf'));
+});
+
 test('G: a session cannot submit to the same address\'s token at another office (valley never takes roland\'s session)', async (t) => {
   const app = await boot(t);
   process.env.TC_REFERRAL_SECURE_PAGE_ENABLED_VALLEY = 'true';

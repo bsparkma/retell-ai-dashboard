@@ -15,8 +15,9 @@
  *   K3  sign-out: CSRF required (403, nothing revoked, no cookie); with it the
  *       row is deleted, the cookie cleared with the exact attributes, audited
  *       DELETE; no session → 303 and an UNAUTHORIZED row
- *       (and the existing byte-length quirk: a multi-byte value of the right
- *       character length answers 503, pinned so the move cannot change it)
+ *       (a multi-byte value of the right character length is an ordinary
+ *       wrong CSRF value: 403, as any other — it answered 503 until the
+ *       secure-access CSRF compare went to byte lengths)
  *   K4  scheduled: a bad CSRF value changes nothing
  *   K5  every security header, exactly, on a redirect, a neutral page, a 429
  *       and a file; the file's own Cache-Control
@@ -389,16 +390,20 @@ test('K3: sign-out needs the CSRF value; with it the session row is deleted, the
   assert.notEqual(row.user_id, SPECIALIST);
 });
 
-test('K3: (existing quirk, pinned) a CSRF value of the right LENGTH in characters but not in bytes answers 503 and revokes nothing', async (t) => {
+test('K3: a CSRF value of the right LENGTH in characters but not in bytes is refused like any wrong value — 403, revokes nothing', async (t) => {
   const app = await boot(t);
   const { token } = await sent(app);
   const s = await signIn(app, token);
   const csrf = csrfOf((await view(app.baseUrl, token, s.cookie)).html);
-  // Same string length, more UTF-8 bytes: timingSafeEqual throws, the route's catch answers 503.
+  // Same string length, more UTF-8 bytes: compared as Buffers, the byte lengths
+  // differ, so it is a plain mismatch (it used to make timingSafeEqual throw → 503).
   const r = await hit(app.baseUrl, 'POST', `${PAGE}/p/signout`, { form: { t: token, csrf: `\u00e9${csrf.slice(1)}` }, cookie: s.cookie });
-  assert.equal(r.status, 503);
+  assert.equal(r.status, 403);
+  assert.match(r.html, /This page has expired/);
   assert.equal(r.setCookie.length, 0);
   assert.equal(sessionsOf(app.db).length, 1, 'nothing revoked');
+  const refused = auditRows(app.db).filter((a) => a.resource_type === 'tc_referral.page_signout');
+  assert.deepEqual(refused.map((a) => [a.action, a.result, a.user_id]), [['UPDATE', 'UNAUTHORIZED', SPECIALIST]]);
 });
 
 // ── K4: scheduled CSRF ──────────────────────────────────────────────────────
