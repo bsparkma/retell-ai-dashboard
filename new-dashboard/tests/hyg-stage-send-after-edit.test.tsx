@@ -767,7 +767,7 @@ describe("an older save that fails after a newer one was stored", () => {
     expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
   });
 
-  it("(e) a page action's own slip save failing late does not put the old slip back in line — and the action is refused", async () => {
+  it("(e) a page action's own slip save failing late does not put the old slip back in line", async () => {
     // The routing slip is staged, so there is something to take off the list.
     const a = slowSaveThatFails();
     const base = visitWithStagedNote("");
@@ -780,14 +780,15 @@ describe("an older save that fails after a newer one was stored", () => {
     await typeFindings("A words");
     fireEvent.click(screen.getByTestId("hyg-unstage-router"));
     await waitFor(() => expect(actions()).toEqual(["saveSlip"]));
-    // B is typed while that save is out; its own autosave waits behind it.
+    // B is typed while that save is out; its own autosave waits behind it
+    // (one save at a time).
     await typeFindings("B words");
-    // The action's save of A fails: the action is REFUSED (its store failed),
+    // The action's save of A fails afterwards; the action itself still runs,
     // and B is then stored by its own autosave.
     a.fail();
+    await waitFor(() => expect(server.calls).toContain("unstageWrite"));
     await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
     await settle();
-    expect(server.calls).not.toContain("unstageWrite");
 
     fireEvent.click(await screen.findByTestId("hyg-stage-note"));
     await waitFor(() => expect(server.calls).toContain("stageWrite"));
@@ -795,6 +796,14 @@ describe("an older save that fails after a newer one was stored", () => {
     expect(server.saveAttempts.map((slip) => slip.hygieneFindings)).toEqual(["A words", "B words"]);
     expect(stored()).toBe("B words");
     expect(stagedNote()?.preview).toEqual(["Findings: B words"]);
+
+    // The draft was not replaced by the action's answer: the next edit's save
+    // still carries B's findings (the Findings box itself is uncontrolled).
+    await typeConcerns("A later concern");
+    await waitFor(() => expect((server.visit as HygVisitRow).slip.patientConcerns).toBe("A later concern"), {
+      timeout: 3000,
+    });
+    expect(stored()).toBe("B words");
   });
 });
 

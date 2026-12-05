@@ -156,6 +156,11 @@ the deploy. At no point press the confirm button in the Send dialog — if a dia
    quadrants first, then send"* beside it and **no dialog**. Tap a quadrant; the line disappears. If you press
    Send now and a dialog opens, press **Cancel**.
 
+4a. *(Fix round 1)* With SRP picked and **no** quadrant, open the **Ortho screening** tab, tap any answer,
+   and press **Send to TC**. Expect *"Pick the SRP quadrants first, then send to TC"* beside the button, no
+   "Sent", and the status top-right not saying "Saved" (an amber "Not saved yet" instead). Go back, pick a
+   quadrant. **Do not press Send to TC again unless you mean to file a TC case for the test patient.**
+
 **B. Stage straight after typing (the queue)**
 
 4. Remove the staged note (trash-can on its card). Type a sentence in **Findings**, wait ~1 s, type a second
@@ -170,3 +175,92 @@ the deploy. At no point press the confirm button in the Send dialog — if a dia
 
 The failure paths (a save that fails, the "Not saved yet" marker, a refused visit start) cannot be produced
 from the UI on a healthy staging; they are covered by the tests above.
+
+---
+
+# Fix round 1
+
+Independent review: PASS, RED, one should-fix (F1) plus the PM's ruling on `run()`. Same worktree, new
+commit on top of `8a414d85`, client only, not pushed.
+
+## What changed
+
+| Finding | Change |
+| --- | --- |
+| **F1** (introduced) — after an ortho send the draft was replaced but `heldSlip` was not cleared, so Stage/Send refused over an SRP no longer on screen; and the ortho send sent the stored screening while an SRP edit (and screening taps after it, held with it) was held | The ortho send **refuses while held**, beside its button: *"Pick the SRP quadrants first, then send to TC"* — before its store and again after it. Every path that replaces the draft from the server goes through `forgetUnsavedEdits()`, which now also clears the hold (`load()`, `run()`, the ortho send — the only three). |
+| **PM ruling on `run()`** | See below. |
+| **F2** (pre-existing) — `run()` captured the edit count after its store step, so an edit typed while that store was out, and stored by its own autosave before the action answered, was replaced by the action's older slip (the box kept showing it — it is uncontrolled — but the next edit's save carried the old findings back over it) | The count is captured when she taps, before the store. |
+| **F3** — the queue tail could in principle reject | The job runs inside a guard that turns any throw into a `failed` outcome and settles the tail in `finally`; the tail itself is `.then(noop, noop)`. `saveInFlight` can no longer stick. |
+| **F4a** — entering the SRP hold cleared "Not saved yet"; a held edit showed "Saved" | Entering the hold leaves the marker alone. A `held` state mirrors `heldSlip`; the amber marker shows while a save failed **or** an edit is held, and the status never says "Saved" then. Inside the 800 ms debounce it still says "Saved", as before — that window is a pause, not a failure, and is unchanged. |
+| **F6** | Stage, Send-pressed and Send-at-confirm (and the ortho send) re-check the hold **after** the store as well as before. |
+
+## The `run()` rule (PM ruling)
+
+`run()`'s actions — unstage, retry a failed write, addenda, treatment items — do not read the slip. So:
+
+- `run()` still stores her newest edit first, through the queue.
+- If that store **fails**, the action **still runs**, but its answer does **not** replace the draft: her edit
+  stays on screen and in `unsavedEdit`, and the banner and "Not saved yet" stay up. The next save, Stage or
+  Send stores it.
+- If the store succeeds, behaviour is as in round 0.
+- The ortho send and the checkout alert **do** read the slip and keep refusing on a failed store.
+
+## Existing-test edits — final list against `origin/develop` (old → new)
+
+`new-dashboard/tests/hyg-notes-dictation.test.tsx` — **restored to the original.** No edit remains.
+
+`new-dashboard/tests/hyg-stage-send-after-edit.test.tsx` — four edits remain, all item 1's premise (two saves
+out at once, which the queue forbids):
+
+| Test | Old | New |
+| --- | --- | --- |
+| (a) Stage | `waitFor(stored === "B")` then `a.fail()` | `a.fail()` then `waitFor(stored === "B")`; the rest unchanged |
+| (b) Send | `waitFor(concerns === "B")` then `a.fail()` | `a.fail()` then `waitFor(concerns === "B")`; the rest unchanged |
+| (a2) newer fails too | `waitFor(two saves)` then `a.fail()` | `a.fail()` then `waitFor(two saves)`; the rest unchanged |
+| (e) action's own save fails late | `waitFor(stored === "B")`, `a.fail()`, `waitFor(unstageWrite)` | **title and the action-runs assertion are the original's again**; `a.fail()`, `waitFor(unstageWrite)`, then `waitFor(stored === "B")`; and at the end, added: a later concerns edit is saved with findings still `B` ("the draft is not replaced") |
+
+## Tests this round
+
+`new-dashboard/tests/hyg-slip-save-hardening.test.tsx` now has 30 tests (was 22). Run against `8a414d85`
+(round 0's page) with this round's tests:
+
+| Test | On 8a414d85 |
+| --- | --- |
+| run(): store fails → action STILL runs, draft kept, banner + marker stay, next Stage stores it (replaces round 0's "action does NOT run") | **fails** |
+| F2 run(): an edit typed during the action's store is never replaced by the slower answer | **fails** (the next save carried `A words` back) |
+| F1 ortho send refuses while held; sends once a quad is picked | **fails** |
+| F1 the ortho send's answer clears a hold made while it was out; Stage is not refused | **fails** |
+| F6 Stage re-checks the hold after its store | **fails** |
+| F6 Send at the confirm re-checks the hold after its store | **fails** |
+| F4a holding SRP keeps "Not saved yet" after a failed save | **fails** |
+| F4a a held edit alone is not "Saved" | **fails** |
+| F3 a save that throws a non-API error leaves nothing stuck | passes (regression guard: the job's own catch already handled this one; the new guard covers what it would not) |
+
+The restored dictation test and test (e) also fail on `8a414d85` and pass now.
+
+## Gates (this round, final tree)
+
+Node v22.23.5, pnpm 10.4.1 via corepack.
+
+| Gate | Result |
+| --- | --- |
+| `cd backend && npm ci` | exit 0 |
+| `node --check server.js` | OK |
+| `node --test` | **5,669 tests, 5,666 pass, 0 fail, 3 skipped** (backend unchanged) |
+| `pnpm install --frozen-lockfile` | exit 0, lockfile unchanged |
+| `pnpm run check` | exit 0 |
+| `pnpm run test` | 262 files passed, 50 skipped; **3,868 tests passed, 288 skipped, 0 failed** (round 0's 3,860 + 8), no unhandled errors |
+
+No sandbox memory kill, no known flake, nothing re-run in isolation.
+
+## Open items (updated)
+
+1. **F5 — an edit within 800 ms of leaving the page or switching visits is dropped** (a debounce not yet
+   fired, or a save queued but not started). Same as leaving the page today. Product decision later.
+2. **Unguarded openVisit adopts** in `onStartExistingTx` and `CheckoutMessage.ensureVisit` (and the other
+   adopters listed in round 0: addendum send, perio retry and steps, checkout retry) still adopt whatever
+   comes back after a visit switch.
+3. The checkout alert with a held SRP edit still acts on the stored slip (not in this round's list).
+4. Server ordering is still last-write-wins across tabs/devices.
+5. From #393: a save landing mid-send, the PDF subtitle, the suggested visit type stored only with the first
+   edit.

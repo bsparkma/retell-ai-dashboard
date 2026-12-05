@@ -147,6 +147,8 @@ const SAVE_DEBOUNCE_MS = 800;
  */
 const HELD_SRP_STAGE = "Pick the SRP quadrants first, then stage";
 const HELD_SRP_SEND = "Pick the SRP quadrants first, then send";
+/** The ortho send's own refusal, beside its button (fix round 1). */
+const HELD_SRP_ORTHO = "Pick the SRP quadrants first, then send to TC";
 const HELD_SRP_REFUSALS: ReadonlySet<string> = new Set([HELD_SRP_STAGE, HELD_SRP_SEND]);
 
 /** What one queued slip save did. Never a rejection. */
@@ -386,6 +388,12 @@ export default function HygVisit() {
   const saveErrorShown = useRef<HygApiError | null>(null);
   /** "Not saved yet": the last slip save failed and her edit is still unsaved. */
   const [notSaved, setNotSaved] = useState(false);
+  /** Mirrors heldSlip for the render: a held edit is on screen and NOT stored. */
+  const [held, setHeld] = useState(false);
+  const holdSlip = useCallback((slip: HygSlip | null) => {
+    heldSlip.current = slip;
+    setHeld(slip !== null);
+  }, []);
   /** A save of this slip was acknowledged: if it is still the newest edit, nothing is unsaved. */
   const slipStored = useCallback((slip: HygSlip) => {
     if (unsavedEdit.current === slip) unsavedEdit.current = null;
@@ -401,7 +409,10 @@ export default function HygVisit() {
     saveTimer.current = null;
     unsavedEdit.current = null;
     setNotSaved(false);
-  }, []);
+    // Fix round 1 (F1): a held SRP edit is gone from the screen too, so
+    // nothing may still refuse "pick the quadrants first" over it.
+    holdSlip(null);
+  }, [holdSlip]);
   const [tab, setTab] = useState<"visit" | "ortho">("visit");
   const [orthoSending, setOrthoSending] = useState(false);
   const [orthoError, setOrthoError] = useState<string | null>(null);
@@ -448,6 +459,7 @@ export default function HygVisit() {
     setSaving(false);
     setSending(false);
     setNotSaved(false);
+    setHeld(false);
     setOrthoSending(false);
     setOrthoError(null);
     setCheckoutSending(false);
@@ -487,7 +499,6 @@ export default function HygVisit() {
         visitOpen.current = next.visit !== null;
         // A reload replaces the draft wholesale, so nothing is held any more —
         // and nothing typed before it is waiting to be re-saved.
-        heldSlip.current = null;
         forgetUnsavedEdits();
         setDraft(
           withSuggestedType(next.visit ? next.visit.slip : emptySlip(), next.appointment),
@@ -928,8 +939,30 @@ export default function HygVisit() {
         };
       }
     };
-    const outcome = (saveInFlight.current ?? Promise.resolve()).then(job);
-    tail = outcome.then(() => undefined);
+    // Fix round 1 (F3): NOTHING can reject this chain. Anything the job throws
+    // outside its own handling becomes a `failed` outcome, the tail is settled
+    // either way (settleTail is idempotent), and the tail swallows a rejection
+    // anyway — so a throw can never leave saveInFlight stuck and every later
+    // save, Stage and Send waiting on it forever.
+    const guarded = async (): Promise<SlipSaveOutcome> => {
+      try {
+        return await job();
+      } catch (err) {
+        if (!live()) return { status: "superseded" };
+        return {
+          status: "failed",
+          phase: "save",
+          error: err instanceof HygApiError ? err : new HygApiError("Could not save the visit", 0, null),
+        };
+      } finally {
+        settleTail();
+      }
+    };
+    const outcome = (saveInFlight.current ?? Promise.resolve()).then(guarded);
+    tail = outcome.then(
+      () => undefined,
+      () => undefined,
+    );
     saveInFlight.current = tail;
     return outcome;
   }, [office, aptNum, date, adopt, slipStored]);
@@ -964,34 +997,49 @@ export default function HygVisit() {
       if (!isOfficeId(office) || !page) return null;
       const gen = slipGen.current;
       const live = () => gen === slipGen.current;
+      // Fix round 1 (F2): the edit count as it was when she TAPPED, before
+      // the store step — an edit typed while that store was out is newer than
+      // anything this action can answer with, even once its own save lands.
+      const seq = slipEditSeq.current;
       setBusy(true);
       setRefusal(null);
       try {
         // VD-1, hardened: her newest edit is stored FIRST — one waiting on the
         // debounce, one whose autosave FAILED, one typed while a save was out —
-        // so the slip this mutation answers with already holds it. If that
-        // store fails the action does NOT run: its answer would replace the
-        // draft and her unsaved edit would be gone from the screen.
+        // so the slip this mutation answers with already holds it.
+        //
+        // PM RULING (fix round 1): run()'s actions — unstage, retry a failed
+        // write, addenda, treatment items — do not read the slip, so a store
+        // that FAILS does not block them (that would stop her retrying an
+        // unrelated Open Dental write while saves are failing). The action
+        // runs, but its answer must NOT replace the draft: her unsaved edit
+        // stays on screen and in unsavedEdit, with the banner and "Not saved
+        // yet" still up.
+        let storeFailed = false;
         if (slipWaiting()) {
           const stored = await flushSlip();
           if (!live()) return null;
           if (stored.status === "failed") {
             showSaveFailure(stored.error);
-            return null;
+            storeFailed = true;
           }
         }
         if (!visitOpen.current) {
           await openVisit(office, aptNum, date);
           if (live()) visitOpen.current = true;
         }
-        const seq = slipEditSeq.current;
         const res = await fn();
         if (!live()) return null;
         adopt(res);
         // The answer's slip replaces the draft ONLY when nothing on screen is
-        // newer: no edit while the action was out (whether or not its save has
-        // fired since), none unsaved, none held back.
-        if (slipEditSeq.current === seq && unsavedEdit.current === null && heldSlip.current === null) {
+        // newer: no edit since she tapped (whether or not its save has fired
+        // since), none unsaved, none held back, and no failed store.
+        if (
+          !storeFailed &&
+          slipEditSeq.current === seq &&
+          unsavedEdit.current === null &&
+          heldSlip.current === null
+        ) {
           // Through the same helper: adding a treatment item before touching the
           // slip must not silently un-pick the visit type she can see.
           forgetUnsavedEdits();
@@ -1033,7 +1081,7 @@ export default function HygVisit() {
     (next: HygSlip) => {
       setDraft(next);
       slipEditSeq.current += 1;
-      heldSlip.current = null;
+      holdSlip(null);
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = null;
       // SRP WITH NO QUAD YET IS HELD, NOT SENT. The server refuses that pair
@@ -1043,9 +1091,10 @@ export default function HygVisit() {
       // quad tap saves the whole slip.
       if (srpQuadsProblem(next.visitType, next.srpQuads)) {
         // The newest edit cannot be stored, and nothing older may stand in for it.
+        // Fix round 1 (F4a): the "Not saved yet" marker is NOT cleared — an
+        // earlier edit whose save failed is still not on the server.
         unsavedEdit.current = null;
-        setNotSaved(false);
-        heldSlip.current = next;
+        holdSlip(next);
         return;
       }
       // No longer held: a "pick the quadrants first" refusal is answered.
@@ -1061,7 +1110,7 @@ export default function HygVisit() {
         });
       }, SAVE_DEBOUNCE_MS);
     },
-    [enqueueSlipSave, showSaveFailure],
+    [enqueueSlipSave, showSaveFailure, holdSlip],
   );
 
   /** A screening change is a slip change: it autosaves exactly like the rest. */
@@ -1086,12 +1135,24 @@ export default function HygVisit() {
     setOrthoSending(true);
     setOrthoError(null);
     try {
+      // Fix round 1 (F1): a held SRP edit — and every screening tap after it,
+      // which is held with it — is not stored, so the screening the server
+      // would send is behind the screen. Refuse, beside the button, as Stage
+      // and Send do; and again after the store, in case the hold began then.
+      if (heldSlip.current) {
+        setOrthoError(HELD_SRP_ORTHO);
+        return;
+      }
       if (slipWaiting()) {
         const stored = await flushSlip();
         if (!live()) return;
         if (stored.status === "failed") {
           // Said here, beside the button, as a failed save always was.
           setOrthoError(stored.error.message);
+          return;
+        }
+        if (heldSlip.current) {
+          setOrthoError(HELD_SRP_ORTHO);
           return;
         }
       }
@@ -1213,6 +1274,11 @@ export default function HygVisit() {
             }
             return;
           }
+          // Fix round 1 (F6): an SRP pick made while the store was out is held.
+          if (heldSlip.current) {
+            setRefusal({ kind, message: HELD_SRP_STAGE });
+            return;
+          }
         }
         if (!visitOpen.current) {
           await openVisit(office, aptNum, date);
@@ -1268,6 +1334,10 @@ export default function HygVisit() {
             showSaveFailure(stored.error);
             return false;
           }
+          if (heldSlip.current) {
+            setRefusal({ kind: null, message: HELD_SRP_SEND });
+            return false;
+          }
           return true;
         },
         () => false,
@@ -1310,6 +1380,11 @@ export default function HygVisit() {
           if (!live()) return;
           if (stored.status === "failed") {
             showSaveFailure(stored.error);
+            return;
+          }
+          // Fix round 1 (F6): an SRP pick made while the store was out is held.
+          if (heldSlip.current) {
+            setRefusal({ kind: null, message: HELD_SRP_SEND });
             return;
           }
         }
@@ -1505,9 +1580,11 @@ export default function HygVisit() {
           <ArrowLeft size={16} /> Back to the day
         </Link>
         <span className="flex items-center gap-2">
-          {/* While her edit is unsaved after a failed save, "Saved" would be a
-              lie — and another error in the banner must not hide it. */}
-          {notSaved ? (
+          {/* While her edit is unsaved after a failed save, or held (SRP with no
+              quad), "Saved" would be a lie — and another error in the banner
+              must not hide it. (Inside the 800 ms debounce it still reads
+              "Saved", as before: that window is a pause, not a failure.) */}
+          {notSaved || held ? (
             <span
               className="text-xs font-medium text-amber-700 dark:text-amber-400"
               data-testid="hyg-visit-not-saved"
@@ -1516,7 +1593,7 @@ export default function HygVisit() {
             </span>
           ) : null}
           <span className="text-xs text-muted-foreground" data-testid="hyg-visit-save-state">
-            {saving ? "Saving…" : notSaved ? "" : page.visit ? "Saved" : "Nothing saved yet"}
+            {saving ? "Saving…" : notSaved || held ? "" : page.visit ? "Saved" : "Nothing saved yet"}
           </span>
         </span>
       </div>

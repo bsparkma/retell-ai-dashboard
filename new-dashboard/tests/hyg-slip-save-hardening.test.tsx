@@ -62,7 +62,7 @@ vi.mock("@/lib/auth", async (importOriginal) => {
   };
 });
 
-type SaveStep = { gate?: Promise<void>; fail?: boolean };
+type SaveStep = { gate?: Promise<void>; fail?: boolean; throwPlain?: boolean };
 
 const server = vi.hoisted(() => ({
   /** The stored visit row per appointment number; null = not started yet. */
@@ -80,6 +80,10 @@ const server = vi.hoisted(() => ({
   /** fetchVisit waits for this, per appointment. */
   fetchGates: {} as Record<number, Promise<void>>,
   checkoutEnabled: false,
+  /** When set, unstageWrite reads the visit, waits for this, then answers with the slip it READ. */
+  actionGate: null as null | Promise<void>,
+  /** When set, sendOrthoScreening waits for this. */
+  orthoGate: null as null | Promise<void>,
 }));
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -205,6 +209,7 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
       server.saveEvents.push(`start:${tag}`);
       const step = server.saveScript.shift();
       if (step?.gate) await step.gate;
+      if (step?.throwPlain) throw new Error("not a HygApiError");
       if (step?.fail) {
         server.saveEvents.push(`fail:${tag}`);
         throw new real.HygApiError("CareIN did not answer in time", 0, "TIMEOUT");
@@ -230,9 +235,12 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     unstageWrite: vi.fn(async (_o: string, aptNum: number, kind: StagedWrite["kind"]) => {
       server.calls.push(`unstageWrite:${aptNum}`);
+      // The slip this action will answer with is the one stored when it was READ.
+      const read = row(aptNum).slip;
+      if (server.actionGate) await server.actionGate;
       const visit = row(aptNum);
       server.visits[aptNum] = { ...visit, stagedWrites: visit.stagedWrites.filter((w) => w.kind !== kind) };
-      return payload(aptNum);
+      return { ...payload(aptNum), visit: { ...row(aptNum), slip: read } };
     }),
     sendVisit: vi.fn(async (_o: string, aptNum: number) => {
       server.calls.push(`sendVisit:${aptNum}`);
@@ -240,6 +248,7 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     sendOrthoScreening: vi.fn(async (_o: string, aptNum: number) => {
       server.calls.push(`sendOrthoScreening:${aptNum}`);
+      if (server.orthoGate) await server.orthoGate;
       server.visits[aptNum] = {
         ...row(aptNum),
         orthoSend: { caseId: "8f3c1d20-0000-4000-8000-0000000000aa", sentAt: "2026-09-08T14:42:00.000Z", sentBy: "hygienist@carein.ai" },
@@ -286,6 +295,8 @@ beforeEach(() => {
   server.openRefusals = [];
   server.fetchGates = {};
   server.checkoutEnabled = false;
+  server.actionGate = null;
+  server.orthoGate = null;
   vi.mocked(hygApi.saveSlip).mockClear();
   vi.mocked(hygApi.stageWrite).mockClear();
   vi.mocked(hygApi.unstageWrite).mockClear();
@@ -323,6 +334,12 @@ function renderVisit(aptNum = 900001) {
     </WouterRouter>,
   );
   return memory;
+}
+
+async function typeConcerns(text: string) {
+  const box = (await screen.findByTestId("hyg-slip-concerns")) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.blur(box, { target: { value: text } });
 }
 
 async function typeFindings(text: string) {
@@ -469,7 +486,8 @@ describe("2: a tray action and the ortho send store a failed autosave first", ()
     );
   });
 
-  it("run(): when that store fails too, the action does NOT run, the banner says why, and the edit is kept", async () => {
+  it("run(): when that store fails too, the action STILL runs — but the draft is not replaced; banner and marker stay", async () => {
+    // PM ruling, fix round 1: run()'s actions do not read the slip.
     withStagedRouter();
     server.failSaves = 2;
     renderVisit();
@@ -479,12 +497,54 @@ describe("2: a tray action and the ortho send store a failed autosave first", ()
       timeout: 3000,
     });
     fireEvent.click(screen.getByTestId("hyg-unstage-router"));
-    await waitFor(() => expect(actions()).toEqual(["saveSlip:900001", "saveSlip:900001"]));
+    await waitFor(() => expect(server.calls).toContain("unstageWrite:900001"));
     await settle();
-    expect(server.calls).not.toContain("unstageWrite:900001");
-    expect(screen.getByTestId("hyg-visit-inline-error").textContent).toContain("CareIN could not save the slip");
+    expect(actions()).toEqual(["saveSlip:900001", "saveSlip:900001", "unstageWrite:900001"]);
+    // The action landed…
+    expect(screen.queryByTestId("hyg-unstage-router")).toBeNull();
+    // …but her unsaved words are still on screen, and still said to be unsaved.
     expect((screen.getByTestId("hyg-slip-findings") as HTMLTextAreaElement).value).toBe("Words that will not save");
-    expect(screen.getByTestId("hyg-unstage-router")).toBeTruthy();
+    expect(screen.getByTestId("hyg-visit-inline-error").textContent).toContain("CareIN could not save the slip");
+    expect(screen.getByTestId("hyg-visit-not-saved").textContent).toBe("Not saved yet");
+    // …and still waiting to be stored: the next Stage stores them first.
+    fireEvent.click(screen.getByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite:900001"));
+    await settle();
+    expect(stored()).toBe("Words that will not save");
+    expect(screen.queryByTestId("hyg-visit-not-saved")).toBeNull();
+  });
+
+  it("F2 run(): an edit typed while the action's store was out is never replaced by the action's slower answer", async () => {
+    withStagedRouter();
+    const a = gate();
+    const action = gate();
+    server.saveScript = [{ gate: a.promise }, {}];
+    server.actionGate = action.promise;
+    renderVisit();
+    await screen.findByTestId("hyg-unstage-router");
+    await typeFindings("A words");
+    fireEvent.click(screen.getByTestId("hyg-unstage-router"));
+    await waitFor(() => expect(server.saveEvents).toEqual(["start:900001:A words"]));
+    // B is typed while the action's store of A is out; its debounce queues B.
+    await typeFindings("B words");
+    await waitDebounce();
+    a.open();
+    // The action reads the visit (holding A) and is slow; B is stored meanwhile.
+    await waitFor(() => expect(server.calls).toContain("unstageWrite:900001"));
+    await waitFor(() => expect(stored()).toBe("B words"), { timeout: 3000 });
+    await settle();
+    action.open();
+    await waitFor(() => expect(screen.queryByTestId("hyg-unstage-router")).toBeNull());
+    await settle();
+    // The answer carried A's slip. The draft must keep B: the Findings box is
+    // uncontrolled, so the proof is the NEXT edit's save — it must not carry
+    // A's findings back over B.
+    expect(stored()).toBe("B words");
+    await typeConcerns("A later concern");
+    await waitFor(() => expect((server.visits[900001] as HygVisitRow).slip.patientConcerns).toBe("A later concern"), {
+      timeout: 3000,
+    });
+    expect(stored()).toBe("B words");
   });
 
   it("ortho send: the screening tap whose autosave failed is stored before the send", async () => {
@@ -562,6 +622,137 @@ describe("3: a held SRP edit blocks Stage and Send", () => {
     await screen.findByTestId("hyg-confirm-send-accept");
     expect(actions()).toEqual(["saveSlip:900001"]);
     expect((server.visits[900001] as HygVisitRow).slip).toMatchObject({ visitType: "srp", srpQuads: [3] });
+  });
+});
+
+describe("fix round 1: the hold, everywhere", () => {
+  it("F1 ortho send refuses beside its button while an SRP edit is held, and sends once a quad is picked", async () => {
+    server.visits[900001] = visitRow(900001, {
+      ...slipWith(""),
+      orthoScreening: { ...emptyOrthoScreening(), interest: "yes" },
+    });
+    renderVisit();
+    await screen.findByTestId("hyg-note-fields");
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    await screen.findByTestId("hyg-note-srp-quads-needed");
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-ortho"));
+    // A screening tap after the SRP pick is held with it.
+    fireEvent.click(await screen.findByTestId("ortho-interest-maybe"));
+    fireEvent.click(screen.getByTestId("ortho-send"));
+    await settle();
+    expect(screen.getByTestId("ortho-send-error").textContent).toContain(
+      "Pick the SRP quadrants first, then send to TC",
+    );
+    expect(actions()).toEqual([]);
+
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-visit"));
+    fireEvent.click(await screen.findByTestId("hyg-note-srp-quad-1"));
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-ortho"));
+    fireEvent.click(await screen.findByTestId("ortho-send"));
+    await screen.findByTestId("ortho-sent");
+    expect(actions()).toEqual(["saveSlip:900001", "sendOrthoScreening:900001"]);
+    expect((server.visits[900001] as HygVisitRow).slip.orthoScreening?.interest).toBe("maybe");
+  });
+
+  it("F1 the ortho send's answer replaces the draft — and clears a hold made while it was out, so Stage is not refused", async () => {
+    server.visits[900001] = visitRow(900001, {
+      ...slipWith("Stored words"),
+      orthoScreening: { ...emptyOrthoScreening(), interest: "yes" },
+    });
+    const ortho = gate();
+    server.orthoGate = ortho.promise;
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-visit-tab-ortho"));
+    fireEvent.click(await screen.findByTestId("ortho-send"));
+    await waitFor(() => expect(server.calls).toContain("sendOrthoScreening:900001"));
+    // While it is out, she picks SRP with no quad: held.
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-visit"));
+    fireEvent.click(await screen.findByTestId("hyg-note-type-srp"));
+    ortho.open();
+    await waitFor(() => expect(screen.queryByTestId("hyg-note-srp-quads-needed")).toBeNull());
+    await settle();
+    // The screen is the server's slip again, and nothing is held.
+    expect(screen.queryByTestId("hyg-visit-not-saved")).toBeNull();
+    fireEvent.click(screen.getByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite:900001"));
+    await settle();
+    expect(screen.queryByTestId("hyg-stage-refused-note")).toBeNull();
+  });
+
+  it("F6 Stage re-checks the hold AFTER its store: an SRP pick made while the store was out refuses", async () => {
+    const a = gate();
+    server.saveScript = [{ gate: a.promise }];
+    renderVisit();
+    await typeFindings("Typed first");
+    fireEvent.click(await screen.findByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.saveEvents).toEqual(["start:900001:Typed first"]));
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    a.open();
+    await settle();
+    expect(screen.getByTestId("hyg-stage-refused-note").textContent).toContain(
+      "Pick the SRP quadrants first, then stage",
+    );
+    expect(server.calls).not.toContain("stageWrite:900001");
+  });
+
+  it("F6 Send at the confirm re-checks the hold AFTER its store: nothing is sent", async () => {
+    server.visits[900001] = visitRow(900001, slipWith("Stored words"), [staged("note", "Stored words")]);
+    const a = gate();
+    server.saveScript = [{ gate: a.promise }];
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-send-all"));
+    const accept = screen.getByTestId("hyg-confirm-send-accept");
+    await typeConcerns("Arrived while the confirm was open");
+    fireEvent.click(accept);
+    await waitFor(() => expect(server.saveEvents.length).toBe(1));
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    a.open();
+    await settle();
+    expect(server.calls).not.toContain("sendVisit:900001");
+    expect((await screen.findByTestId("hyg-send-refused")).textContent).toContain(
+      "Pick the SRP quadrants first, then send",
+    );
+  });
+
+  it("F4a holding an SRP edit does not clear Not saved yet when an earlier save failed", async () => {
+    server.failSaves = 1;
+    renderVisit();
+    await typeFindings("Failed words");
+    await waitFor(() => expect(screen.getByTestId("hyg-visit-not-saved")).toBeTruthy(), { timeout: 3000 });
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    await settle();
+    expect(screen.getByTestId("hyg-visit-not-saved").textContent).toBe("Not saved yet");
+    expect(screen.getByTestId("hyg-visit-save-state").textContent).not.toBe("Saved");
+  });
+
+  it("F4a a held edit alone is not shown as Saved", async () => {
+    renderVisit();
+    await screen.findByTestId("hyg-note-fields");
+    await settle();
+    expect(screen.getByTestId("hyg-visit-save-state").textContent).toBe("Saved");
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    await settle();
+    expect(screen.getByTestId("hyg-visit-save-state").textContent).not.toBe("Saved");
+    expect(screen.getByTestId("hyg-visit-not-saved")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("hyg-note-srp-quad-4"));
+    await waitFor(() => expect(screen.getByTestId("hyg-visit-save-state").textContent).toBe("Saved"), {
+      timeout: 3000,
+    });
+    expect(screen.queryByTestId("hyg-visit-not-saved")).toBeNull();
+  });
+
+  it("F3 a save that throws something unexpected never leaves the queue stuck", async () => {
+    server.saveScript = [{ throwPlain: true }];
+    renderVisit();
+    await typeFindings("Throws once");
+    await waitFor(() => expect(server.saveEvents).toEqual(["start:900001:Throws once"]), { timeout: 3000 });
+    await settle();
+    expect(screen.getByTestId("hyg-visit-not-saved")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("hyg-stage-note"));
+    await waitFor(() => expect(server.calls).toContain("stageWrite:900001"));
+    await settle();
+    expect(stored()).toBe("Throws once");
+    expect(screen.getByTestId("hyg-visit-save-state").textContent).toBe("Saved");
   });
 });
 
