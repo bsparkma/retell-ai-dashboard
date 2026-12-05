@@ -84,6 +84,8 @@ const server = vi.hoisted(() => ({
   actionGate: null as null | Promise<void>,
   /** When set, sendOrthoScreening waits for this. */
   orthoGate: null as null | Promise<void>,
+  /** When set, sendVisit waits for this and then refuses the send (409). */
+  sendRefuseGate: null as null | Promise<void>,
 }));
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -244,16 +246,22 @@ vi.mock("@/features/hyg/api", async (importOriginal) => {
     }),
     sendVisit: vi.fn(async (_o: string, aptNum: number) => {
       server.calls.push(`sendVisit:${aptNum}`);
+      if (server.sendRefuseGate) {
+        await server.sendRefuseGate;
+        throw new real.HygApiError("Something changed after staging. Nothing was sent.", 409, "PREVIEW_CHANGED");
+      }
       return { ...payload(aptNum), outcomes: [], written: 0, failed: 0, perio: null, checkout: null };
     }),
     sendOrthoScreening: vi.fn(async (_o: string, aptNum: number) => {
       server.calls.push(`sendOrthoScreening:${aptNum}`);
+      // The slip this send answers with is the one stored when it was READ.
+      const read = row(aptNum).slip;
       if (server.orthoGate) await server.orthoGate;
       server.visits[aptNum] = {
         ...row(aptNum),
         orthoSend: { caseId: "8f3c1d20-0000-4000-8000-0000000000aa", sentAt: "2026-09-08T14:42:00.000Z", sentBy: "hygienist@carein.ai" },
       };
-      return { ...payload(aptNum), alreadySent: false };
+      return { ...payload(aptNum), visit: { ...row(aptNum), slip: read }, alreadySent: false };
     }),
     alertCheckout: vi.fn(async (_o: string, aptNum: number) => {
       server.calls.push(`alertCheckout:${aptNum}`);
@@ -297,6 +305,7 @@ beforeEach(() => {
   server.checkoutEnabled = false;
   server.actionGate = null;
   server.orthoGate = null;
+  server.sendRefuseGate = null;
   vi.mocked(hygApi.saveSlip).mockClear();
   vi.mocked(hygApi.stageWrite).mockClear();
   vi.mocked(hygApi.unstageWrite).mockClear();
@@ -654,7 +663,9 @@ describe("fix round 1: the hold, everywhere", () => {
     expect((server.visits[900001] as HygVisitRow).slip.orthoScreening?.interest).toBe("maybe");
   });
 
-  it("F1 the ortho send's answer replaces the draft — and clears a hold made while it was out, so Stage is not refused", async () => {
+  it("N1 a hold made while the ortho send was out SURVIVES its answer (the draft is not replaced); Stage refuses until a quad", async () => {
+    // Fix round 2 replaced round 1's "the answer clears the hold": with run()'s
+    // guard on the ortho send, an SRP pick made during the send stays on screen.
     server.visits[900001] = visitRow(900001, {
       ...slipWith("Stored words"),
       orthoScreening: { ...emptyOrthoScreening(), interest: "yes" },
@@ -665,18 +676,127 @@ describe("fix round 1: the hold, everywhere", () => {
     fireEvent.click(await screen.findByTestId("hyg-visit-tab-ortho"));
     fireEvent.click(await screen.findByTestId("ortho-send"));
     await waitFor(() => expect(server.calls).toContain("sendOrthoScreening:900001"));
-    // While it is out, she picks SRP with no quad: held.
     fireEvent.click(screen.getByTestId("hyg-visit-tab-visit"));
     fireEvent.click(await screen.findByTestId("hyg-note-type-srp"));
     ortho.open();
-    await waitFor(() => expect(screen.queryByTestId("hyg-note-srp-quads-needed")).toBeNull());
     await settle();
-    // The screen is the server's slip again, and nothing is held.
-    expect(screen.queryByTestId("hyg-visit-not-saved")).toBeNull();
+    expect(screen.getByTestId("hyg-note-srp-quads-needed")).toBeTruthy();
+    expect(screen.getByTestId("hyg-visit-not-saved")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("hyg-stage-note"));
+    await settle();
+    expect(screen.getByTestId("hyg-stage-refused-note").textContent).toContain("Pick the SRP quadrants first");
+    fireEvent.click(screen.getByTestId("hyg-note-srp-quad-2"));
+    expect(screen.queryByTestId("hyg-stage-refused-note")).toBeNull();
     fireEvent.click(screen.getByTestId("hyg-stage-note"));
     await waitFor(() => expect(server.calls).toContain("stageWrite:900001"));
     await settle();
-    expect(screen.queryByTestId("hyg-stage-refused-note")).toBeNull();
+    expect((server.visits[900001] as HygVisitRow).slip).toMatchObject({ visitType: "srp", srpQuads: [2] });
+  });
+
+  it("N1 an edit typed while the ortho send was out is not replaced by its answer; Sent is still shown", async () => {
+    server.visits[900001] = visitRow(900001, {
+      ...slipWith("Stored words"),
+      orthoScreening: { ...emptyOrthoScreening(), interest: "yes" },
+    });
+    const ortho = gate();
+    server.orthoGate = ortho.promise;
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-visit-tab-ortho"));
+    fireEvent.click(await screen.findByTestId("ortho-send"));
+    await waitFor(() => expect(server.calls).toContain("sendOrthoScreening:900001"));
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-visit"));
+    await typeFindings("Typed during the send");
+    await waitFor(() => expect(stored()).toBe("Typed during the send"), { timeout: 3000 });
+    ortho.open();
+    await waitFor(() => expect(screen.getByTestId("hyg-visit-tab-ortho").textContent).toMatch(/Sent/));
+    await settle();
+    // The next edit's save still carries what she typed (the box is uncontrolled).
+    await typeConcerns("A later concern");
+    await waitFor(() => expect((server.visits[900001] as HygVisitRow).slip.patientConcerns).toBe("A later concern"), {
+      timeout: 3000,
+    });
+    expect(stored()).toBe("Typed during the send");
+  });
+
+  it("N2 the checkout alert refuses beside its button while an SRP edit is held; a quad then allows it", async () => {
+    server.checkoutEnabled = true;
+    renderVisit();
+    await screen.findByTestId("hyg-note-fields");
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    fireEvent.click(await screen.findByTestId("checkout-alert-button"));
+    await settle();
+    expect(screen.getByTestId("checkout-error").textContent).toContain(
+      "Pick the SRP quadrants first, then alert checkout",
+    );
+    expect(actions()).toEqual([]);
+    fireEvent.click(screen.getByTestId("hyg-note-srp-quad-1"));
+    expect(screen.queryByTestId("checkout-error")).toBeNull();
+    fireEvent.click(screen.getByTestId("checkout-alert-button"));
+    await screen.findByTestId("checkout-alerted");
+    expect(actions()).toEqual(["saveSlip:900001", "alertCheckout:900001"]);
+  });
+
+  it("N2 the checkout alert re-checks the hold AFTER its store", async () => {
+    server.checkoutEnabled = true;
+    const a = gate();
+    server.saveScript = [{ gate: a.promise }];
+    renderVisit();
+    await typeFindings("Typed first");
+    fireEvent.click(await screen.findByTestId("checkout-alert-button"));
+    await waitFor(() => expect(server.saveEvents).toEqual(["start:900001:Typed first"]));
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    a.open();
+    await settle();
+    expect(screen.getByTestId("checkout-error").textContent).toContain(
+      "Pick the SRP quadrants first, then alert checkout",
+    );
+    expect(server.calls).not.toContain("alertCheckout:900001");
+  });
+
+  it("N3 a quad tap clears the ortho send's and the checkout alert's hold refusals", async () => {
+    server.checkoutEnabled = true;
+    server.visits[900001] = visitRow(900001, {
+      ...slipWith(""),
+      orthoScreening: { ...emptyOrthoScreening(), interest: "yes" },
+    });
+    renderVisit();
+    await screen.findByTestId("hyg-note-fields");
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    fireEvent.click(screen.getByTestId("checkout-alert-button"));
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-ortho"));
+    fireEvent.click(await screen.findByTestId("ortho-send"));
+    await settle();
+    expect(screen.getByTestId("ortho-send-error").textContent).toContain("then send to TC");
+    expect(screen.getByTestId("checkout-error").textContent).toContain("then alert checkout");
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-visit"));
+    fireEvent.click(await screen.findByTestId("hyg-note-srp-quad-3"));
+    expect(screen.queryByTestId("checkout-error")).toBeNull();
+    fireEvent.click(screen.getByTestId("hyg-visit-tab-ortho"));
+    await screen.findByTestId("ortho-send");
+    expect(screen.queryByTestId("ortho-send-error")).toBeNull();
+  });
+
+  it("N3 a server answer that clears the hold (the reload after a refused Send) clears its refusals too", async () => {
+    server.checkoutEnabled = true;
+    server.visits[900001] = visitRow(900001, slipWith("Stored words"), [staged("note", "Stored words")]);
+    const refused = gate();
+    server.sendRefuseGate = refused.promise;
+    renderVisit();
+    fireEvent.click(await screen.findByTestId("hyg-send-all"));
+    fireEvent.click(screen.getByTestId("hyg-confirm-send-accept"));
+    await waitFor(() => expect(server.calls).toContain("sendVisit:900001"));
+    // While the send is out she picks SRP (held) and tries to alert checkout.
+    fireEvent.click(screen.getByTestId("hyg-note-type-srp"));
+    fireEvent.click(screen.getByTestId("checkout-alert-button"));
+    await settle();
+    expect(screen.getByTestId("checkout-error").textContent).toContain("then alert checkout");
+    // The send is refused; the page re-reads the visit, which replaces the draft.
+    refused.open();
+    await waitFor(() => expect(server.calls.filter((c) => c.startsWith("fetchVisit")).length).toBe(2));
+    await settle();
+    expect(screen.queryByTestId("hyg-note-srp-quads-needed")).toBeNull();
+    expect(screen.queryByTestId("checkout-error")).toBeNull();
+    expect(screen.queryByTestId("hyg-visit-not-saved")).toBeNull();
   });
 
   it("F6 Stage re-checks the hold AFTER its store: an SRP pick made while the store was out refuses", async () => {

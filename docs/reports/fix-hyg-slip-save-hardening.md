@@ -159,7 +159,12 @@ the deploy. At no point press the confirm button in the Send dialog — if a dia
 4a. *(Fix round 1)* With SRP picked and **no** quadrant, open the **Ortho screening** tab, tap any answer,
    and press **Send to TC**. Expect *"Pick the SRP quadrants first, then send to TC"* beside the button, no
    "Sent", and the status top-right not saying "Saved" (an amber "Not saved yet" instead). Go back, pick a
-   quadrant. **Do not press Send to TC again unless you mean to file a TC case for the test patient.**
+   quadrant: the refusal disappears. **Do not press Send to TC again unless you mean to file a TC case for
+   the test patient.**
+4b. *(Fix round 2, only where checkout is switched on for Roland)* With SRP picked and no quadrant, press
+   **Alert checkout**. Expect *"Pick the SRP quadrants first, then alert checkout"* beside it and no
+   "Checkout alerted". Pick a quadrant: the line disappears. **Do not press Alert checkout again unless you
+   mean to alert the checkout desk for the test patient.**
 
 **B. Stage straight after typing (the queue)**
 
@@ -260,7 +265,61 @@ No sandbox memory kill, no known flake, nothing re-run in isolation.
 2. **Unguarded openVisit adopts** in `onStartExistingTx` and `CheckoutMessage.ensureVisit` (and the other
    adopters listed in round 0: addendum send, perio retry and steps, checkout retry) still adopt whatever
    comes back after a visit switch.
-3. The checkout alert with a held SRP edit still acts on the stored slip (not in this round's list).
+3. ~~The checkout alert with a held SRP edit still acts on the stored slip~~ (closed in fix round 2).
 4. Server ordering is still last-write-wins across tabs/devices.
+5. From #393: a save landing mid-send, the PDF subtitle, the suggested visit type stored only with the first
+   edit.
+
+---
+
+# Fix round 2
+
+Re-review: PASS, RED, three small items. New commit on top of `567c4a1c`, client only, no existing-test edits.
+
+| Item | Change |
+| --- | --- |
+| **N2** | The checkout alert refuses while an SRP edit is held, before its store and again after it, beside its button: *"Pick the SRP quadrants first, then alert checkout"*. |
+| **N1** | The ortho send gets `run()`'s guard: the edit count is taken at the tap, and its answer replaces the draft only if that count is unchanged, nothing is unsaved and nothing is held. The rest of the answer ("Sent") is adopted either way. **Not done for the `load()` after Send's 409 refusal**: `load()` is also the first load and the error page's retry, so guarding its draft replacement is not a one-line change. Listed below. |
+| **N3** | One `clearHoldRefusals()` takes down every "pick the quadrants first" refusal on the page (Stage's, Send's, the ortho send's, the checkout alert's). It runs when any edit ends the hold (a quad tap included), and inside `forgetUnsavedEdits()`, so a server answer that replaces the draft and clears the hold clears its refusals too. |
+
+**One of round 1's own tests changed meaning with N1** (it is in this branch's new file, not an existing test):
+"F1 the ortho send's answer replaces the draft — and clears a hold made while it was out" became "N1 a hold
+made while the ortho send was out SURVIVES its answer; Stage refuses until a quad". Under N1 the answer no
+longer replaces the draft over a held SRP pick, so the pick stays on screen, which is the point of N1.
+
+## Tests this round
+
+`hyg-slip-save-hardening.test.tsx`: 35 tests (was 30). Against `567c4a1c`, **6 fail** and 29 pass:
+
+| Test | On 567c4a1c |
+| --- | --- |
+| N1 a hold made during the ortho send survives its answer; Stage refuses until a quad (replaces round 1's F1 test above) | **fails** |
+| N1 an edit typed during the ortho send is not replaced by its answer; "Sent" still shown | **fails**: the next save carried the old findings back |
+| N2 checkout alert refuses while held; a quad then allows it | **fails** |
+| N2 checkout alert re-checks the hold after its store | **fails** |
+| N3 a quad tap clears the ortho and checkout hold refusals | **fails** |
+| N3 the reload after a refused Send clears the hold and its refusals | **fails** |
+
+## Gates (this round)
+
+| Gate | Result |
+| --- | --- |
+| `pnpm run check` | exit 0 |
+| `vitest run` on hyg-slip-save-hardening, hyg-stage-send-after-edit, hyg-notes-dictation, hyg-checkout-alert, hyg-ortho-screening-ui, hyg-ortho-screening | **6 files, 178 tests passed, 0 failed** (35 + 21 + 69 + 7 + 13 + 33) |
+
+The full suites were not re-run this round, as instructed. Round 1's full runs: backend 5,669 / 5,666 pass /
+0 fail / 3 skipped; dashboard 3,868 passed / 288 skipped / 0 failed. With this round's 5 new tests the
+dashboard total should be 3,873; that number is expected, not measured.
+
+## Open items (final)
+
+1. **F5**: an edit made within 800 ms of leaving the page or switching visits is dropped (a debounce not yet
+   fired, or a save queued but not started). Product decision later.
+2. **The `load()` after Send's 409 refusal** replaces the draft unconditionally (it clears the hold and its
+   refusals honestly, but an edit typed while the refused send was out is replaced by the server's slip).
+   Guarding it is not a one-line change.
+3. **Unguarded adopts** in `onStartExistingTx` and `CheckoutMessage.ensureVisit`, plus addendum send, perio
+   retry and steps, and the checkout retry, still take in whatever comes back after a visit switch.
+4. Server ordering is still last-write-wins across tabs and devices.
 5. From #393: a save landing mid-send, the PDF subtitle, the suggested visit type stored only with the first
    edit.

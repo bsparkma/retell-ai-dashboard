@@ -149,6 +149,8 @@ const HELD_SRP_STAGE = "Pick the SRP quadrants first, then stage";
 const HELD_SRP_SEND = "Pick the SRP quadrants first, then send";
 /** The ortho send's own refusal, beside its button (fix round 1). */
 const HELD_SRP_ORTHO = "Pick the SRP quadrants first, then send to TC";
+/** The checkout alert's own refusal, beside its button (fix round 2). */
+const HELD_SRP_CHECKOUT = "Pick the SRP quadrants first, then alert checkout";
 const HELD_SRP_REFUSALS: ReadonlySet<string> = new Set([HELD_SRP_STAGE, HELD_SRP_SEND]);
 
 /** What one queued slip save did. Never a rejection. */
@@ -398,6 +400,24 @@ export default function HygVisit() {
   const slipStored = useCallback((slip: HygSlip) => {
     if (unsavedEdit.current === slip) unsavedEdit.current = null;
   }, []);
+  const [tab, setTab] = useState<"visit" | "ortho">("visit");
+  const [orthoSending, setOrthoSending] = useState(false);
+  const [orthoError, setOrthoError] = useState<string | null>(null);
+  /** Item 49: the checkout alert's own request, and what the last Send said about it. */
+  const [checkoutSending, setCheckoutSending] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutDelivery, setCheckoutDelivery] = useState<CheckoutDelivery | null>(null);
+  /**
+   * Fix round 2 (N3): the hold ended — a quad tap, any edit that is not a held
+   * SRP, or a server answer that replaced the draft — so every "pick the
+   * quadrants first" refusal on the page is answered: Stage's, Send's, the
+   * ortho send's and the checkout alert's. Other refusals are left alone.
+   */
+  const clearHoldRefusals = useCallback(() => {
+    setRefusal((prev) => (prev !== null && HELD_SRP_REFUSALS.has(prev.message) ? null : prev));
+    setOrthoError((prev) => (prev === HELD_SRP_ORTHO ? null : prev));
+    setCheckoutError((prev) => (prev === HELD_SRP_CHECKOUT ? null : prev));
+  }, []);
   /**
    * The draft was replaced with the SERVER's slip, so nothing typed before is
    * on her screen any more: nothing is unsaved, and no debounce is left to
@@ -412,14 +432,8 @@ export default function HygVisit() {
     // Fix round 1 (F1): a held SRP edit is gone from the screen too, so
     // nothing may still refuse "pick the quadrants first" over it.
     holdSlip(null);
-  }, [holdSlip]);
-  const [tab, setTab] = useState<"visit" | "ortho">("visit");
-  const [orthoSending, setOrthoSending] = useState(false);
-  const [orthoError, setOrthoError] = useState<string | null>(null);
-  /** Item 49: the checkout alert's own request, and what the last Send said about it. */
-  const [checkoutSending, setCheckoutSending] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [checkoutDelivery, setCheckoutDelivery] = useState<CheckoutDelivery | null>(null);
+    clearHoldRefusals();
+  }, [holdSlip, clearHoldRefusals]);
   /**
    * The tray, so the end of the form can point at it.
    *
@@ -1098,7 +1112,7 @@ export default function HygVisit() {
         return;
       }
       // No longer held: a "pick the quadrants first" refusal is answered.
-      setRefusal((prev) => (prev !== null && HELD_SRP_REFUSALS.has(prev.message) ? null : prev));
+      clearHoldRefusals();
       // The newest edit, until a save of this very slip is acknowledged.
       unsavedEdit.current = next;
       saveTimer.current = setTimeout(() => {
@@ -1110,7 +1124,7 @@ export default function HygVisit() {
         });
       }, SAVE_DEBOUNCE_MS);
     },
-    [enqueueSlipSave, showSaveFailure, holdSlip],
+    [enqueueSlipSave, showSaveFailure, holdSlip, clearHoldRefusals],
   );
 
   /** A screening change is a slip change: it autosaves exactly like the rest. */
@@ -1132,6 +1146,8 @@ export default function HygVisit() {
     if (!isOfficeId(office) || !page) return;
     const gen = slipGen.current;
     const live = () => gen === slipGen.current;
+    // Fix round 2 (N1): run()'s guard — the edit count when she tapped.
+    const seq = slipEditSeq.current;
     setOrthoSending(true);
     setOrthoError(null);
     try {
@@ -1163,8 +1179,13 @@ export default function HygVisit() {
       const res = await sendOrthoScreening(office, aptNum);
       if (!live()) return;
       adopt(res);
-      forgetUnsavedEdits();
-      setDraft(withSuggestedType(res.visit.slip, page.appointment));
+      // The answer's slip replaces the draft ONLY when nothing on screen is
+      // newer: no edit since she tapped, none unsaved, none held. The rest of
+      // the answer ("Sent") is adopted either way.
+      if (slipEditSeq.current === seq && unsavedEdit.current === null && heldSlip.current === null) {
+        forgetUnsavedEdits();
+        setDraft(withSuggestedType(res.visit.slip, page.appointment));
+      }
     } catch (err) {
       if (!live()) return;
       // TC down, a refusal, a timeout: said here, beside the button, in words.
@@ -1194,11 +1215,21 @@ export default function HygVisit() {
     setCheckoutSending(true);
     setCheckoutError(null);
     try {
+      // Fix round 2 (N2): the ortho send's rule — a held SRP edit is not
+      // stored, so the snapshot the server would build is behind the screen.
+      if (heldSlip.current) {
+        setCheckoutError(HELD_SRP_CHECKOUT);
+        return;
+      }
       if (slipWaiting()) {
         const stored = await flushSlip();
         if (!live()) return;
         if (stored.status === "failed") {
           setCheckoutError(stored.error.message);
+          return;
+        }
+        if (heldSlip.current) {
+          setCheckoutError(HELD_SRP_CHECKOUT);
           return;
         }
       }
