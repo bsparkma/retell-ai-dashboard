@@ -76,6 +76,14 @@ const PERMISSIONS = Object.freeze({
    * is keyed by their session and nobody can set another person's.
    */
   'tc.notification_defaults': Object.freeze(['admin', 'office']),
+  /**
+   * The Consult Builder's CONTENT LIBRARY (CB-T): approve, edit, reset,
+   * disable and add the patient-facing content blocks a consult is filled
+   * from. Owner's brief: content blocks are edited only by an admin or office
+   * manager; a treatment coordinator CHOOSES approved blocks (tc.full) but
+   * cannot edit them. NOT `tc`. Reading the library is tc.full.
+   */
+  'tc.consult_content': Object.freeze(['admin', 'office']),
 
   // --- hyg ------------------------------------------------------------------
   /*

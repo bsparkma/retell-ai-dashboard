@@ -233,12 +233,17 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
 describe("the section list", () => {
-  it("lists all eight sections in presenting order; coming-soon ones are off and cannot be switched on", () => {
+  // CB-T: ten sections (Welcome and About your treatment added); "If we wait"
+  // is built now (if-we-wait blocks), so only images and new smile are coming
+  // soon. The block-only sections start OFF but can be switched on.
+  it("lists all ten sections in presenting order; coming-soon ones are off and cannot be switched on", () => {
     view();
     const rows = screen.getAllByTestId(/^consult-section-/).map((r) => r.getAttribute("data-testid"));
     expect(rows).toEqual([
+      "consult-section-intro",
       "consult-section-images",
       "consult-section-found",
+      "consult-section-education",
       "consult-section-wait",
       "consult-section-new_smile",
       "consult-section-patients_like_you",
@@ -246,7 +251,14 @@ describe("the section list", () => {
       "consult-section-investment",
       "consult-section-next_step",
     ]);
-    for (const key of ["images", "wait", "new_smile"]) {
+    for (const key of ["intro", "education", "wait"]) {
+      const row = screen.getByTestId(`consult-section-${key}`);
+      expect(within(row).queryByText("Coming soon")).toBeNull();
+      const sw = within(row).getByRole("switch");
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+      expect((sw as HTMLButtonElement).disabled).toBe(false);
+    }
+    for (const key of ["images", "new_smile"]) {
       const row = screen.getByTestId(`consult-section-${key}`);
       expect(within(row).getByText("Coming soon")).toBeTruthy();
       const sw = within(row).getByRole("switch");

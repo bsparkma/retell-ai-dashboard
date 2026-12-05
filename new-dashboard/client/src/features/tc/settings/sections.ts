@@ -12,6 +12,7 @@ import {
   BookOpen,
   Building2,
   Crown,
+  FileText,
   LayoutList,
   Mail,
   Percent,
@@ -31,6 +32,7 @@ export type TcSettingsSectionKey =
   | "team"
   | "stages"
   | "library"
+  | "consult_content"
   | "integrations"
   | "data"
   | "notifications"
@@ -64,6 +66,17 @@ export const TC_SETTINGS_SECTIONS: readonly TcSettingsSection[] = [
   { key: "team", label: "Team", icon: Users, needsLibrary: false },
   { key: "stages", label: "Stages", icon: LayoutList, needsLibrary: true },
   { key: "library", label: "Library", icon: BookOpen, needsLibrary: true },
+  // CB-T: the consult content library — patient-facing blocks the Consult
+  // Builder fills from. In Settings for the people who change it (admin +
+  // office, tc.consult_content). Everyone else with tc.full reads the same
+  // library, read-only, at /tc/consult-content (linked from the builder).
+  {
+    key: "consult_content",
+    label: "Consult content",
+    icon: FileText,
+    needsLibrary: false,
+    requiresPermission: "tc.consult_content",
+  },
   { key: "integrations", label: "Integrations", icon: Plug, needsLibrary: false },
   { key: "data", label: "Data & Backup", icon: ShieldCheck, needsLibrary: false },
   // Item 51: in-app alert preferences — yours, and the office default (admin).

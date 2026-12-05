@@ -264,3 +264,122 @@ description is ever copied into `audit_log` (CLAUDE.md hard rule 8).
 **Grants.** `carein_app`: SELECT, INSERT, UPDATE on `tc_consults` (no DELETE;
 the case's cascade runs as the table owner — verified against Postgres 16 with
 the app role). **down()** refuses while any consult or consent mark exists.
+
+## Consult templates — `tc_consult_blocks` and the consult's content blocks (CB-T)
+
+Migration `1796900000000_tc_consult_blocks.js`. Vocabulary, rules and CareIN's
+shipped library: `shared/tc/consultContent.ts`. Routes:
+`routes/tc/consultContent.js` (+ `consultContentStore.js`) and the consult save
+in `routes/tc/consults.js`. Permission: **`tc.consult_content`** (admin +
+office) for every library write; reading the library is `tc.full`.
+
+**"Easy beats flexible."** A coordinator picks a CASE TYPE (`implant`,
+`clear_aligners`, `crown_bridge`, `perio`, `sleep_appliance`,
+`general_restorative`, `smile_makeover`); the consult fills from the office's
+APPROVED template blocks (`SHIPPED_CONSULT_TEMPLATES`); her only typing is the
+personal note. She chooses blocks (on/off, Swap); she never edits one.
+
+**Block kinds and where they show.** `intro` → section `intro` ("Welcome"),
+`education` → `education` ("About your treatment"), `if_we_wait` → `wait`
+("If we wait", CB-1's coming-soon section, now built), `next_steps` →
+`next_step` (above the coordinator's own next-step line). Per consult: one
+intro, one education, up to four if-we-wait, one next steps (7 total).
+`intro`, `education` and `wait` start OFF on a fresh consult; picking a case
+type switches on the ones it fills. Stored CB-1 consults stay valid with no
+data rewrite (the new section list is a superset; the new columns default).
+
+**Content rules (plain text only, everywhere).** No HTML (`<` `>`), no markdown
+(lists, headings, bold, links), no web addresses (any `://`, `www.`, or a bare
+domain — a word, a dot, 2+ letters with no space after the dot — so
+`yt.be/x` is refused and "Dr. Smith" is fine), no C0/C1 control characters,
+bidi controls (U+202A–U+202E, U+2066–U+2069), zero-width characters
+(U+200B–U+200D, U+FEFF) or U+2028/U+2029 (`plainTextProblem`). Caps: title 80, body 1200 in at most 4 paragraphs of 500;
+if-we-wait condition 60, 3–4 stages, stage label 40, stage sentence 200 and ONE
+sentence (one closing mark, at the end; the full stops of Dr., Mr., Mrs., Ms.,
+vs., e.g. and i.e. do not count); personal note 600; custom blocks per office 30. An education block's
+`videoUrl` must contain no whitespace, control character, backslash or angle
+bracket; parse as a URL; be https; name exactly one of youtube.com /
+www.youtube.com / youtu.be / vimeo.com / player.vimeo.com (no look-alike, no
+trailing dot); carry no port and no login part; and equal its parsed `href`
+(so what is stored IS the parsed href) — **stored only** in this slice. Every if-we-wait block is shown with the fixed, non-editable
+`CONSULT_IF_WE_WAIT_NOTE` ("a general example … does not describe your own
+teeth").
+
+**Approval.** An office uses a block only once it approved the block's CURRENT
+wording. CareIN's wording starts unapproved in every office. Approval stores
+`approved_hash` = `consultBlockContentHash(content)` (SHA-256 of every field, in
+order, plus the fixed if-we-wait note). The server treats a block as approved
+only while that hash equals the hash of the wording NOW, so when CareIN changes
+a block's wording in a later release, the old approval reads **outdated** and
+the block is unusable until approved again — nothing carries over silently.
+Saving the office's own wording approves it in the saver's name; "Use CareIN's
+wording" returns it to CareIN's, unapproved. "Approve as written" names the
+hash the approver was shown; a different current wording is a 409.
+
+`tc_consult_blocks` — one row per `(office_id, block_key)` (PK), only once the
+office acts on a block:
+
+| Column | Rule |
+|---|---|
+| `source` | `shipped` (an overlay on a CareIN block) or `custom` (key `custom_<12 hex>`, made by the server) |
+| `kind` | one of the four kinds |
+| `case_types` | text[]: 1–7 of the seven for `custom`, `'{}'` for `shipped` (CareIN's are in code) |
+| `own_content` | jsonb object or NULL (= CareIN's wording); required for `custom`. Patient education, not about a patient |
+| `disabled` | hidden from coordinators |
+| `approved`, `approved_hash`, `approved_by`, `approved_at` | approved ⇔ hash ⇔ who ⇔ when (CHECK); hash is 64 hex |
+| `version` | ≥ 1; every write names `baseVersion` (0 = no row) — stale → **409 `CONSULT_CONTENT_VERSION_CONFLICT`** |
+
+**An office's own wording is never discarded silently.** When stored office
+wording (or a custom block's case types) no longer passes today's rules, the
+block is listed as "This office's wording needs attention" — `content` null,
+`attention = { problem, stored }`, not usable. Approve is refused (400
+`CONSULT_BLOCK_NEEDS_ATTENTION`); Disable / Enable carry the stored wording and
+approval through untouched (writes read the row, not the merged view). Only an
+explicit Edit (fixing it) or "Use CareIN's wording" changes it. A row for a key
+CareIN no longer ships is left out.
+
+Re-enabling a disabled block keeps its approval, **by design**: disabling hides
+a block without changing its wording, and an approval only counts while its
+stored hash equals the hash of the wording now.
+
+Two first writes to the same never-touched block (two people approving at
+once) both find no row; the primary key refuses the second INSERT, which the
+route answers as **409 `CONSULT_CONTENT_VERSION_CONFLICT`**, never a 500.
+
+`tc_consults` gains `case_type` (NULL or one of the seven), `personal_note`
+(text NOT NULL DEFAULT '', ≤ 600, shown to the patient) and `block_keys`
+(text[] NOT NULL DEFAULT '{}', ≤ 7, slug elements, no NULL, empty while
+`case_type` is NULL). A save refuses a block that is not this office's
+(**400 `CONSULT_BLOCK_UNKNOWN`** — another office's custom block is unknown
+here), disabled (**`CONSULT_BLOCK_DISABLED`**), not approved or outdated
+(**`CONSULT_BLOCK_NOT_APPROVED`**), not fitting the case type
+(**`CONSULT_BLOCK_WRONG_CASE_TYPE`**) or over a kind's limit
+(**`CONSULT_BLOCK_KIND_LIMIT`**); it reads the chosen block rows `FOR SHARE`.
+`GET` drops a stored block that has since become unusable and names it in
+`droppedBlocks` (never stored); the next save stores the narrowed list.
+
+Library routes (`/api/tc/consult-content`): `GET /` (tc.full; `canEdit` says
+whether the caller holds `tc.consult_content`), `POST /blocks` (add; 409
+`CONSULT_CUSTOM_BLOCK_CAP` at 30, serialized per office by an advisory lock),
+`PUT /blocks/:key` (own wording; 400 `CONSULT_BLOCK_KIND_MISMATCH`, 400
+`CONSULT_BLOCK_NOT_CUSTOM` for case types on a CareIN block), `POST
+/blocks/:key/approve`, `POST /blocks/:key/reset` (400
+`CONSULT_BLOCK_NOT_SHIPPED` on a custom block), `PUT /blocks/:key/disabled`.
+Unknown key → 404 `CONSULT_BLOCK_UNKNOWN`. Every write returns the whole
+library, read back.
+
+**Screens.** The library is Settings → Consult content
+(`/admin/tc/settings#consult_content`), shown to `tc.consult_content` holders,
+and the same component at `/tc/consult-content` for everyone with `tc.full`
+(read-only unless the server's `canEdit`). The builder links to it.
+
+**Audit.** Resource type `tc_consult_block`, resource id = the block key (a
+slug), office stamped, `prior_state` = the state before the write as a slug
+(`enabled:not_approved`, `disabled:approved`, `enabled:outdated`; NULL for a
+new custom block). The wording is never copied into `audit_log`.
+
+**Grants.** `carein_app`: SELECT, INSERT, UPDATE on `tc_consult_blocks` (no
+DELETE — reset and disable are UPDATEs). **down()** refuses while any office
+block row exists, or any consult has a case type, a note, blocks, or the
+`intro` / `education` / `wait` section on (CB-1's contract cannot read `wait`
+on); otherwise it restores CB-1's sections CHECK exactly.

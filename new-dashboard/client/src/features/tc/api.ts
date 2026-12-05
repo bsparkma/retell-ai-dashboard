@@ -50,6 +50,14 @@ import type {
   TcSmileSimulation,
   Urgency,
 } from "@shared/tc/contract";
+import type {
+  ConsultBlockApproveRequest,
+  ConsultBlockCreateRequest,
+  ConsultBlockDisableRequest,
+  ConsultBlockResetRequest,
+  ConsultBlockSaveRequest,
+  TcConsultContentLibrary,
+} from "@shared/tc/consultContent";
 import { parseServedFunnel } from "./reports/funnel";
 import {
   TcActivityChartPreview,
@@ -1309,6 +1317,73 @@ export function saveConsult(
     office,
     body,
   }).then((r) => r.consult);
+}
+
+// ── Consult content library (CB-T) ─────────────────────────────────────────
+
+const CONTENT = "/tc/consult-content";
+const contentBlock = (key: string, tail = "") => `${CONTENT}/blocks/${encodeURIComponent(key)}${tail}`;
+
+/** The office's content library: CareIN's blocks + the office's own, each with its approval. */
+export function getConsultContent(office: OfficeId): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(CONTENT, { office }).then((r) => r.library);
+}
+
+/** Approve the wording shown (by its hash). A different current wording rejects 409. */
+export function approveConsultBlock(
+  office: OfficeId,
+  key: string,
+  body: ConsultBlockApproveRequest,
+): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(contentBlock(key, "/approve"), {
+    method: "POST",
+    office,
+    body,
+  }).then((r) => r.library);
+}
+
+/** Save the office's own wording; saving approves it. */
+export function saveConsultBlock(
+  office: OfficeId,
+  key: string,
+  body: ConsultBlockSaveRequest,
+): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(contentBlock(key), { method: "PUT", office, body }).then(
+    (r) => r.library,
+  );
+}
+
+/** "Use CareIN's wording": back to CareIN's, not approved. */
+export function resetConsultBlock(
+  office: OfficeId,
+  key: string,
+  body: ConsultBlockResetRequest,
+): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(contentBlock(key, "/reset"), {
+    method: "POST",
+    office,
+    body,
+  }).then((r) => r.library);
+}
+
+/** Disable or enable a block. */
+export function setConsultBlockDisabled(
+  office: OfficeId,
+  key: string,
+  body: ConsultBlockDisableRequest,
+): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(contentBlock(key, "/disabled"), {
+    method: "PUT",
+    office,
+    body,
+  }).then((r) => r.library);
+}
+
+/** Add a block of the office's own; saving approves it. */
+export function addConsultBlock(office: OfficeId, body: ConsultBlockCreateRequest): Promise<TcConsultContentLibrary> {
+  return tcRequest<{ library: TcConsultContentLibrary }>(`${CONTENT}/blocks`, { method: "POST", office, body }).then(
+    (r) => r.library,
+  );
 }
 
 export function listSmileSims(

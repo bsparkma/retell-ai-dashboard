@@ -14,6 +14,13 @@
  * gallery shows category and description only, never a gallery case's
  * title. Nothing here writes to Open Dental, calls AI, or shows a patient's
  * own images (those are CB-2).
+ *
+ * CB-T: at the top, "What kind of case is this?" — picking a case type fills
+ * the consult from the office's APPROVED template blocks; her only typing is
+ * the personal note. Blocks show read-only in the Welcome, About your
+ * treatment, If we wait and Next step sections, each with on/off and Swap.
+ * Blocks waiting for approval are shown as unavailable; only the content
+ * library (Settings → Consult content, tc.consult_content) changes wording.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "wouter";
@@ -47,6 +54,18 @@ import {
   type TcConsultDocument,
   type TcGalleryCase,
 } from "@shared/tc/contract";
+import {
+  CONSULT_BLOCK_KIND_LABELS,
+  CONSULT_CASE_TYPE_LABELS,
+  CONSULT_CASE_TYPES,
+  CONSULT_PERSONAL_NOTE_MAX,
+  consultBlockDisplayTitle,
+  plainTextProblem,
+  type ConsultBlockKind,
+  type ConsultCaseType,
+  type TcConsultBlock,
+  type TcConsultContentLibrary,
+} from "@shared/tc/consultContent";
 import { unpricedCheckoutPhases } from "@shared/tc/checkout";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -65,6 +84,7 @@ import {
 import {
   getCase,
   getConsult,
+  getConsultContent,
   getLibrary,
   listGallery,
   markGalleryConsent,
@@ -96,6 +116,18 @@ import {
   type ConsultSaveState,
   type SaveConsultFn,
 } from "@/features/tc/consult/useConsultAutosave";
+import {
+  applyCaseType,
+  blockTitles,
+  canTurnOn,
+  caseTypeChangeNeedsConfirm,
+  setBlockOn,
+  slotsFor,
+  swapBlock,
+  swapChoices,
+} from "@/features/tc/consult/consultBlocks";
+import { BlockWording } from "@/features/tc/consult/BlockWording";
+import { tcSettingsHref } from "@/features/tc/settings/paths";
 
 type Update = (fn: (d: TcConsultDocument) => TcConsultDocument) => void;
 
@@ -119,7 +151,27 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
   const [library, setLibrary] = useState<TcLibrary>({});
   const [gallery, setGallery] = useState<TcGalleryCase[]>([]);
   const [galleryError, setGalleryError] = useState<string | null>(null);
+  const [content, setContent] = useState<TcConsultContentLibrary | null>(null);
+  const [contentError, setContentError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // CB-T: the office's content library. Until it is here the case types are
+  // disabled (the builder says why and offers Try again on a failure).
+  const loadContent = useCallback(() => {
+    let cancelled = false;
+    setContentError(null);
+    getConsultContent(office)
+      .then((lib) => {
+        if (!cancelled) setContent(lib);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setContentError(tcErrorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [office]);
+  useEffect(() => loadContent(), [loadContent]);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -216,6 +268,9 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
       gallery={gallery}
       galleryError={galleryError}
       onGalleryChange={setGallery}
+      contentLibrary={content}
+      contentError={contentError}
+      onRetryContent={() => void loadContent()}
     />
   );
 }
@@ -228,6 +283,11 @@ export interface ConsultBuilderProps {
   gallery: TcGalleryCase[];
   galleryError: string | null;
   onGalleryChange: (g: TcGalleryCase[]) => void;
+  /** CB-T: the office's content library (null while loading or when it failed). */
+  contentLibrary?: TcConsultContentLibrary | null;
+  contentError?: string | null;
+  /** CB-T: load the content library again after a failure. */
+  onRetryContent?: () => void;
   /** Test seam; defaults to the real save. */
   save?: SaveConsultFn;
   /** Test seam; defaults to 800 ms. */
@@ -242,6 +302,9 @@ export function ConsultBuilder({
   gallery,
   galleryError,
   onGalleryChange,
+  contentLibrary = null,
+  contentError = null,
+  onRetryContent,
   save,
   autosaveDelayMs,
 }: ConsultBuilderProps) {
@@ -298,6 +361,15 @@ export function ConsultBuilder({
 
       <SaveBanner state={state} onRetry={retry} />
 
+      <CaseTypeCard
+        doc={doc}
+        update={update}
+        library={contentLibrary}
+        contentError={contentError}
+        onRetryContent={onRetryContent}
+        dropped={initial.droppedBlocks ?? []}
+      />
+
       <div className="grid grid-cols-1 md:grid-cols-[16rem_1fr] gap-6">
         <nav aria-label="Consult sections" className="space-y-1">
           {CONSULT_SECTIONS.map((key) => {
@@ -339,6 +411,14 @@ export function ConsultBuilder({
             <p className="text-sm text-muted-foreground">
               Coming soon. This section can't be switched on yet.
             </p>
+          ) : selected === "intro" || selected === "education" || selected === "wait" ? (
+            <BlocksEditor
+              kind={selected === "intro" ? "intro" : selected === "education" ? "education" : "if_we_wait"}
+              doc={doc}
+              update={update}
+              library={contentLibrary}
+              contentError={contentError}
+            />
           ) : selected === "found" ? (
             <FoundEditor tcCase={tcCase} doc={doc} update={update} />
           ) : selected === "patients_like_you" ? (
@@ -362,10 +442,282 @@ export function ConsultBuilder({
               library={library}
             />
           ) : (
-            <NextStepEditor doc={doc} update={update} />
+            <div className="space-y-5">
+              <BlocksEditor kind="next_steps" doc={doc} update={update} library={contentLibrary} contentError={contentError} />
+              <NextStepEditor doc={doc} update={update} />
+            </div>
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+// ── Case type + personal note (CB-T) ────────────────────────────────────────
+
+function CaseTypeCard({
+  doc,
+  update,
+  library,
+  contentError,
+  onRetryContent,
+  dropped,
+}: {
+  doc: TcConsultDocument;
+  update: Update;
+  library: TcConsultContentLibrary | null;
+  contentError: string | null;
+  onRetryContent?: () => void;
+  dropped: readonly string[];
+}) {
+  const [confirming, setConfirming] = useState<ConsultCaseType | null>(null);
+  const noteProblem = plainTextProblem(doc.personalNote);
+
+  const fill = (t: ConsultCaseType) => {
+    if (!library) {
+      update((d) => ({ ...d, caseType: t }));
+      return;
+    }
+    update((d) => applyCaseType(d, t, library));
+  };
+  const pick = (t: ConsultCaseType) => {
+    if (caseTypeChangeNeedsConfirm(doc, t)) setConfirming(t);
+    else if (doc.blocks.length === 0) fill(t);
+  };
+  const filledNothing = doc.caseType !== null && doc.blocks.length === 0 && library !== null;
+
+  return (
+    <section className="bg-card rounded-xl border border-border p-5 shadow-sm space-y-4" data-testid="consult-case-type">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold text-foreground" style={{ fontFamily: "Sora, sans-serif" }}>
+            What kind of case is this?
+          </h2>
+          <Link href="/tc/consult-content" className="text-xs text-muted-foreground underline">
+            See your office's consult content
+          </Link>
+        </div>
+        <div role="radiogroup" aria-label="Case type" className="flex flex-wrap gap-2">
+          {CONSULT_CASE_TYPES.map((t) => {
+            const on = doc.caseType === t;
+            return (
+              <button
+                key={t}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                data-testid={`case-type-${t}`}
+                // Disabled until the office's library is loaded, so a pick can
+                // never fill from nothing and save a consult it would refuse.
+                disabled={library === null}
+                onClick={() => pick(t)}
+                className={`rounded-full border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  on ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border text-foreground hover:bg-muted"
+                }`}
+              >
+                {CONSULT_CASE_TYPE_LABELS[t]}
+              </button>
+            );
+          })}
+        </div>
+        {library === null &&
+          (contentError ? (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-red-600 dark:text-red-400" data-testid="consult-content-load-failed">
+              Couldn't load this office's wording: {contentError}
+              {onRetryContent && (
+                <Button type="button" size="sm" variant="outline" className="h-7" onClick={onRetryContent}>
+                  Try again
+                </Button>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground" data-testid="consult-content-loading">
+              Loading this office's wording…
+            </p>
+          ))}
+        {filledNothing && (
+          <p className="text-xs text-muted-foreground" data-testid="consult-nothing-approved">
+            None of this case type's content is approved for your office yet, so nothing was filled in. An office manager
+            approves it in Settings → Consult content.
+          </p>
+        )}
+        {dropped.length > 0 && (
+          <div
+            role="status"
+            data-testid="consult-dropped-blocks"
+            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            Removed from this consult because it can no longer be used (not approved, disabled or removed):{" "}
+            {blockTitles(dropped, library).join("; ")}. It stays out once you make your next change.
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-1.5">
+        <label htmlFor="consult-personal-note" className="text-sm font-medium text-foreground">
+          Personal note <span className="text-xs font-normal text-muted-foreground">(shown to the patient)</span>
+        </label>
+        <Textarea
+          id="consult-personal-note"
+          rows={3}
+          maxLength={CONSULT_PERSONAL_NOTE_MAX}
+          placeholder="e.g. It was great to meet you today. Call me with any questions."
+          value={doc.personalNote}
+          onChange={(e) => {
+            const personalNote = e.target.value;
+            update((d) => ({ ...d, personalNote }));
+          }}
+        />
+        <div className="flex justify-between text-xs text-muted-foreground">
+          <span className={noteProblem ? "text-red-600 dark:text-red-400" : ""}>
+            {noteProblem ?? "Plain text only. This is the only thing you type; everything else comes from approved content."}
+          </span>
+          <span>
+            {doc.personalNote.length}/{CONSULT_PERSONAL_NOTE_MAX}
+          </span>
+        </div>
+      </div>
+
+      <AlertDialog open={confirming !== null} onOpenChange={(o) => !o && setConfirming(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change the case type?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This replaces the content you picked with the approved{" "}
+              {confirming ? CONSULT_CASE_TYPE_LABELS[confirming] : ""} content. Your personal note and the rest of the
+              consult stay as they are.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep my picks</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (confirming) fill(confirming);
+                setConfirming(null);
+              }}
+            >
+              Replace
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
+// ── Content blocks in a section (CB-T) ──────────────────────────────────────
+
+function BlocksEditor({
+  kind,
+  doc,
+  update,
+  library,
+  contentError,
+}: {
+  kind: ConsultBlockKind;
+  doc: TcConsultDocument;
+  update: Update;
+  library: TcConsultContentLibrary | null;
+  contentError: string | null;
+}) {
+  if (!doc.caseType) {
+    return (
+      <p className="text-sm text-muted-foreground">Pick a case type at the top to fill this from your office's content.</p>
+    );
+  }
+  if (!library) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {contentError ? `Couldn't load the content library: ${contentError}` : "Loading your office's content…"}
+      </p>
+    );
+  }
+  const slots = slotsFor(kind, doc, library);
+  return (
+    <div className="space-y-3" data-testid={`consult-blocks-${kind}`}>
+      <p className="text-xs text-muted-foreground">
+        {CONSULT_BLOCK_KIND_LABELS[kind]} — your office's approved wording, shown to the patient as written.
+      </p>
+      {slots.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No content of this kind fits this case type.</p>
+      ) : (
+        slots.map(({ block, on }) => (
+          <BlockSlotCard key={block.key} block={block} on={on} doc={doc} update={update} library={library} />
+        ))
+      )}
+    </div>
+  );
+}
+
+function BlockSlotCard({
+  block,
+  on,
+  doc,
+  update,
+  library,
+}: {
+  block: TcConsultBlock;
+  on: boolean;
+  doc: TcConsultDocument;
+  update: Update;
+  library: TcConsultContentLibrary;
+}) {
+  const [swapping, setSwapping] = useState(false);
+  const title = consultBlockDisplayTitle(block);
+  const available = block.usable;
+  const choices = swapChoices(doc, block, library);
+  return (
+    <div
+      data-testid={`consult-block-${block.key}`}
+      className={`rounded-lg border p-3 space-y-2 ${available ? "border-border" : "border-dashed border-border opacity-70"}`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {block.content && <BlockWording content={block.content} />}
+        </div>
+        <Switch
+          checked={on}
+          disabled={!on && !canTurnOn(doc, block, library)}
+          onCheckedChange={(v) => update((d) => setBlockOn(d, block, v, library))}
+          aria-label={`Show ${title}`}
+        />
+      </div>
+      {!available && (
+        <p className="text-xs text-amber-800 dark:text-amber-300" data-testid="consult-block-unavailable">
+          Waiting for an office manager to approve this wording.{" "}
+          {library.canEdit && (
+            <Link href={tcSettingsHref("consult_content")} className="underline">
+              Open the content library
+            </Link>
+          )}
+        </p>
+      )}
+      {choices.length > 0 && (
+        <div>
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setSwapping((v) => !v)}>
+            Swap
+          </Button>
+          {swapping && (
+            <ul className="mt-1 space-y-1" aria-label={`Swap ${title}`}>
+              {choices.map((c) => (
+                <li key={c.key}>
+                  <button
+                    type="button"
+                    className="w-full rounded-md border border-border px-2 py-1.5 text-left text-xs hover:bg-muted"
+                    onClick={() => {
+                      update((d) => swapBlock(d, block, c, library));
+                      setSwapping(false);
+                    }}
+                  >
+                    Use “{consultBlockDisplayTitle(c)}”
+                    {c.source === "custom" ? " (your office's own)" : ""}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

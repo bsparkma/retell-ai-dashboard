@@ -115,7 +115,10 @@ test('CHECKs: the section list IS the contract\'s; caps equal the contract\'s; o
   const sections = /ARRAY\[([^\]]+)\]::text\[\]/.exec(check('tc_consults_sections_check'))[1]
     .split(',')
     .map((s) => s.trim().replace(/^'|'$/g, ''));
-  assert.deepEqual(sections, [...contract.CONSULT_SECTIONS]);
+  // CB-T widened CONSULT_SECTIONS (Welcome, About your treatment) and replaced
+  // this CHECK in 1796900000000; THIS migration's literal is CB-1's list, and
+  // the current list is pinned to the contract by tcConsultBlocksMigration.test.js.
+  assert.deepEqual(sections, ['images', 'found', 'wait', 'new_smile', 'patients_like_you', 'plan', 'investment', 'next_step']);
   assert.match(check('tc_consults_findings_check'), new RegExp(`<= ${contract.CONSULT_FINDINGS_MAX} `));
   assert.match(check('tc_consults_gallery_picks_check'), new RegExp(`<= ${contract.CONSULT_GALLERY_PICKS_MAX} `));
   assert.match(check('tc_consults_financing_check'), new RegExp(`<= ${contract.CONSULT_FINANCING_MAX} `));
