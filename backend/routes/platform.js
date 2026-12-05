@@ -29,6 +29,8 @@
  *   PUT    /tc-referral-secure-page-offices/:office  turn one office's secure page on or off
  *   GET    /tc-plan-page-offices                 the patient plan page switch, per office (CB-P1)
  *   PUT    /tc-plan-page-offices/:office         turn one office's plan page on or off
+ *   GET    /tc-plan-accept-offices               "Accept this plan", per office (CB-A)
+ *   PUT    /tc-plan-accept-offices/:office       turn one office's plan acceptance on or off
  *
  *   The hyg-offices and tc-*-offices routes (and the od-sync / auto-checkout /
  *   referral-email ones not listed) are served by routes/officeSwitches.js,

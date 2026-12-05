@@ -16,7 +16,8 @@
  *     - grants: no DELETE on the versions; UPDATE only of named columns
  *     - down refuses while a version exists, before it changes anything
  *   control 1790100000000_tc_plan_page_control
- *     - the office_setting key CHECK = officeSettingKeys (thirteen, the newest)
+ *     - the office_setting key CHECK = officeSettingKeys minus CB-A's accept
+ *       switch (thirteen; 1790200000000 is the newest since CB-A)
  *     - the public_link_index kind CHECK = publicLinkIndex.KINDS; 'plan_page'
  *       must expire
  *     - down refuses while a plan_page link was issued or a switch is ON, then
@@ -126,7 +127,11 @@ test('tenant: down refuses while a version exists, before anything changes', () 
 
 test('control: the key CHECK is officeSettingKeys (the newest); the kind CHECK is KINDS and plan_page must expire', () => {
   const up = capture(controlMig);
-  assert.deepEqual(inList(checks(up, 'office_setting_key_vocabulary')[0]).sort(), [...keys.OFFICE_SETTING_KEYS].sort());
+  // (CB-A) 1790200000000 is now the newest key CHECK: this one is every key but the accept switch.
+  assert.deepEqual(
+    inList(checks(up, 'office_setting_key_vocabulary')[0]).sort(),
+    keys.OFFICE_SETTING_KEYS.filter((k) => k !== 'tc_plan_accept_enabled').sort()
+  );
   assert.equal(keys.KIND.tc_plan_page_enabled, 'switch');
   assert.deepEqual(inList(checks(up, 'public_link_index_kind_check')[0]), [...publicLinkIndex.KINDS]);
   assert.deepEqual([...publicLinkIndex.EXPIRING_KINDS], ['referral_link', 'referral_page', 'plan_page']);

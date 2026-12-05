@@ -23,6 +23,7 @@
  *   /tc-referral-patient-email-offices[/:office]   tc   │ read-back and audit row
  *   /tc-referral-secure-page-offices[/:office]     tc   │ (SP-1a: the secure page)
  *   /tc-plan-page-offices[/:office]                tc   │ (CB-P1: the patient plan page)
+ *   /tc-plan-accept-offices[/:office]              tc   │ (CB-A: accept on the plan page)
  *   /hyg-offices[/:office]                         hyg  ┘
  *   GET /runbook-switches                          tc   nurture, scheduled sending (EL-2d),
  *                                                       opportunities — READ-ONLY
@@ -70,6 +71,7 @@ const TC_SWITCH_PATHS = [
   '/tc-referral-patient-email-offices',
   '/tc-referral-secure-page-offices',
   '/tc-plan-page-offices',
+  '/tc-plan-accept-offices',
 ];
 
 router.use(TC_SWITCH_PATHS, requireModule('tc'));

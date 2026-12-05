@@ -430,3 +430,69 @@ side: `tc_plan.page_view`, `.page_code_prompt`, `.page_code_request`,
 `.page_verify`, `.page_image_view`, `.page_signout`, `.page_throttled`, as
 `system:plan-page` (unverified) or `system:plan-page-viewer` (verified) —
 never the patient's address. Ids and slugs only.
+
+## "Accept this plan" (CB-A, `1797100000000_tc_plan_accept`)
+
+On a LIVE plan page with a verified session for that exact version, the
+patient may accept the plan: read the office's financial-consent wording, tick
+"I accept this treatment plan and estimate", type their full name and,
+optionally, pick preferred times and leave a short note. Offered only while
+the office's plan page switch AND `tc_plan_accept_enabled` are ON AND the
+office has APPROVED consent wording; otherwise the page is byte for byte the
+CB-P1 page. Full design: `docs/reports/feature-tc-plan-accept.md`.
+
+**`tc_plan_accept_consent`** — one row per office, only once it saves wording
+(CareIN seeds none; the editor starts from a marked draft placeholder that the
+server refuses to approve). `consent_text` (plain text, ≤ 4000), `version`,
+`approved` + `approved_hash` (= `planAcceptConsentHash(consent_text)`) +
+`approved_by` + `approved_at` (all or none, CHECK), `updated_by`,
+`updated_at`. A save bumps the version and clears the approval. Acceptance is
+offered only while approved AND the hash matches the stored text.
+
+**`tc_plan_page_acceptances`** — ONE IMMUTABLE row per sent version
+(`page_id` UNIQUE, FK → `tc_plan_pages` CASCADE; `office_id, case_id` FK →
+`tc_cases` CASCADE). `version`, `typed_name` (PHI), `accepted_at`,
+`device_label` ("iPhone · Safari"), `user_agent_hash` and `ip_hash` (SHA-256;
+the IP salted with the page id — never the raw values), `preferred_times`
+(text[] ⊆ `mornings, afternoons, early_week, late_week`), `note` (PHI, ≤ 300),
+`consent_text` + `consent_version` + `consent_hash` (what was SHOWN, copied:
+the office may edit its wording later), `case_status_before`, `case_moved`,
+`followup_id`. The accepted SNAPSHOT is the version row's own frozen
+`content` (which the app role cannot UPDATE), referenced by `page_id`.
+
+**`tc_plan_page_chart_items`** — `(page_id, event)` PK, `event` ∈ `sent,
+accepted`, `event_id` (FK → `tc_case_events` CASCADE), `created_by`,
+`created_at`: the `note_added` case event a TC's "Chart note" press made for a
+plan event, so a second press opens the same item. Writing it to Open Dental
+is the EXISTING AT-2 "Log to chart" path, on that item, by the TC's Confirm.
+
+**What an acceptance does, in one transaction** (holding the case row `FOR
+UPDATE`): re-checks the version is not revoked or expired; finds an existing
+acceptance (idempotent "already accepted"); moves the case to `accepted`
+through `caseStatus.applyStatusChange` — only from an OPEN status
+(`OPEN_CASE_STATUSES`, nurture included), never from a terminal status or
+`lost` (the acceptance is still recorded, `case_moved = false`); that
+transition stops any running nurture; adds a "Schedule this patient" follow-up
+(`tc_followups`, kind followup, phone call, due today, source auto, owner = the
+case's assigned TC) carrying the preferred times; inserts the acceptance.
+The success audit rows are written after the commit.
+
+**Grants.** `carein_app`: acceptances and chart items SELECT, INSERT only;
+consent SELECT, INSERT, UPDATE of the wording / version / approval columns. No
+DELETE anywhere. **down()** refuses while any acceptance or consent row exists.
+
+**Control plane (`1790200000000_tc_plan_accept_control`).**
+`office_setting.setting_key` gains `tc_plan_accept_enabled` (per office,
+default OFF). down() refuses while any office has it ON.
+
+**Audit.** Public side: `tc_plan.page_accept` as `system:plan-page-viewer` —
+CREATE SUCCESS (`prior_state` `case_moved`, or `case_kept:<status>`),
+`already_accepted`, and refusals `no_session`, `csrf_mismatch`,
+`accept_unavailable`, `form_invalid`, `consent_changed`, `page_not_live`; then
+`tc_case` UPDATE, `tc_followup` CREATE and `tc_nurture_enrollment.stopped`.
+Coordinator side: `tc_plan_page.acceptance` (READ, the printable record),
+`tc_case_event` CREATE (`plan_sent` / `plan_accepted`, a chart-note item),
+`tc_plan_page.chart_item` (ERROR, `plan_accept_not_accepted`),
+`tc_plan_page.activity` (READ, the alert feed), `tc_plan_accept_consent`
+(READ, UPDATE, refusals by slug) and `tc_plan_accept_consent.approve`. Never
+the typed name, the note or the wording.

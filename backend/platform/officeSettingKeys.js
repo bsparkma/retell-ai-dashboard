@@ -3,13 +3,14 @@
 /**
  * The per-office settings in office_setting, and how each one's per-office
  * entries are judged: the ten MT-2 moved from platform_setting, then (SP-1a)
- * tc_referral_secure_page_enabled, (EL-2d) tc_nurture_send_enabled and (CB-P1)
- * tc_plan_page_enabled, which were born in office_setting and never had a
+ * tc_referral_secure_page_enabled, (EL-2d) tc_nurture_send_enabled, (CB-P1)
+ * tc_plan_page_enabled and (CB-A) tc_plan_accept_enabled, which were born in
+ * office_setting and never had a
  * platform_setting map (so the MT-2a backfill does not name them).
  *
  * The CLOSED vocabulary is enforced twice: here, and by the CHECK in the
- * newest control migration that sets it (migrations/1790100000000_tc_plan_
- * page_control.js, CB-P1). officeSettingsSeed.test.js pins that the two lists
+ * newest control migration that sets it (migrations/1790200000000_tc_plan_
+ * accept_control.js, CB-A). officeSettingsSeed.test.js pins that the two lists
  * are the same.
  *
  * NOT HERE, DELIBERATELY: tc_email_enabled, tc_sms_enabled and
@@ -71,6 +72,9 @@ const KIND = Object.freeze({
   // rules as tc_referral_secure_page_enabled (config/tcOfficeSwitch.js): no
   // row = OFF; an env `=true` answers only as tenant carein's fallback.
   tc_plan_page_enabled: 'switch',
+  // CB-A: "Accept this plan" on the plan page, per office. Same factory and
+  // rules as tc_plan_page_enabled; default OFF.
+  tc_plan_accept_enabled: 'switch',
 });
 
 const OFFICE_SETTING_KEYS = Object.freeze(Object.keys(KIND));

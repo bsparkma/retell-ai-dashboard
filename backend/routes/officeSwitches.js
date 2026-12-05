@@ -65,6 +65,7 @@ const tcReferralEmail = require('../config/tcReferralEmail');
 const tcReferralPatientEmail = require('../config/tcReferralPatientEmail');
 const tcReferralSecurePage = require('../config/tcReferralSecurePage');
 const tcPlanPage = require('../config/tcPlanPage');
+const tcPlanAccept = require('../config/tcPlanAccept');
 const { realOffices } = require('../config/tcOfficeSwitch');
 const { sessionTenantSlug } = require('../platform/sessionTenant');
 const odOffices = require('../config/odOffices');
@@ -655,6 +656,66 @@ router.put('/tc-plan-page-offices/:office', async (req, res) => {
           ? 409
           : 500;
     return fail(res, status, 'Could not save the plan page switch', code);
+  }
+});
+
+// ── TC plan accept switch (CB-A) — the same shape again ─────────────────────
+// ON (with the plan page on and approved consent wording): a patient may
+// accept their plan on the page.
+
+/** @param {string|null} tenantSlug the SESSION tenant (MT-2b) */
+function tcPlanAcceptPayload(tenantSlug) {
+  return {
+    offices: realOffices(tenantSlug).map((office) => tcPlanAccept.officeState(tenantSlug, office)),
+    settingKey: tcPlanAccept.settingKey,
+  };
+}
+
+/** GET /tc-plan-accept-offices — refreshed from the control plane before answering. */
+router.get('/tc-plan-accept-offices', async (req, res) => {
+  const refreshed = await tcPlanAccept.refreshFromDb(sessionTenantSlug(req));
+  return res.json({ success: true, ...tcPlanAcceptPayload(sessionTenantSlug(req)), controlPlaneError: refreshed.error });
+});
+
+/**
+ * PUT /tc-plan-accept-offices/:office   { enabled: boolean }
+ *
+ * Writes, re-reads from the database, answers with what was stored. Audited
+ * to the acting user's own (session) tenant, `priorState` on|off.
+ */
+router.put('/tc-plan-accept-offices/:office', async (req, res) => {
+  const office = String(req.params.office || '');
+  const enabled = req.body ? req.body.enabled : undefined;
+  if (typeof enabled !== 'boolean') {
+    return fail(res, 400, 'enabled must be true or false', 'INVALID_BODY');
+  }
+  if (!realOffices(sessionTenantSlug(req)).includes(office)) {
+    return fail(res, 404, 'No such office', 'INVALID_OFFICE');
+  }
+
+  try {
+    await tcPlanAccept.refreshFromDb(sessionTenantSlug(req));
+    const before = tcPlanAccept.officeState(sessionTenantSlug(req), office);
+    await tcPlanAccept.persist(sessionTenantSlug(req), office, enabled, actorEmail(req));
+    await audit(req, {
+      action: 'UPDATE',
+      resourceType: 'platform_setting',
+      resourceId: tcPlanAccept.settingKey,
+      result: 'SUCCESS',
+      office,
+      priorState: before.enabled ? 'on' : 'off',
+    });
+    return res.json({ success: true, ...tcPlanAcceptPayload(sessionTenantSlug(req)) });
+  } catch (err) {
+    const code = err && err.code ? err.code : 'TC_PLAN_ACCEPT_SWITCH_WRITE_FAILED';
+    console.error('[platform] plan accept switch write failed:', err && err.message ? err.message : err);
+    const status =
+      code === 'INVALID_OFFICE' || code === 'INVALID_BODY'
+        ? 400
+        : code === 'OFFICE_SETTING_TENANT_NOT_WRITABLE'
+          ? 409
+          : 500;
+    return fail(res, status, 'Could not save the plan accept switch', code);
   }
 });
 
