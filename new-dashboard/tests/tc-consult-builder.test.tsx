@@ -161,7 +161,7 @@ function consult(overrides: Partial<TcConsult> = {}): TcConsult {
   };
 }
 
-function gallery(id: string, consentOnFile: boolean): TcGalleryCase {
+function gallery(id: string, consentOnFile: boolean, fromSimulation = false): TcGalleryCase {
   return {
     galleryId: id,
     legacyId: null,
@@ -176,6 +176,7 @@ function gallery(id: string, consentOnFile: boolean): TcGalleryCase {
     consentOnFile,
     consentBy: consentOnFile ? "tc@carein.ai" : null,
     consentAt: consentOnFile ? "2026-11-02T00:00:00.000Z" : null,
+    fromSimulation,
   };
 }
 
@@ -389,6 +390,35 @@ describe("Patients like you", () => {
     await waitFor(() => expect(onGalleryChange).toHaveBeenCalled());
     const next = onGalleryChange.mock.calls[0]?.[0] as TcGalleryCase[];
     expect(next[0]?.consentOnFile).toBe(true);
+  });
+});
+
+describe("Patients like you: real results only (PM ruling)", () => {
+  const SIM = "00000000-0000-4000-8000-00000000000d";
+  const REAL = "00000000-0000-4000-8000-00000000000e";
+
+  it("a smile-simulation case is shown disabled as an AI simulation and cannot be picked, even with consent", async () => {
+    const { save } = view({ galleryCases: [gallery(SIM, true, true), gallery(REAL, true)] });
+    openSection("Patients like you");
+    // Not offered among the suggestions at all.
+    expect(screen.queryAllByTestId(`gallery-tile-${SIM}`)).toHaveLength(0);
+    fireEvent.click(screen.getByText("Browse gallery"));
+    const tile = screen.getByTestId(`gallery-tile-${SIM}`);
+    const label = within(tile).getByText("AI simulation: not a real result");
+    expect((label.closest("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(tile).queryByText("Pick")).toBeNull();
+    expect(within(tile).queryByText(/Mark consent on file/)).toBeNull();
+    fireEvent.click(label);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(save).not.toHaveBeenCalled();
+    // The real case next to it is still pickable.
+    expect(within(screen.getAllByTestId(`gallery-tile-${REAL}`).at(-1) as HTMLElement).getByText("Pick")).toBeTruthy();
+  });
+
+  it("canPick / togglePick refuse a simulation but still let a stale pick be removed", () => {
+    const sim = gallery(SIM, true, true);
+    expect(togglePick(sim, [])).toEqual([]);
+    expect(togglePick(sim, [SIM])).toEqual([]);
   });
 });
 

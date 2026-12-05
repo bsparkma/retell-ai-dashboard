@@ -597,6 +597,10 @@ export const TcGalleryCase = z.object({
   consentOnFile: z.boolean().default(false),
   consentBy: ShortText.nullable().default(null),
   consentAt: IsoTimestamp.nullable().default(null),
+  // CB-1 (PM ruling): a gallery row saved from a smile simulation (linked by
+  // tc_smile_simulations.gallery_id) is an AI picture, not a real result. It
+  // is derived on read, never stored, and can never be picked into a consult.
+  fromSimulation: z.boolean().default(false),
 });
 export type TcGalleryCase = z.infer<typeof TcGalleryCase>;
 
@@ -957,6 +961,15 @@ export function defaultConsultDocument(): TcConsultDocument {
 export const TC_CONSULT_ERROR_CODES = [
   "CONSULT_VERSION_CONFLICT", // 409 — someone saved since this document was loaded
   "GALLERY_PICK_UNKNOWN", // 400 — not a gallery case of THIS office
+  "GALLERY_PICK_SIMULATED", // 400 — an AI smile simulation, not a real result
   "GALLERY_PICK_NOT_CONSENTED", // 400 — the case has no consent on file
 ] as const;
 export type TcConsultErrorCode = (typeof TC_CONSULT_ERROR_CODES)[number];
+
+/** The same codes by name, so the server never spells one by hand. */
+export const TC_CONSULT_ERROR: { readonly [K in TcConsultErrorCode]: K } = {
+  CONSULT_VERSION_CONFLICT: "CONSULT_VERSION_CONFLICT",
+  GALLERY_PICK_UNKNOWN: "GALLERY_PICK_UNKNOWN",
+  GALLERY_PICK_SIMULATED: "GALLERY_PICK_SIMULATED",
+  GALLERY_PICK_NOT_CONSENTED: "GALLERY_PICK_NOT_CONSENTED",
+};

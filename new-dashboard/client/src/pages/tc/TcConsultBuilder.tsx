@@ -639,7 +639,10 @@ function PatientsLikeYouEditor({
     [picks, gallery],
   );
   const suggested = useMemo(
-    () => suggestedGalleryCases(tcCase.caseType, tcCase.category, gallery, new Set(picks)).slice(0, 6),
+    () =>
+      suggestedGalleryCases(tcCase.caseType, tcCase.category, gallery, new Set(picks))
+        .filter((g) => !g.fromSimulation)
+        .slice(0, 6),
     [tcCase, gallery, picks],
   );
 
@@ -678,8 +681,8 @@ function PatientsLikeYouEditor({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          Before &amp; after cases from your office's gallery. Only cases with the patient's consent on file can be
-          shown — teeth only, never faces.
+          Real before &amp; after cases from your office's gallery (never AI simulations). Only cases with the
+          patient's consent on file can be shown — teeth only, never faces.
         </p>
         <Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
           <Images className="w-3.5 h-3.5" />

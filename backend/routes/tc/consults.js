@@ -14,10 +14,12 @@
  * that office, and the body has no office or case field at all (the strict
  * contract refuses one). A valley case is unreachable from a roland request.
  *
- * Gallery picks must be this office's gallery cases AND carry a consent mark:
- * 400 GALLERY_PICK_UNKNOWN / GALLERY_PICK_NOT_CONSENTED otherwise. A READ drops
- * a stored pick that has since been deleted or un-marked, so what the builder
- * shows (and the next save keeps) is only what may be presented.
+ * Gallery picks must be this office's gallery cases, REAL results (not saved
+ * from a smile simulation) and carry a consent mark: 400 GALLERY_PICK_UNKNOWN /
+ * GALLERY_PICK_SIMULATED / GALLERY_PICK_NOT_CONSENTED otherwise. The save locks
+ * the picked gallery rows (FOR SHARE) until it commits. A READ drops a stored
+ * pick that has since been deleted or un-marked, so what the builder shows
+ * (and the next save keeps) is only what may be presented.
  *
  * The plan is not stored: it is read live from the case (phase and item ids are
  * regenerated on every plan save and Open Dental pull).
@@ -36,7 +38,7 @@ const { contract, requireOffice, actorEmail, parseBody, h, auditTc, iso, notFoun
 const { withTenantTx } = require('./tx');
 const tenantDb = require('../../platform/tenantDb');
 
-const { TcConsult, TcConsultSaveRequest, Uuid, defaultConsultDocument } = contract;
+const { TcConsult, TcConsultSaveRequest, Uuid, defaultConsultDocument, TC_CONSULT_ERROR } = contract;
 
 // Mounted at /cases (before the case router), with the gate on each route
 // rather than router.use, so requests for other /cases paths pass through
@@ -120,19 +122,43 @@ async function loadRow(q, office, caseId) {
 }
 
 /**
- * The subset of `ids` that are this office's gallery cases, split by consent.
- * @returns {Promise<{ consented: Set<string>, unconsented: Set<string> }>}
+ * Where each of `ids` stands, in THIS office:
+ *   presentable  a real result (not from a smile simulation) with consent on file
+ *   simulated    saved from a smile simulation (tc_smile_simulations.gallery_id)
+ *                — an AI picture, never presentable (PM ruling, CB-1 review)
+ *   unconsented  real, but no consent mark
+ * An id in none of the three is not this office's gallery case.
+ *
+ * `lock` (inside the save's transaction) takes FOR SHARE on the gallery rows,
+ * so a concurrent un-mark (an UPDATE) waits for the save to commit: the check
+ * and the commit see the same mark, and the response never names a case whose
+ * mark came off in between.
+ *
+ * @returns {Promise<{ presentable: Set<string>, simulated: Set<string>, unconsented: Set<string> }>}
  */
-async function galleryStatus(q, office, ids) {
-  const consented = new Set();
+async function galleryStatus(q, office, ids, lock) {
+  const presentable = new Set();
+  const simulated = new Set();
   const unconsented = new Set();
-  if (ids.length === 0) return { consented, unconsented };
+  if (ids.length === 0) return { presentable, simulated, unconsented };
   const res = await q.query(
-    'SELECT gallery_id, consent_on_file FROM tc_gallery_cases WHERE office_id = $1 AND gallery_id = ANY($2)',
+    `SELECT gallery_id, consent_on_file FROM tc_gallery_cases WHERE office_id = $1 AND gallery_id = ANY($2)${
+      lock ? ' FOR SHARE' : ''
+    }`,
     [office, ids]
   );
-  for (const r of res.rows) (r.consent_on_file === true ? consented : unconsented).add(String(r.gallery_id));
-  return { consented, unconsented };
+  const sims = await q.query(
+    'SELECT gallery_id FROM tc_smile_simulations WHERE office_id = $1 AND gallery_id = ANY($2)',
+    [office, ids]
+  );
+  const fromSim = new Set(sims.rows.map((r) => String(r.gallery_id)));
+  for (const r of res.rows) {
+    const id = String(r.gallery_id);
+    if (fromSim.has(id)) simulated.add(id);
+    else if (r.consent_on_file === true) presentable.add(id);
+    else unconsented.add(id);
+  }
+  return { presentable, simulated, unconsented };
 }
 
 function refuse(res, status, code, error) {
@@ -153,8 +179,8 @@ router.get(
     const consult = await tenantDb.withTenantDb(req, async (pool) => {
       if (!(await caseExists(pool, office, caseId, false))) return null;
       const row = await loadRow(pool, office, caseId);
-      const { consented } = await galleryStatus(pool, office, row ? (row.gallery_picks || []).map(String) : []);
-      return toContract(office, caseId, row, consented);
+      const { presentable } = await galleryStatus(pool, office, row ? (row.gallery_picks || []).map(String) : [], false);
+      return toContract(office, caseId, row, presentable);
     });
     if (!consult) return notFound(res, 'case');
 
@@ -183,30 +209,37 @@ router.put(
         return { kind: 'refused', status: 404, code: 'NOT_FOUND', error: 'case not found' };
       }
 
-      const { consented, unconsented } = await galleryStatus(client, office, input.galleryPicks);
+      const { presentable, simulated, unconsented } = await galleryStatus(client, office, input.galleryPicks, true);
       for (const id of input.galleryPicks) {
+        if (presentable.has(id)) continue;
+        if (simulated.has(id)) {
+          return {
+            kind: 'refused',
+            status: 400,
+            code: TC_CONSULT_ERROR.GALLERY_PICK_SIMULATED,
+            error: 'A picked gallery case is an AI smile simulation, not a real result',
+          };
+        }
         if (unconsented.has(id)) {
           return {
             kind: 'refused',
             status: 400,
-            code: 'GALLERY_PICK_NOT_CONSENTED',
+            code: TC_CONSULT_ERROR.GALLERY_PICK_NOT_CONSENTED,
             error: 'A picked gallery case has no consent on file',
           };
         }
-        if (!consented.has(id)) {
-          return {
-            kind: 'refused',
-            status: 400,
-            code: 'GALLERY_PICK_UNKNOWN',
-            error: "A picked gallery case is not one of this office's",
-          };
-        }
+        return {
+          kind: 'refused',
+          status: 400,
+          code: TC_CONSULT_ERROR.GALLERY_PICK_UNKNOWN,
+          error: "A picked gallery case is not one of this office's",
+        };
       }
 
       const conflict = {
         kind: 'refused',
         status: 409,
-        code: 'CONSULT_VERSION_CONFLICT',
+        code: TC_CONSULT_ERROR.CONSULT_VERSION_CONFLICT,
         error: 'This consult was saved somewhere else since it was opened. Reload to see the newest version.',
       };
       const existing = await loadRow(client, office, caseId);
@@ -264,7 +297,7 @@ router.put(
 
       // Read back what was persisted — the response is the stored row, never the request.
       const row = await loadRow(client, office, caseId);
-      return { kind: 'ok', created: !existing, consult: toContract(office, caseId, row, consented) };
+      return { kind: 'ok', created: !existing, consult: toContract(office, caseId, row, presentable) };
     }).catch((err) => {
       // Two first saves racing past the case lock cannot both insert: the
       // UNIQUE (office_id, case_id) refuses the second, which is a conflict.
@@ -272,7 +305,7 @@ router.put(
         return {
           kind: 'refused',
           status: 409,
-          code: 'CONSULT_VERSION_CONFLICT',
+          code: TC_CONSULT_ERROR.CONSULT_VERSION_CONFLICT,
           error: 'This consult was saved somewhere else since it was opened. Reload to see the newest version.',
         };
       }

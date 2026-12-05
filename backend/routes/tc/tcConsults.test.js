@@ -16,8 +16,21 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { bootTcApp, api, auditRows } = require('./tcTestUtils');
+const { bootTcApp: bootRaw, api, auditRows } = require('./tcTestUtils');
 const contract = require('../../tc/contract.gen.cjs');
+
+/**
+ * The in-memory store accepts a trailing FOR UPDATE but not FOR SHARE. The
+ * save's gallery read carries FOR SHARE (review N1); here the lock is recorded
+ * in db.log and the statement then runs without it — one process, one store,
+ * no second transaction to wait on. What the lock serializes is a real-Postgres
+ * property, proven in the throwaway-database run (see the report).
+ */
+async function bootTcApp(opts) {
+  const app = await bootRaw(opts);
+  app.db.onQuery(/ FOR SHARE$/, (text, params) => app.db.query(text.replace(/ FOR SHARE$/, ''), params));
+  return app;
+}
 
 const GALLERY = {
   title: 'Gallery title that must never be shown',
@@ -346,5 +359,102 @@ test('role gating: a hygienist cannot read or save a consult', async () => {
     assert.equal(consent.status, 403);
   } finally {
     await close();
+  }
+});
+
+test('review N1: the save reads the picked gallery rows FOR SHARE; a read does not lock', async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const caseId = await makeCase(baseUrl, 'roland');
+    const pick = await makeGallery(baseUrl, 'roland', true);
+    const url = `/api/tc/cases/${caseId}/consult?office=roland`;
+    const before = db.log.length;
+    assert.equal((await api(baseUrl, 'PUT', url, { ...doc({ galleryPicks: [pick] }), baseVersion: 0 })).status, 200);
+    const saveSql = db.log.slice(before).map((l) => l.sql);
+    assert.ok(
+      saveSql.includes('SELECT gallery_id, consent_on_file FROM tc_gallery_cases WHERE office_id = $1 AND gallery_id = ANY($2) FOR SHARE'),
+      'the gallery check inside the save transaction locks the rows it validates'
+    );
+    const mid = db.log.length;
+    await api(baseUrl, 'GET', url);
+    assert.ok(db.log.slice(mid).every((l) => !/FOR SHARE/.test(l.sql)), 'a read takes no lock');
+  } finally {
+    await close();
+  }
+});
+
+test('review N2: a mark never overwrites an existing one — the UPDATE only touches an unmarked row', async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const id = await makeGallery(baseUrl, 'roland', false);
+    const row = db.table('tc_gallery_cases').find((r) => r.gallery_id === id);
+    // Marked earlier by someone else (as a racing first mark would have left it).
+    Object.assign(row, { consent_on_file: true, consent_by: 'other@carein.ai', consent_at: new Date('2026-11-30T10:00:00Z') });
+
+    const before = db.log.length;
+    const res = await api(baseUrl, 'PUT', `/api/tc/gallery/${id}/consent?office=roland`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.galleryCase.consentBy, 'other@carein.ai', 'the existing who stands');
+    assert.equal(res.body.galleryCase.consentAt, '2026-11-30T10:00:00.000Z', 'the existing when stands');
+    const upd = db.log.slice(before).find((l) => /^UPDATE tc_gallery_cases SET consent_on_file/.test(l.sql));
+    assert.ok(upd, 'the mark goes through the guarded UPDATE');
+    assert.match(upd.sql, /WHERE office_id = \$1 AND gallery_id = \$2 AND consent_on_file = \$5$/);
+    assert.equal(upd.params[4], false);
+  } finally {
+    await close();
+  }
+});
+
+test('PM ruling: a smile-simulation gallery row is flagged, may be marked, and can never be picked', async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const caseId = await makeCase(baseUrl, 'roland');
+    const saved = await api(baseUrl, 'POST', '/api/tc/smile-sim?office=roland', {
+      caseId,
+      treatmentType: 'Veneers',
+      originalBlobKey: 'tc/sim/cb1-original.jpg',
+      resultBlobKey: 'tc/sim/cb1-result.png',
+      saveToGallery: true,
+    });
+    assert.equal(saved.status, 201, JSON.stringify(saved.body));
+    const simGallery = saved.body.simulation.galleryId;
+    const real = await makeGallery(baseUrl, 'roland', true);
+
+    const list = await api(baseUrl, 'GET', '/api/tc/gallery?office=roland');
+    const byId = Object.fromEntries(list.body.gallery.map((g) => [g.galleryId, g]));
+    assert.equal(byId[simGallery].fromSimulation, true);
+    assert.equal(byId[real].fromSimulation, false);
+    assert.equal((await api(baseUrl, 'GET', `/api/tc/gallery/${simGallery}?office=roland`)).body.galleryCase.fromSimulation, true);
+
+    const marked = await api(baseUrl, 'PUT', `/api/tc/gallery/${simGallery}/consent?office=roland`);
+    assert.equal(marked.status, 200, 'the consent mark may still be set (harmless)');
+    assert.equal(marked.body.galleryCase.consentOnFile, true);
+
+    const url = `/api/tc/cases/${caseId}/consult?office=roland`;
+    const refused = await api(baseUrl, 'PUT', url, { ...doc({ galleryPicks: [real, simGallery] }), baseVersion: 0 });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.code, contract.TC_CONSULT_ERROR.GALLERY_PICK_SIMULATED);
+    assert.equal(refused.body.code, 'GALLERY_PICK_SIMULATED');
+    assert.equal(db.table('tc_consults').length, 0);
+
+    // A simulation already stored as a pick (written before the ruling) is dropped on read.
+    assert.equal((await api(baseUrl, 'PUT', url, { ...doc({ galleryPicks: [real] }), baseVersion: 0 })).status, 200);
+    db.table('tc_consults')[0].gallery_picks = [real, simGallery];
+    assert.deepEqual((await api(baseUrl, 'GET', url)).body.consult.galleryPicks, [real]);
+
+    // A create cannot claim to be (or not be) a simulation.
+    const claim = await api(baseUrl, 'POST', '/api/tc/gallery?office=roland', { ...GALLERY, fromSimulation: false });
+    assert.equal(claim.status, 400);
+  } finally {
+    await close();
+  }
+});
+
+test('the error codes the routes send are exactly the contract list', () => {
+  assert.deepEqual(Object.keys(contract.TC_CONSULT_ERROR), [...contract.TC_CONSULT_ERROR_CODES]);
+  for (const [k, v] of Object.entries(contract.TC_CONSULT_ERROR)) assert.equal(k, v);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'consults.js'), 'utf8');
+  for (const code of contract.TC_CONSULT_ERROR_CODES) {
+    assert.ok(!src.includes(`'${code}'`), `consults.js spells ${code} by hand`);
   }
 });

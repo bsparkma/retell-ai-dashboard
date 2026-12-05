@@ -15065,6 +15065,7 @@ __export(contract_entry_exports, {
   TC_CHECKOUT_WAITING: () => TC_CHECKOUT_WAITING,
   TC_CHECKOUT_WORKUP_SECTIONS: () => TC_CHECKOUT_WORKUP_SECTIONS,
   TC_CHECKOUT_WORKUP_SECTION_LABELS: () => TC_CHECKOUT_WORKUP_SECTION_LABELS,
+  TC_CONSULT_ERROR: () => TC_CONSULT_ERROR,
   TC_CONSULT_ERROR_CODES: () => TC_CONSULT_ERROR_CODES,
   TC_EMAIL_IDENTITY_ADDRESS: () => TC_EMAIL_IDENTITY_ADDRESS,
   TC_EMAIL_IDENTITY_ADDRESS_LABEL: () => TC_EMAIL_IDENTITY_ADDRESS_LABEL,
@@ -16228,7 +16229,11 @@ var TcGalleryCase = import_zod5.z.object({
   // the mark is set ONLY by PUT /api/tc/gallery/:id/consent, never by a create.
   consentOnFile: import_zod5.z.boolean().default(false),
   consentBy: ShortText.nullable().default(null),
-  consentAt: IsoTimestamp.nullable().default(null)
+  consentAt: IsoTimestamp.nullable().default(null),
+  // CB-1 (PM ruling): a gallery row saved from a smile simulation (linked by
+  // tc_smile_simulations.gallery_id) is an AI picture, not a real result. It
+  // is derived on read, never stored, and can never be picked into a consult.
+  fromSimulation: import_zod5.z.boolean().default(false)
 });
 var TcSmileSimulation = import_zod5.z.object({
   simId: Uuid,
@@ -16446,9 +16451,17 @@ var TC_CONSULT_ERROR_CODES = [
   // 409 — someone saved since this document was loaded
   "GALLERY_PICK_UNKNOWN",
   // 400 — not a gallery case of THIS office
+  "GALLERY_PICK_SIMULATED",
+  // 400 — an AI smile simulation, not a real result
   "GALLERY_PICK_NOT_CONSENTED"
   // 400 — the case has no consent on file
 ];
+var TC_CONSULT_ERROR = {
+  CONSULT_VERSION_CONFLICT: "CONSULT_VERSION_CONFLICT",
+  GALLERY_PICK_UNKNOWN: "GALLERY_PICK_UNKNOWN",
+  GALLERY_PICK_SIMULATED: "GALLERY_PICK_SIMULATED",
+  GALLERY_PICK_NOT_CONSENTED: "GALLERY_PICK_NOT_CONSENTED"
+};
 
 // shared/tc/rows.ts
 function caseToRows(tcCase, newId) {
@@ -22104,6 +22117,7 @@ function odToothText(tooth) {
   TC_CHECKOUT_WAITING,
   TC_CHECKOUT_WORKUP_SECTIONS,
   TC_CHECKOUT_WORKUP_SECTION_LABELS,
+  TC_CONSULT_ERROR,
   TC_CONSULT_ERROR_CODES,
   TC_EMAIL_IDENTITY_ADDRESS,
   TC_EMAIL_IDENTITY_ADDRESS_LABEL,

@@ -234,7 +234,7 @@ its consult). It replaces Consult Prep, whose picks were never saved.
 | `version` | integer ≥ 1 | Optimistic-concurrency token. `PUT` carries `baseVersion` (0 = first save); a stale one is **409 `CONSULT_VERSION_CONFLICT`**, nothing written |
 | `sections_on` | text[] | Subset of `CONSULT_SECTIONS` (CHECK, inline). Whether a section is *built* is the contract's call (`CONSULT_SECTIONS_COMING_SOON`), not the database's — switching "Your images" on in CB-2 needs no migration |
 | `findings` | jsonb array, ≤ 20 | `{ text (1–300), teeth[] }`, teeth in the `shared/hyg/teeth.ts` encoding. PHI-capable |
-| `gallery_picks` | uuid[], ≤ 6 | No FK (arrays cannot carry one). `PUT` refuses a pick that is not this office's (**400 `GALLERY_PICK_UNKNOWN`**) or has no consent mark (**400 `GALLERY_PICK_NOT_CONSENTED`**); `GET` drops a stored pick that has since been deleted or un-marked |
+| `gallery_picks` | uuid[], ≤ 6 | No FK (arrays cannot carry one). `PUT` refuses a pick that is not this office's (**400 `GALLERY_PICK_UNKNOWN`**), is an AI smile simulation (**400 `GALLERY_PICK_SIMULATED`** — a gallery row linked from `tc_smile_simulations.gallery_id`; PM ruling: real results only), or has no consent mark (**400 `GALLERY_PICK_NOT_CONSENTED`**). The save reads the picked rows `FOR SHARE`, so an un-mark waits for it to commit. `GET` drops a stored pick that has since been deleted, un-marked, or is a simulation |
 | `financing_choices` | jsonb array, ≤ 4 | `{ providerKey, termMonths }` only — amounts are recomputed from the live patient portion (decision 4) |
 | `show_pay_in_full` | boolean | |
 | `next_step` | text ≤ 500 | Shown to the patient |
@@ -246,12 +246,15 @@ case; nothing in `tc_consults` references a phase or item.
 
 **Consent mark on `tc_gallery_cases`.** `consent_on_file boolean NOT NULL
 DEFAULT false`, `consent_by`, `consent_at`; CHECK marked ⇔ who ⇔ when. Set only
-by `PUT /:id/consent` (records the SSO user and time; re-marking keeps the
-first who/when), cleared by `DELETE /:id/consent` (all three NULL; the audit
+by `PUT /:id/consent` (records the SSO user and time; the UPDATE only touches an
+unmarked row, so a repeat or racing mark keeps the first who/when), cleared by `DELETE /:id/consent` (all three NULL; the audit
 row records who). A gallery create can never arrive marked. The office keeps
 the consent on file; only teeth are ever shown, never faces. A gallery case's
 `title` is never shown in the builder (legacy titles carry other patients'
-names) — category and description only.
+names) — category and description only. `TcGalleryCase.fromSimulation` is
+derived on read (never stored, never accepted on a create) and marks a row
+saved from a smile simulation; the builder shows it disabled, "AI simulation:
+not a real result".
 
 **Audit.** Resource types `tc_consult` (READ / CREATE / UPDATE, resource id =
 the case id, office stamped) and `tc_gallery_consent` (UPDATE / DELETE,

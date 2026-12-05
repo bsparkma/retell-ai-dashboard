@@ -95,13 +95,19 @@ export function setSectionOn(
 
 // ── Patients like you ───────────────────────────────────────────────────────
 
-/** Whether a gallery case may be picked: consent on file, room left. */
+/**
+ * Whether a gallery case may be picked: a REAL result (never a smile
+ * simulation — PM ruling), consent on file, room left. The server refuses the
+ * same cases (GALLERY_PICK_SIMULATED / _NOT_CONSENTED); this is the courtesy.
+ */
 export function canPick(g: TcGalleryCase, picks: readonly string[]): boolean {
-  return g.consentOnFile && (picks.includes(g.galleryId) || picks.length < CONSULT_GALLERY_PICKS_MAX);
+  if (g.fromSimulation || !g.consentOnFile) return false;
+  return picks.includes(g.galleryId) || picks.length < CONSULT_GALLERY_PICKS_MAX;
 }
 
 /** Toggle a pick; refuses (returns the list unchanged) an unpickable case. */
 export function togglePick(g: TcGalleryCase, picks: readonly string[]): string[] {
+  // Removing is always allowed, so a pick that became unpickable can be taken out.
   if (picks.includes(g.galleryId)) return picks.filter((id) => id !== g.galleryId);
   if (!canPick(g, picks)) return [...picks];
   return [...picks, g.galleryId];

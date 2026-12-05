@@ -1243,6 +1243,7 @@ export type TcGalleryCreate = Omit<
   | "consentOnFile"
   | "consentBy"
   | "consentAt"
+  | "fromSimulation"
 > & { category?: string; description?: string; doctorName?: string };
 
 export function listGallery(office: OfficeId): Promise<TcGalleryCase[]> {

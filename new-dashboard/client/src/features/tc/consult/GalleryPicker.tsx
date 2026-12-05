@@ -11,6 +11,9 @@
  *     only (galleryCaption).
  *   - Only a case with consent on file can be picked. An unmarked case shows
  *     "Mark consent on file (teeth only)" instead of a pick action.
+ *   - A case saved from a smile simulation is an AI picture, not a real
+ *     result (PM ruling): it is shown disabled, "AI simulation: not a real
+ *     result", and can never be picked.
  *
  * Selection is owned by the parent (the saved consult).
  */
@@ -198,7 +201,17 @@ export function GalleryTile({
         {caption.detail && (
           <div className="text-[9px] text-muted-foreground line-clamp-2">{caption.detail}</div>
         )}
-        {g.consentOnFile ? (
+        {g.fromSimulation ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-auto min-h-6 w-full whitespace-normal py-1 text-[10px] leading-tight"
+            disabled
+          >
+            AI simulation: not a real result
+          </Button>
+        ) : g.consentOnFile ? (
           <Button
             type="button"
             size="sm"
