@@ -21,10 +21,16 @@
  * The server's feed itself carries ids and times only.
  *
  * Scope is the caller's: the layout passes the offices of someone holding
- * tc.full (the TC role and admins). An office whose plan page is off answers
- * `enabled: false` and contributes nothing.
+ * tc.full (the TC role and admins).
+ *
+ * (Fix round 1, F3) ACCEPT OFF ⇒ NO POLLING. The feed belongs to "Accept this
+ * plan": an office whose accept switch (or plan page) is off answers
+ * `enabled: false`. The watch reads each office ONCE when the scope is set
+ * (like useReferralsOn) and polls ONLY the offices that answered enabled; with
+ * none, no interval runs at all, so the dashboard behaves as CB-P1 did. A
+ * switch turned on later is picked up on the next scope change or reload.
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 
@@ -60,46 +66,79 @@ export function usePlanPageWatch(offices: readonly OfficeId[], fetchActivity?: t
   /** Every event already recorded or announced. */
   const seen = useRef<Set<string>>(new Set());
   const currentKey = useRef(key);
+  /** The offices whose one-shot read answered enabled — the only ones polled. */
+  const [live, setLive] = useState<OfficeId[]>([]);
+  const liveKey = [...live].sort().join("+");
 
+  /** Announce what is new in one office's answer (the first answer per office only records). */
+  const absorb = useCallback((office: OfficeId, value: TcPlanActivity, manyOffices: boolean) => {
+    const first = !primed.current.has(office);
+    primed.current.add(office);
+    if (!value.enabled) return;
+    for (const e of value.events) {
+      const k = eventKey(e);
+      if (seen.current.has(k)) continue;
+      seen.current.add(k);
+      if (first) continue; // the first answer only records
+      const words = e.kind === "accepted" ? PLAN_ALERT_ACCEPTED_BODY : PLAN_ALERT_VIEWED_BODY;
+      const href = planAlertHref(e.caseId);
+      toast(words, { action: { label: "Open", onClick: () => navigateRef.current(href) } });
+      raiseDesktopAlert({
+        title: PLAN_ALERT_TITLE,
+        body: manyOffices ? `${words} — ${TC_OFFICE_LABELS[office] ?? office}` : words,
+        key: k,
+        onClick: () => navigateRef.current(href),
+      });
+    }
+  }, []);
+
+  // Read lazily, inside the promise: a failed or missing call is one office's
+  // rejected result, never a render error.
+  const read = useCallback(
+    (office: OfficeId) => Promise.resolve().then(() => (fetchActivity ?? getPlanActivity)(office)),
+    [fetchActivity],
+  );
+
+  // The one-shot read per scope: it records what already happened and decides
+  // which offices are polled at all.
   useEffect(() => {
     currentKey.current = key;
     primed.current = new Set();
     seen.current = new Set();
-  }, [key]);
-
-  const tick = useCallback(() => {
-    if (offices.length === 0) return;
-    const asked = key;
+    setLive([]);
+    if (offices.length === 0) return undefined;
+    let cancelled = false;
     const manyOffices = offices.length > 1;
-    // Read lazily, inside the promise: a failed or missing call is one office's
-    // rejected result, never a render error.
-    void Promise.allSettled(offices.map((o) => Promise.resolve().then(() => (fetchActivity ?? getPlanActivity)(o)))).then((results) => {
-      if (asked !== currentKey.current) return;
+    void Promise.allSettled(offices.map((o) => read(o))).then((results) => {
+      if (cancelled || key !== currentKey.current) return;
+      const on: OfficeId[] = [];
       results.forEach((r, i) => {
         if (r.status !== "fulfilled") return;
         const office = offices[i] as OfficeId;
-        const first = !primed.current.has(office);
-        primed.current.add(office);
-        if (!r.value.enabled) return;
-        for (const e of r.value.events) {
-          const k = eventKey(e);
-          if (seen.current.has(k)) continue;
-          seen.current.add(k);
-          if (first) continue; // the first answer only records
-          const words = e.kind === "accepted" ? PLAN_ALERT_ACCEPTED_BODY : PLAN_ALERT_VIEWED_BODY;
-          const href = planAlertHref(e.caseId);
-          toast(words, { action: { label: "Open", onClick: () => navigateRef.current(href) } });
-          raiseDesktopAlert({
-            title: PLAN_ALERT_TITLE,
-            body: manyOffices ? `${words} — ${TC_OFFICE_LABELS[office] ?? office}` : words,
-            key: k,
-            onClick: () => navigateRef.current(href),
-          });
-        }
+        absorb(office, r.value, manyOffices);
+        if (r.value.enabled) on.push(office);
+      });
+      setLive(on);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // `offices` is described by `key`.
+  }, [key, read, absorb]);
+
+  const tick = useCallback(() => {
+    if (live.length === 0) return;
+    const asked = key;
+    const manyOffices = offices.length > 1;
+    void Promise.allSettled(live.map((o) => read(o))).then((results) => {
+      if (asked !== currentKey.current) return;
+      results.forEach((r, i) => {
+        if (r.status === "fulfilled") absorb(live[i] as OfficeId, r.value, manyOffices);
       });
     });
-    // `offices` is described by `key`.
-  }, [key, fetchActivity]);
+    // `live` is described by `liveKey`, `offices` by `key`.
+  }, [key, liveKey, read, absorb]);
 
-  usePolling(tick, offices.length > 0 ? 60_000 : null);
+  // No interval at all while no office in scope has "Accept this plan" on.
+  usePolling(tick, live.length > 0 ? 60_000 : null);
 }

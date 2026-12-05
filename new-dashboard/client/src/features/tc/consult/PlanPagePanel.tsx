@@ -462,7 +462,9 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
                 </dl>
                 <AcceptanceBlock version={p.version} acceptance={p.acceptance ?? null} />
                 <div className="mt-2 flex flex-wrap gap-2">
+                  {/* (F3) The chart-note buttons are "Accept this plan"'s: none while the office's accept switch is off. */}
                   {(["sent", "accepted"] as const)
+                    .filter(() => status.accept?.enabled === true)
                     .filter((ev) => ev === "sent" || (p.acceptance ?? null) !== null)
                     .map((ev) => {
                       const item: TcPlanChartItem | null = p.chartItems?.[ev] ?? null;

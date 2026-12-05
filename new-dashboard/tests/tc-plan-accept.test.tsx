@@ -46,6 +46,7 @@ import {
   TcPlanAcceptForm,
   planAcceptConsentHash,
   planAcceptConsentProblem,
+  planAcceptConsentIsDraft,
   planAcceptDeviceLabel,
   planChartNoteText,
   renderPlanAcceptRecordDocument,
@@ -158,8 +159,9 @@ describe("S — the accept section and the record", () => {
     expect(planChartNoteText("sent", { version: 1, at: "2026-12-07T16:00:00.000Z", expiresAt: "2027-01-06T16:00:00.000Z" })).toMatch(
       /^Treatment plan sent to the patient by secure email link \(plan version 1\) on December 7, 2026.*Estimate valid until January 6, 2027\.$/,
     );
-    expect(planChartNoteText("accepted", { version: 2, at: "2026-12-08T16:00:00.000Z", typedName: "Stedi Test", preferredTimes: [] })).toMatch(
-      /^Patient accepted the treatment plan and estimate online \(plan version 2\).*\(Stedi Test\)\. Preferred appointment times: No preference given\./,
+    // (PM interim ruling) No typed name in the ready-made note.
+    expect(planChartNoteText("accepted", { version: 2, at: "2026-12-08T16:00:00.000Z", preferredTimes: [] })).toMatch(
+      /^Patient accepted the treatment plan and estimate online \(plan version 2\).*\(typed signature on file in CareIN\)\. Preferred appointment times: No preference given\./,
     );
   });
 });
@@ -185,13 +187,17 @@ describe("F — the patient's form and the consent wording", () => {
   });
   it("the draft placeholder is marked; the hash is of the exact wording; markup is refused", () => {
     expect(PLAN_ACCEPT_DRAFT_CONSENT.startsWith(PLAN_ACCEPT_DRAFT_MARKER)).toBe(true);
+    // (F2) Disguised drafts are still drafts.
+    expect(planAcceptConsentIsDraft(PLAN_ACCEPT_DRAFT_CONSENT.replace("-", "\u2013"))).toBe(true);
+    expect(planAcceptConsentIsDraft(PLAN_ACCEPT_DRAFT_CONSENT.slice(PLAN_ACCEPT_DRAFT_MARKER.length))).toBe(true);
+    expect(planAcceptConsentIsDraft("Our own approved wording.")).toBe(false);
     expect(planAcceptConsentHash("a")).not.toBe(planAcceptConsentHash("a "));
     expect(planAcceptConsentProblem("Fine wording.")).toBeNull();
     expect(planAcceptConsentProblem("<b>no</b>")).not.toBeNull();
     expect(planAcceptConsentProblem("   ")).not.toBeNull();
   });
-  it("an acceptance moves only open statuses — never a terminal one", () => {
-    expect([...PLAN_ACCEPT_MOVES_FROM]).toEqual([...OPEN_CASE_STATUSES]);
+  it("an acceptance moves only open statuses (not financing_pending) — never a terminal one", () => {
+    expect([...PLAN_ACCEPT_MOVES_FROM]).toEqual(OPEN_CASE_STATUSES.filter((s) => s !== "financing_pending"));
     for (const s of TERMINAL_CASE_STATUSES) expect((PLAN_ACCEPT_MOVES_FROM as readonly string[]).includes(s)).toBe(false);
   });
 });
@@ -283,6 +289,22 @@ describe("P — the plan panel after an acceptance", () => {
     expect(screen.getByTestId("plan-page-accept-line").textContent).toMatch(/not approved yet/);
   });
 
+  it("(F3) with the office's accept switch OFF there is no chart-note button and no accept line — as CB-P1", async () => {
+    render(
+      <PlanPagePanel
+        office="roland"
+        tcCase={CASE}
+        consultVersion={3}
+        saved
+        api={panelApi([version()], { enabled: false, consentApproved: true })}
+      />,
+    );
+    expect(await screen.findByTestId("plan-page-version-1")).toBeTruthy();
+    expect(screen.queryByTestId("plan-page-chart-sent-1")).toBeNull();
+    expect(screen.queryByTestId("plan-page-chart-accepted-1")).toBeNull();
+    expect(screen.queryByTestId("plan-page-accept-line")).toBeNull();
+  });
+
   it("before acceptance only 'plan sent' is offered; nothing is offered for a view", async () => {
     render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={panelApi([version()])} />);
     expect(await screen.findByTestId("plan-page-chart-sent-1")).toBeTruthy();
@@ -353,13 +375,13 @@ describe("W — plan alerts", () => {
   const EV = (kind: "viewed" | "accepted", pageId: string, at: string) => ({ kind, pageId, caseId: CASE.caseId, version: 1, at });
   const P2 = "88888888-8888-4888-8888-888888888888";
 
-  it("the first answer records; a new first view and an acceptance are each announced once, with fixed words", async () => {
+  it("the one-shot read records; then each new first view and acceptance is announced once, with fixed words", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let answer: TcPlanActivity = { enabled: true, events: [EV("viewed", PAGE_ID, "2026-12-08T15:00:00.000Z")] };
       const fetchActivity = vi.fn(async () => answer);
       renderHook(() => usePlanPageWatch(["roland"], fetchActivity));
-      await waitFor(() => expect(fetchActivity).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(fetchActivity).toHaveBeenCalled());
       await act(async () => {});
       expect(desktopMock).not.toHaveBeenCalled();
       expect(toastMock).not.toHaveBeenCalled();
@@ -380,12 +402,31 @@ describe("W — plan alerts", () => {
       expect(toastMock).toHaveBeenCalledTimes(2);
 
       // The same events again: nothing new.
+      const calls = fetchActivity.mock.calls.length;
       await act(async () => {
         vi.advanceTimersByTime(60_000);
       });
-      await waitFor(() => expect(fetchActivity).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(fetchActivity.mock.calls.length).toBeGreaterThan(calls));
       await act(async () => {});
       expect(desktopMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("(F3) accept OFF: one read, then NO polling, no toast, no pop-up — as CB-P1", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchActivity = vi.fn(async () => ({ enabled: false, events: [] }) as TcPlanActivity);
+      renderHook(() => usePlanPageWatch(["roland", "valley"], fetchActivity));
+      await waitFor(() => expect(fetchActivity).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+      await act(async () => {});
+      expect(fetchActivity).toHaveBeenCalledTimes(2);
+      expect(desktopMock).not.toHaveBeenCalled();
+      expect(toastMock).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
