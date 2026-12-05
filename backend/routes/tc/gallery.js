@@ -15,7 +15,7 @@
 const express = require('express');
 const { randomUUID } = require('node:crypto');
 
-const { contract, requireOffice, parseBody, h, auditTc, iso, notFound } = require('./helpers');
+const { contract, requireOffice, actorEmail, parseBody, h, auditTc, iso, notFound } = require('./helpers');
 const { withTenantTx } = require('./tx');
 const tenantDb = require('../../platform/tenantDb');
 
@@ -24,7 +24,8 @@ const { z, TcGalleryCase, Uuid } = contract;
 const router = express.Router();
 router.use(requireOffice);
 
-const COLS = [
+/** What a create writes. The consent mark is not among them (DB default: unmarked). */
+const INSERT_COLS = [
   'gallery_id',
   'legacy_id',
   'office_id',
@@ -35,6 +36,9 @@ const COLS = [
   'before_blob_key',
   'after_blob_key',
 ];
+
+/** What a read returns: the insert columns plus the consent mark (CB-1). */
+const COLS = [...INSERT_COLS, 'consent_on_file', 'consent_by', 'consent_at'];
 
 /** DB row → contract entity. */
 function toContract(r) {
@@ -49,6 +53,9 @@ function toContract(r) {
     beforeBlobKey: r.before_blob_key,
     afterBlobKey: r.after_blob_key,
     createdAt: iso(r.created_at),
+    consentOnFile: r.consent_on_file === true,
+    consentBy: r.consent_by ?? null,
+    consentAt: iso(r.consent_at ?? null),
   });
 }
 
@@ -57,6 +64,11 @@ const GalleryCreate = TcGalleryCase.omit({
   legacyId: true,
   officeId: true,
   createdAt: true,
+  // CB-1: the consent mark is set ONLY by PUT /:id/consent, which records who
+  // and when. A create can never arrive already marked.
+  consentOnFile: true,
+  consentBy: true,
+  consentAt: true,
 })
   .partial({ category: true, description: true, doctorName: true })
   .strict();
@@ -73,7 +85,7 @@ async function loadOne(q, office, galleryId) {
 /** Insert one gallery row (shared with smile-sim's save-to-gallery). */
 async function insertGalleryRow(q, row) {
   await q.query(
-    `INSERT INTO tc_gallery_cases (${COLS.join(', ')})
+    `INSERT INTO tc_gallery_cases (${INSERT_COLS.join(', ')})
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
     [
       row.gallery_id,
@@ -170,6 +182,64 @@ router.delete(
 
     await auditTc(req, 'DELETE', 'tc_gallery', parsed.data);
     res.json({ success: true });
+  })
+);
+
+// ── PUT /:id/consent — mark consent on file (CB-1) ──────────────────────────
+// The office keeps the patient's consent on file; only teeth are ever shown,
+// never faces. Records who and when; re-marking a marked case changes nothing
+// (the first who/when stands). Only a marked case may be picked into a consult.
+
+router.put(
+  '/:id/consent',
+  h(async (req, res) => {
+    const parsed = Uuid.safeParse(req.params.id);
+    if (!parsed.success) return notFound(res, 'gallery case');
+    const actor = actorEmail(req);
+
+    const persisted = await withTenantTx(req, async (client) => {
+      const found = await loadOne(client, req.tcOffice, parsed.data);
+      if (!found) return null;
+      if (found.consentOnFile) return found;
+      await client.query(
+        `UPDATE tc_gallery_cases SET consent_on_file = $3, consent_by = $4, consent_at = now()
+          WHERE office_id = $1 AND gallery_id = $2`,
+        [req.tcOffice, parsed.data, true, actor]
+      );
+      return loadOne(client, req.tcOffice, parsed.data);
+    });
+    if (!persisted) return notFound(res, 'gallery case');
+
+    await auditTc(req, 'UPDATE', 'tc_gallery_consent', parsed.data, { office: req.tcOffice });
+    res.json({ success: true, galleryCase: persisted });
+  })
+);
+
+// ── DELETE /:id/consent — remove the mark ───────────────────────────────────
+// Clears all three columns; the audit row records who removed it. A consult
+// that picked this case drops it on its next read.
+
+router.delete(
+  '/:id/consent',
+  h(async (req, res) => {
+    const parsed = Uuid.safeParse(req.params.id);
+    if (!parsed.success) return notFound(res, 'gallery case');
+
+    const persisted = await withTenantTx(req, async (client) => {
+      const found = await loadOne(client, req.tcOffice, parsed.data);
+      if (!found) return null;
+      if (!found.consentOnFile) return found;
+      await client.query(
+        `UPDATE tc_gallery_cases SET consent_on_file = $3, consent_by = $4, consent_at = $5
+          WHERE office_id = $1 AND gallery_id = $2`,
+        [req.tcOffice, parsed.data, false, null, null]
+      );
+      return loadOne(client, req.tcOffice, parsed.data);
+    });
+    if (!persisted) return notFound(res, 'gallery case');
+
+    await auditTc(req, 'DELETE', 'tc_gallery_consent', parsed.data, { office: req.tcOffice });
+    res.json({ success: true, galleryCase: persisted });
   })
 );
 

@@ -18,7 +18,11 @@
  *   /messages         patient messaging (item 38): drafts, the Send click, the
  *                     consent gate. Both channel adapters are stubs that refuse
  *                     (FEATURE_DISABLED) until items 39 (SMS) and 40 (email).
- *   /gallery          before/after metadata (blob keys only)
+ *   /cases/:caseId/consult  the Consult Builder (CB-1): GET / PUT the case's
+ *                     one saved consult (whole document, optimistic version).
+ *                     Postgres-only.
+ *   /gallery          before/after metadata (blob keys only), and the consent
+ *                     mark (CB-1: PUT / DELETE /:id/consent)
  *   /smile-sim        smile-sim metadata (generate FEATURE_DISABLED until Slice 7)
  *   /media            entitlement-checked blob proxy (managed identity)
  *   /library          per-office library config (server-owned settings)
@@ -89,6 +93,10 @@ const tcFull = requirePermission('tc.full');
 // handoff carries its office in the body (frozen contract), not in ?office=.
 // See intakeFromCall.js for why that is deliberate rather than a loophole.
 router.use('/cases/from-call', tcFull, require('./intakeFromCall'));
+// CB-1: the Consult Builder's saved consult, one per case
+// (GET/PUT /cases/:caseId/consult). Registered before /cases; its two routes
+// carry requireOffice themselves, and every other /cases path falls through.
+router.use('/cases', tcFull, require('./consults'));
 router.use('/cases', tcFull, require('./cases'));
 router.use('/followups', tcFull, require('./followups'));
 router.use('/hygiene-intakes', requirePermission('tc.hygiene'), require('./hygiene'));

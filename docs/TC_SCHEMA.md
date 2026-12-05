@@ -217,3 +217,47 @@ TC-app; the CareIN-handoff integration is its own future decision).
    OD linking in Slice 5.
 5. **Office keys `roland`/`valley`: CONFIRMED frozen**; `riley` → `valley` is
    the correct mapping.
+
+## Consult Builder — `tc_consults` and the gallery consent mark (CB-1)
+
+Migration `1796800000000_tc_consults.js`. Contract: the "Consult Builder"
+block at the end of `shared/tc/contract.ts`. Routes: `routes/tc/consults.js`
+and `PUT/DELETE /api/tc/gallery/:id/consent` in `routes/tc/gallery.js`.
+
+**One saved consult per case.** `UNIQUE (office_id, case_id)`, composite FK
+`(office_id, case_id) → tc_cases(office_id, case_id) ON DELETE CASCADE` (a
+consult can never point at another office's case; deleting the case removes
+its consult). It replaces Consult Prep, whose picks were never saved.
+
+| Column | Type | Rule |
+|---|---|---|
+| `version` | integer ≥ 1 | Optimistic-concurrency token. `PUT` carries `baseVersion` (0 = first save); a stale one is **409 `CONSULT_VERSION_CONFLICT`**, nothing written |
+| `sections_on` | text[] | Subset of `CONSULT_SECTIONS` (CHECK, inline). Whether a section is *built* is the contract's call (`CONSULT_SECTIONS_COMING_SOON`), not the database's — switching "Your images" on in CB-2 needs no migration |
+| `findings` | jsonb array, ≤ 20 | `{ text (1–300), teeth[] }`, teeth in the `shared/hyg/teeth.ts` encoding. PHI-capable |
+| `gallery_picks` | uuid[], ≤ 6 | No FK (arrays cannot carry one). `PUT` refuses a pick that is not this office's (**400 `GALLERY_PICK_UNKNOWN`**) or has no consent mark (**400 `GALLERY_PICK_NOT_CONSENTED`**); `GET` drops a stored pick that has since been deleted or un-marked |
+| `financing_choices` | jsonb array, ≤ 4 | `{ providerKey, termMonths }` only — amounts are recomputed from the live patient portion (decision 4) |
+| `show_pay_in_full` | boolean | |
+| `next_step` | text ≤ 500 | Shown to the patient |
+| `presenter_notes` | text ≤ 2000 | **Private** — never shown to the patient. PHI-capable |
+
+**The plan is not stored.** Phase and item ids are regenerated on every plan
+save and every Open Dental pull, so the builder reads the plan live from the
+case; nothing in `tc_consults` references a phase or item.
+
+**Consent mark on `tc_gallery_cases`.** `consent_on_file boolean NOT NULL
+DEFAULT false`, `consent_by`, `consent_at`; CHECK marked ⇔ who ⇔ when. Set only
+by `PUT /:id/consent` (records the SSO user and time; re-marking keeps the
+first who/when), cleared by `DELETE /:id/consent` (all three NULL; the audit
+row records who). A gallery create can never arrive marked. The office keeps
+the consent on file; only teeth are ever shown, never faces. A gallery case's
+`title` is never shown in the builder (legacy titles carry other patients'
+names) — category and description only.
+
+**Audit.** Resource types `tc_consult` (READ / CREATE / UPDATE, resource id =
+the case id, office stamped) and `tc_gallery_consent` (UPDATE / DELETE,
+resource id = the gallery id). Ids only: no finding, next step, note, title or
+description is ever copied into `audit_log` (CLAUDE.md hard rule 8).
+
+**Grants.** `carein_app`: SELECT, INSERT, UPDATE on `tc_consults` (no DELETE;
+the case's cascade runs as the table owner — verified against Postgres 16 with
+the app role). **down()** refuses while any consult or consent mark exists.
