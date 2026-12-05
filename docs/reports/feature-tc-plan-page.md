@@ -137,24 +137,30 @@ holds `trusted = false`).
 | Route | Effect | Refusals |
 |---|---|---|
 | `GET /cases/:caseId/plan-pages` | the office switch + up to 10 versions (state, sent, first/last viewed, views) | 404 case not in office |
-| `POST /cases/:caseId/plan-pages/preview` `{expiryDays, consultVersion}` | `{html, content}`: the same snapshot, drawn by the same renderer; photos as labelled boxes; writes nothing | 400 builder refusals, 409 `PLAN_PAGE_CONSULT_CHANGED` |
-| `POST /cases/:caseId/plan-pages/send` `{recipient, expiryDays, consultVersion}` | one transaction (below) | 409 `PLAN_PAGE_DISABLED`, 400 `PLAN_PAGE_NO_EMAIL`, 503 `PLAN_PAGE_EMAIL_UNAVAILABLE`, 409 `PLAN_PAGE_CONSULT_CHANGED`, 400 `PLAN_PAGE_NO_CONSULT` / `_BLOCK_UNUSABLE` / `_GALLERY_UNUSABLE` / `_UNPRICED_ITEM` / `_FINANCING_UNAVAILABLE`, 409 `PLAN_PAGE_EMAIL_OPTED_OUT`, 502 `PLAN_PAGE_EMAIL_FAILED` |
+| `POST /cases/:caseId/plan-pages/preview` `{expiryDays, consultVersion}` | `{html, content, previewHash}`: the same snapshot, drawn by the same renderer; photos as labelled boxes; writes nothing | 400 builder refusals, 409 `PLAN_PAGE_CONSULT_CHANGED` |
+| `POST /cases/:caseId/plan-pages/send` `{recipient, expiryDays, consultVersion, previewHash, confirmRecipient?}` | one transaction (below) | 409 `PLAN_CHANGED_SINCE_PREVIEW`, 409 `RECIPIENT_CONFIRM_REQUIRED`, 409 `PLAN_PAGE_DISABLED`, 400 `PLAN_PAGE_NO_EMAIL`, 503 `PLAN_PAGE_EMAIL_UNAVAILABLE`, 409 `PLAN_PAGE_CONSULT_CHANGED`, 400 `PLAN_PAGE_NO_CONSULT` / `_BLOCK_UNUSABLE` / `_GALLERY_UNUSABLE` / `_UNPRICED_ITEM` / `_FINANCING_UNAVAILABLE`, 409 `PLAN_PAGE_EMAIL_OPTED_OUT`, 502 `PLAN_PAGE_EMAIL_FAILED` |
 | `POST /cases/:caseId/plan-pages/:pageId/revoke` `{}` | the link stops now, its sessions are deleted; idempotent | 404 |
 
 **What a send does, in one transaction** (holding the case row `FOR UPDATE`):
-1. Build the snapshot.
-2. Check consent.
-3. Mint and register the links.
-4. Supersede the older versions and sign out their sessions.
-5. Insert the new version.
-6. Move the case to **Presented** with `caseStatus.applyStatusChange`, only
+1. Build the snapshot; refuse if its hash is not the preview's.
+2. Refuse an address that differs from the case's unless `confirmRecipient`.
+3. Check consent.
+4. Mint and register the links.
+5. Supersede the older versions and sign out their sessions.
+6. Insert the new version.
+7. Move the case to **Presented** with `caseStatus.applyStatusChange`, only
    from `hygiene_review`, `diagnosed`, `pending_tc` or `pending_pt`. It is never
    moved backwards, and the move adds the existing `status_change` event.
-7. Write the audit rows.
 8. Send the link email.
 
+The success audit rows (CREATE, superseded, case moved) are written only
+**after** the commit (fix round 1, item 1). `audit()` writes on its own
+connection, so a row written inside the transaction would have survived its
+rollback.
+
 **If ACS refuses, everything rolls back:** no version, nothing superseded, no
-move. An `ERROR` audit row with prior state `email_not_accepted` is written.
+move. Exactly one `tc_plan_page.send` `ERROR` row with prior state
+`email_not_accepted` is written, and no success row.
 
 **Edge:** if the commit itself failed after ACS accepted the email, the patient
 would hold a link that answers the calm page, and the coordinator would see a
@@ -408,3 +414,115 @@ Nothing here writes to Open Dental.
 7. **Revoke.** Press **Revoke**, then reload the page on your phone. It says
    **"This link is no longer active … please call the office"**, with nothing
    about you on it. **Send again** makes Version 2 with a fresh link.
+
+## Fix round 1
+
+### Commits
+
+| Commit | Items |
+|---|---|
+| `d749f154` Audit plan sends honestly; refuse drift, unconfirmed recipients and bad video links | 1, 2, 3, 4, 5 (server, shared contract, `contract.gen.cjs` regenerated with the pinned toolchain) |
+| `92c07040` Confirm an edited recipient and re-preview on drift in the plan panel | 3, 5 (client); 2 (vitest) |
+| `6ee9231a` Pin the secure-page webhook mounts and fix a migration test comment | 7, 8 |
+| this report update | — |
+
+Item 6: the email call stays inside the transaction, not restructured.
+
+### What changed
+
+- **1 — audit honesty.** The success rows moved after the commit. The test
+  (`E`) runs a real-transaction simulation in which `audit_log` is NOT rolled
+  back:
+  - a refused send leaves zero success rows and exactly one `ERROR` row;
+  - a successful send leaves the same rows as before.
+- **2 — video URL at render.** `PlanVideo.url` carries the `videoUrlProblem`
+  allow-list, so a stored `javascript:` url fails to parse, and the page
+  answers 503 like any unparseable snapshot. The renderer re-checks before it
+  emits an href. Tested on the server (`L`, a stored row) and in vitest
+  (schema refusal, and the renderer handed the cast content).
+- **3 — edited recipient.** A trimmed, case-insensitive difference from the
+  case's email needs `confirmRecipient: true`.
+  - Without it: 409 `RECIPIENT_CONFIRM_REQUIRED`, nothing sent, and no address
+    in the body.
+  - With it: the send goes, and the CREATE row's prior_state is
+    `recipient_edited`.
+  - No address is written to the audit.
+  - UI: a confirm step reading "The link and its code will go to <typed>, not
+    to the address on file", with Send / Cancel.
+- **4 — audited refusals.** Every coordinator refusal writes exactly one
+  `CREATE tc_plan_page.send` row:
+  - the case id and office;
+  - `UNAUTHORIZED` for disabled and opted out, `ERROR` otherwise;
+  - prior_state = the code lowercased without `PLAN_PAGE_`, or
+    `email_not_accepted` / `link_not_registered`.
+
+  Test `Q` covers disabled, no email, email unavailable, consult changed,
+  changed since preview, recipient confirm, a builder refusal (unpriced item),
+  opted out and no consult. It also pins that every code's slug fits the
+  prior_state CHECK.
+- **5 — preview/send drift.** The preview returns `previewHash`: the sha256 of
+  the canonical JSON of the content, without `expiresAt`, so the clock does not
+  move it. The send requires `previewHash` (64 hex). A mismatch gives 409
+  `PLAN_CHANGED_SINCE_PREVIEW`, nothing is sent, and it is audited. The panel
+  drops the preview and says "The plan changed after your preview. Preview it
+  again, then send." It does the same for `PLAN_PAGE_CONSULT_CHANGED`.
+  `consultVersion` is kept.
+- **7.** `moduleGateWiring.test.js` gained one new test for
+  `/api/webhooks/referral-page` and `/api/webhooks/plan-page`: no guard, mounted
+  before `/api/webhooks`, and the `/webhooks` exemption still on both gates. No
+  existing assertion changed.
+- **8.** Comment only: it now names `test/planPageMigrations.test.js`.
+
+### New vocabulary (RED)
+
+| Value | Kind | Consumers |
+|---|---|---|
+| `RECIPIENT_CONFIRM_REQUIRED`, `PLAN_CHANGED_SINCE_PREVIEW` | error codes | `TC_PLAN_PAGE_ERROR_CODES` / `TC_PLAN_PAGE_ERROR`, `planPages.js`, `PlanPagePanel.tsx` (switches on both) |
+| `tc_plan_page.send` | audit resource type (no CHECK on the column) | `planPages.js` `auditRefusal` only |
+| `disabled`, `no_email`, `email_unavailable`, `email_opted_out`, `consult_changed`, `no_consult`, `block_unusable`, `gallery_unusable`, `unpriced_item`, `financing_unavailable`, `recipient_confirm_required`, `plan_changed_since_preview`, `email_not_accepted`, `link_not_registered`, `recipient_edited` | audit prior_state slugs | `planPageRefusalSlug` and `planPages.js`; all fit the CHECK (tested) |
+| `previewHash` (required), `confirmRecipient` (optional) | send request fields | `TcPlanPageSendRequest`, `planPages.js`, client `sendPlanPage` / `PlanPagePanel`, `planPageTestUtils.sendPlan` |
+| `previewHash` | preview response field | `planPages.js`, client `previewPlanPage`, `PlanPagePanel` |
+| `planPageContentHash`, `planPageRecipientEdited`, `planPageRefusalSlug` | shared functions | `planPages.js`, `PlanPagePanel.tsx`, tests |
+
+### Existing-test edits in this round
+
+- **`tc-plan-page.test.tsx`** ("sends the corrected address…"):
+  - The expected `send` arguments gained `previewHash`.
+  - The fake api's preview now returns a `previewHash`.
+  - The premise is item 5's required field.
+- **`tcPlanPage.test.js` `E`** (rewritten to the honest-audit expectations).
+- **`tcPlanPage.test.js` `O`** (the body adds `previewHash`).
+  - Both are this slice's own unmerged tests.
+  - `planPageTestUtils.sendPlan` now previews first and carries the hash.
+  - `NO_PREVIEW_HASH` is used when the preview itself is refused.
+- **Referral page, `services/secureAccess/*`, messaging adapters:** untouched.
+  - Their tests pass unchanged.
+
+### A new trade-off to know
+
+Success rows are written after the commit. If that audit write fails, the
+send has happened (email accepted, version stored), but the coordinator sees a
+500 `AUDIT_FAILED`. It fails loud rather than quietly unaudited. The status
+panel shows the version on reload.
+
+### Gates (fix round 1, on the merge tree)
+
+`git fetch origin && git merge --no-edit origin/develop`: already up to date.
+The branch contains origin/develop `e6b579a`.
+
+Backend (`npm ci`):
+- `node --check server.js`: ok.
+- `node --test`: 5802 tests, 5799 pass, 0 fail, 3 skipped.
+- `node scripts/shard-runner.mjs`: 4 shards all green.
+  - 1343 / 1588 / 1489 / 1382 tests.
+  - 0 fail, 3 skipped.
+
+new-dashboard (`pnpm install --frozen-lockfile`):
+- `pnpm run check`: clean.
+- `pnpm run test`:
+  - files: 269 passed, 50 skipped;
+  - tests: 3993 passed, 288 skipped.
+- The contract bundle test passes after the regeneration.
+
+No known flake fired, so no isolation re-runs were needed.
+
