@@ -11,7 +11,14 @@
  * Every statement names its columns and is parameterized. None of these rows
  * holds a patient's name, a letter or a file: they are credentials. The record
  * of what was viewed or done is the audit log.
+ *
+ * (SA-1) The pure code-list helpers (liveCode, issuedSince, killedSince) now
+ * live in the shared secure-access primitives and are re-exported here under
+ * their old names; this file is the referral subject's SQL for the engine
+ * (routes/referralPageAccess.js).
  */
+
+const { liveCode, issuedSince, killedSince } = require('../../services/secureAccess/primitives');
 
 const TOKEN_COLS = [
   'token_hash',
@@ -40,12 +47,6 @@ const CODE_COLS = [
 ];
 
 const SESSION_COLS = ['session_id', 'office_id', 'recipient_address', 'salt', 'secret_hash', 'trusted', 'created_at', 'expires_at'];
-
-/** An instant as epoch ms (a Date from pg, an ISO string from the in-memory store), or NaN. @param {unknown} v */
-function ms(v) {
-  if (v == null) return Number.NaN;
-  return v instanceof Date ? v.getTime() : Date.parse(String(v));
-}
 
 // ── tokens ──────────────────────────────────────────────────────────────────
 
@@ -147,25 +148,6 @@ async function useCode(q, { codeId, at }) {
     [codeId, at]
   );
   return res.rows[0] || null;
-}
-
-/** The newest code that can still be entered at `now`, or null. Pure. */
-function liveCode(codes, now) {
-  for (let i = codes.length - 1; i >= 0; i -= 1) {
-    const c = codes[i];
-    if (c.used_at == null && c.killed_at == null && ms(c.expires_at) > now.getTime()) return c;
-  }
-  return null;
-}
-
-/** How many codes were issued since `sinceMs` (epoch ms). Pure. */
-function issuedSince(codes, sinceMs) {
-  return codes.filter((c) => ms(c.created_at) > sinceMs).length;
-}
-
-/** How many codes were killed (five wrong tries) since `sinceMs`. Pure. */
-function killedSince(codes, sinceMs) {
-  return codes.filter((c) => c.killed_at != null && ms(c.killed_at) > sinceMs).length;
 }
 
 // ── sessions ────────────────────────────────────────────────────────────────

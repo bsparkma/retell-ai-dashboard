@@ -95,23 +95,27 @@
  *
  * NO Open Dental WRITE anywhere. PHI: no log line carries a token, a code, an
  * address or a name.
+ *
+ * SA-1 — SHARED SECURE ACCESS. The access mechanics described under SECURITY
+ * (token resolve, the code, the session, the cookie, CSRF, the headers, the
+ * rate limiters, the throttle audit) now live in services/secureAccess/,
+ * driven by this subject's adapter (routes/referralPageAccess.js). They were
+ * moved without a behaviour change; this router keeps the pages, the emails,
+ * the actions, the findings and the audit vocabulary.
  */
 
-const crypto = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
-const rateLimit = require('express-rate-limit');
 
-const publicLinkIndex = require('../platform/publicLinkIndex');
 const tenantDb = require('../platform/tenantDb');
 const { audit } = require('../platform/audit');
-const { normalizeIp } = require('../middleware/rateLimit');
+const secureAccess = require('../services/secureAccess/primitives');
+const pageAccess = require('./referralPageAccess');
 const acsConfig = require('../config/acsEmail');
 const odOffices = require('../config/odOffices');
 const product = require('../config/product');
 const tcReferralSecurePage = require('../config/tcReferralSecurePage');
 const { sessionTenantSlug } = require('../platform/sessionTenant');
-const referralLetter = require('../services/messaging/referralLetter');
 const referralPageCode = require('../services/messaging/referralPageCode');
 const patientContact = require('../services/tc/referralPatientContact');
 const patientInsurance = require('../services/tc/referralPatientInsurance');
@@ -128,32 +132,25 @@ const contract = require('../tc/contract.gen.cjs');
 
 const { NEUTRAL_PAGE, UNAVAILABLE_PAGE, BUSY_PAGE, esc } = linkPages;
 
+const { access } = pageAccess;
+
 /** Who a hit is attributed to before a code is verified. Not a person. */
-const ANON_ACTOR = 'system:referral-page';
+const ANON_ACTOR = pageAccess.ANON_ACTOR;
 /** Who the history rows the page writes are attributed to (shared/tc/referrals.ts). */
 const PAGE_ACTOR = contract.REFERRAL_PAGE_ACTOR;
 
-const LOG = '[referral-page]';
-const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const LOG = pageAccess.LOG;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CODE_RE = /^\d{6}$/;
+const CODE_RE = secureAccess.CODE_RE;
 
-const COOKIE_NAME = '__Secure-carein-referral-page';
-const COOKIE_PATH = '/api/webhooks/referral-page';
-const COOKIE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
+const COOKIE_NAME = pageAccess.COOKIE_NAME;
+const COOKIE_PATH = pageAccess.COOKIE_PATH;
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-const SESSION_TTL_TRUSTED_MS = 30 * DAY;
-const SESSION_TTL_MS = 2 * HOUR;
-const CODE_RESEND_MS = MIN;
-const CODES_PER_HOUR = 5;
-const WRONG_TRIES_MAX = 5;
-const KILLS_TO_LOCK = 3;
-const KILL_WINDOW_MS = DAY;
-/** Three codes killed within KILL_WINDOW_MS lock the token for this long (PM ruling: 24 hours). */
-const LOCK_MS = 24 * HOUR;
+/** The code / session / lock limits are routes/referralPageAccess.js POLICY. */
+const WRONG_TRIES_MAX = pageAccess.POLICY.wrongTriesMax;
 
 const WINDOW_MS = 15 * MIN;
 /** Per client: a visit is a few GETs, a code, a verify, file views and a button or two. */
@@ -161,14 +158,8 @@ const PER_CLIENT_MAX = 60;
 /** All clients together: misses only (a live page is handed back), a ceiling on guessing. */
 const ALL_CLIENTS_MAX = 600;
 
-const SECURITY_HEADERS = Object.freeze({
-  'Cache-Control': 'no-store',
-  'Referrer-Policy': 'no-referrer',
-  'X-Robots-Tag': 'noindex, nofollow',
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
-});
+/** no-store, no-referrer, noindex, nosniff, DENY framing and the strict CSP (services/secureAccess). */
+const SECURITY_HEADERS = secureAccess.buildSecurityHeaders();
 
 /** The block a live read could not fill. */
 const NOT_AVAILABLE = 'Not available right now — please call the office.';
@@ -436,63 +427,10 @@ function backToPage(res, token) {
   return res.redirect(303, pageUrl(token));
 }
 
-// ── crypto ──────────────────────────────────────────────────────────────────
-
-/** @param {string} s */
-function sha256hex(s) {
-  return crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-}
-
-/** scrypt(code, salt) as hex. @param {string} code @param {string} salt */
-function hashCode(code, salt) {
-  return new Promise((resolve, reject) => {
-    crypto.scrypt(code, salt, 32, (err, key) => (err ? reject(err) : resolve(key.toString('hex'))));
-  });
-}
-
-/** Constant-time compare of two hex strings of the same expected length. */
-function sameHex(a, b) {
-  const x = Buffer.from(String(a), 'hex');
-  const y = Buffer.from(String(b), 'hex');
-  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
-}
+// ── access (services/secureAccess, this subject's adapter) ──────────────────
 
 /** The session's CSRF value: derived from its secret, never stored. @param {string} secret */
-function csrfFor(secret) {
-  return crypto.createHash('sha256').update(`carein-referral-page-csrf:${secret}`, 'utf8').digest('base64url');
-}
-
-/** The session cookie from the request, or null. Never logged. @param {import('express').Request} req */
-function readCookie(req) {
-  const header = req.headers && typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i < 0) continue;
-    if (part.slice(0, i).trim() !== COOKIE_NAME) continue;
-    const m = COOKIE_RE.exec(part.slice(i + 1).trim());
-    return m ? { id: m[1].toLowerCase(), secret: m[2] } : null;
-  }
-  return null;
-}
-
-/** @param {import('express').Response} res @param {string} value @param {number} maxAgeMs */
-function setCookie(res, value, maxAgeMs) {
-  res.append(
-    'Set-Cookie',
-    `${COOKIE_NAME}=${value}; Path=${COOKIE_PATH}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; Secure; SameSite=Lax`
-  );
-}
-
-/** @param {import('express').Response} res */
-function clearCookie(res) {
-  res.append('Set-Cookie', `${COOKIE_NAME}=; Path=${COOKIE_PATH}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`);
-}
-
-/** An instant as epoch ms. @param {unknown} v */
-function ms(v) {
-  if (v == null) return Number.NaN;
-  return v instanceof Date ? v.getTime() : Date.parse(String(v));
-}
+const csrfFor = access.csrfFor;
 
 // ── tenant, token, session, audit ───────────────────────────────────────────
 
@@ -511,7 +449,7 @@ function field(req, name) {
 }
 
 /**
- * Resolve a presented token to its live row and referral.
+ * Resolve a presented token to its live row and referral (`live.subject`).
  *   { state: 'neutral', tenant: false }   no tenant (malformed, unknown to the
  *                                          index, expired there, refused tenant)
  *   { state: 'neutral', tenant: true }    the tenant is attached; the token is
@@ -521,68 +459,26 @@ function field(req, name) {
  *   { state: 'live', live }
  * @param {import('express').Request} req @param {string} token @param {Date} at
  */
-async function resolve(req, token, at) {
-  if (!TOKEN_RE.test(token)) return { state: 'neutral', tenant: false };
-  const t = await publicLinkIndex.attachLinkTenant(req, {
-    token,
-    kind: 'referral_page',
-    actor: ANON_ACTOR,
-    logTag: LOG,
-    legacyFallback: false,
-  });
-  if (t === 'unavailable') return { state: 'unavailable' };
-  if (t !== 'attached') return { state: 'neutral', tenant: false };
-  const hash = referralLetter.hashLinkToken(token);
-  const live = await tenantDb.withTenantDb(req, async (pool) => {
-    const row = await pageStore.findToken(pool, hash);
-    if (!row || !(ms(row.expires_at) > at.getTime())) return null;
-    if (row.locked_until != null && ms(row.locked_until) > at.getTime()) return null;
-    const referral = await store.findReferral(pool, row.office_id, String(row.referral_id));
-    if (!referral) return null;
-    return { hash, row, referral };
-  });
-  if (!live) return { state: 'neutral', tenant: true };
-  // Dark: with the office's switch OFF every token answers the neutral page.
-  let on = false;
-  try {
-    on = (await tcReferralSecurePage.isEnabled(sessionTenantSlug(req), live.row.office_id)) === true;
-  } catch {
-    on = false;
-  }
-  if (!on) return { state: 'neutral', tenant: true };
-  return { state: 'live', live };
+function resolve(req, token, at) {
+  return access.resolve(req, token, at);
 }
 
 /**
  * The verified session this request carries FOR THIS TOKEN, or null: present,
  * unexpired, its secret matching, and scoped to the token's office and address.
  */
-async function sessionFor(req, live, at) {
-  const c = readCookie(req);
-  if (!c) return null;
-  const s = await tenantDb.withTenantDb(req, (pool) => pageStore.findSession(pool, c.id));
-  if (!s || !(ms(s.expires_at) > at.getTime())) return null;
-  if (!sameHex(sha256hex(`${s.salt}${c.secret}`), s.secret_hash)) return null;
-  if (!pageStore.sessionOpensToken(live.row, s)) return null;
-  return { row: s, secret: c.secret, csrf: csrfFor(c.secret) };
+function sessionFor(req, live, at) {
+  return access.sessionFor(req, live, at);
 }
 
 /** The same request, audited as the verified address. @param {import('express').Request} req @param {string} address */
 function asViewer(req, address) {
-  return Object.create(req, { user: { value: { email: String(address).toLowerCase() }, enumerable: true } });
+  return access.withActor(req, String(address).toLowerCase());
 }
 
-/** One audit row for a hit. Throws AuditError on a failed write. */
-function auditHit(req, { action, resourceType, result, live = null, priorState = undefined }) {
-  return audit(req, {
-    action,
-    resourceType,
-    resourceId: live ? String(live.row.referral_id) : null,
-    result,
-    office: live ? live.row.office_id : null,
-    endpoint: req.baseUrl + req.path,
-    ...(priorState ? { priorState } : {}),
-  });
+/** One audit row for a hit (resource: the referral; office: the token row's). Throws AuditError on a failed write. */
+function auditHit(req, entry) {
+  return access.auditHit(req, entry);
 }
 
 /**
@@ -604,58 +500,8 @@ async function neutral(req, res, r, action, resourceType) {
 
 // ── the router ──────────────────────────────────────────────────────────────
 
-function throttled(scope) {
-  return async (req, res, _next, options) => {
-    const info = req.rateLimit;
-    if (info && info.used === info.limit + 1) {
-      try {
-        const token = tokenOf(req);
-        if (
-          TOKEN_RE.test(token) &&
-          (await publicLinkIndex.attachLinkTenant(req, { token, kind: 'referral_page', actor: ANON_ACTOR, logTag: LOG, legacyFallback: false })) ===
-            'attached'
-        ) {
-          await audit(req, {
-            action: 'READ',
-            resourceType: 'tc_referral.page_throttled',
-            resourceId: null,
-            result: 'UNAUTHORIZED',
-            office: null,
-            endpoint: req.baseUrl + req.path,
-          });
-        }
-      } catch (err) {
-        console.error(`${LOG} could not audit a throttled client:`, err && err.message ? err.message : err);
-      }
-      console.warn(`${LOG} THROTTLED (${scope})`);
-    }
-    res.set('Retry-After', String(Math.ceil(options.windowMs / 1000)));
-    send(res, 429, BUSY_PAGE);
-  };
-}
-
-/**
- * (SP-1b) An in-process sliding-window counter: true when `key` already used
- * `max` hits inside `windowMs` (and this hit is then NOT recorded), else the
- * hit is recorded. Per router, so each test gets clean counts. Lost on a
- * restart, like the express-rate-limit buckets beside it.
- */
-function slidingCounter(windowMs, max) {
-  const hits = new Map();
-  return (key, now) => {
-    const live = (hits.get(key) || []).filter((t) => t > now - windowMs);
-    if (live.length >= max) {
-      hits.set(key, live);
-      return true;
-    }
-    live.push(now);
-    hits.set(key, live);
-    if (hits.size > 5000) {
-      for (const [k, list] of hits) if (!list.some((t) => t > now - windowMs)) hits.delete(k);
-    }
-    return false;
-  };
-}
+/** (SP-1b) The in-process sliding-window counter (services/secureAccess). */
+const slidingCounter = secureAccess.slidingCounter;
 
 /**
  * Build the router. A factory so each test gets clean rate-limit buckets.
@@ -678,28 +524,18 @@ function createReferralPageRouter({
     res.set(SECURITY_HEADERS);
     next();
   });
-  router.use(
-    rateLimit({
-      windowMs: WINDOW_MS,
-      limit: perClientMax,
-      keyGenerator: (req) => `ip:${normalizeIp(req.ip)}`,
-      standardHeaders: true,
-      legacyHeaders: false,
-      handler: throttled('client'),
-    })
-  );
-  router.use(
-    rateLimit({
-      windowMs: WINDOW_MS,
-      limit: allClientsMax,
-      keyGenerator: () => 'all',
-      standardHeaders: false,
-      legacyHeaders: false,
-      skipSuccessfulRequests: true,
-      requestWasSuccessful: (_req, res) => res.locals.referralPageLive === true,
-      handler: throttled('all'),
-    })
-  );
+  // Per client, and for all clients together (misses only); the first
+  // throttled hit per window is audited as page_throttled.
+  for (const limiter of access.rateLimiters({
+    windowMs: WINDOW_MS,
+    perClientMax,
+    allClientsMax,
+    throttledResourceType: 'tc_referral.page_throttled',
+    tokenOf,
+    respond: (res) => send(res, 429, BUSY_PAGE),
+  })) {
+    router.use(limiter);
+  }
 
   // ── GET /p: the code page, or the referral ────────────────────────────────
   router.get('/p', async (req, res) => {
@@ -709,7 +545,7 @@ function createReferralPageRouter({
       const r = await resolve(req, token, at);
       if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
       if (r.state !== 'live') return neutral(req, res, r, 'READ', 'tc_referral.page_view');
-      res.locals.referralPageLive = true;
+      access.markLive(res);
       const session = await sessionFor(req, r.live, at);
       if (!session) {
         await auditHit(req, { action: 'READ', resourceType: 'tc_referral.page_code_prompt', result: 'SUCCESS', live: r.live });
@@ -736,7 +572,7 @@ function createReferralPageRouter({
     }
     if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
     if (r.state !== 'live') return neutral(req, res, r, 'UPDATE', 'tc_referral.page_code_request');
-    res.locals.referralPageLive = true;
+    access.markLive(res);
     const { live } = r;
     const tenantSlug = sessionTenantSlug(req);
     const office = live.row.office_id;
@@ -757,12 +593,12 @@ function createReferralPageRouter({
         });
         return backToPage(res, token);
       }
-      const codes = await tenantDb.withTenantDb(req, (pool) => pageStore.listCodes(pool, live.hash));
-      if (pageStore.issuedSince(codes, at.getTime() - CODE_RESEND_MS) >= 1) {
+      const limited = await access.codeRequestRefusal(req, live, at);
+      if (limited === 'resend') {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(429, { sent: true, error: 'A code was sent less than a minute ago. Check your inbox, or wait a minute and ask again.' });
       }
-      if (pageStore.issuedSince(codes, at.getTime() - HOUR) >= CODES_PER_HOUR) {
+      if (limited === 'hourly') {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'ERROR', live });
         return again(429, { sent: true, error: 'Too many codes were sent in the last hour. Please try again later, or call the office.' });
       }
@@ -777,29 +613,15 @@ function createReferralPageRouter({
 
       // The request is on the record before a code exists or an email leaves.
       await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_code_request', result: 'SUCCESS', live });
-      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-      const salt = crypto.randomBytes(16).toString('hex');
-      const codeId = crypto.randomUUID();
+      // Stored (scrypt hash only, 10 minutes) before the email can leave.
       // (Fix round 3) No unsubscribe token is minted and nothing is registered
       // in public_link_index: the code email carries no link of any kind.
-      await tenantDb.withTenantDb(req, async (pool) =>
-        pageStore.insertCode(pool, {
-          codeId,
-          tokenHash: live.hash,
-          office,
-          recipient,
-          salt,
-          codeHash: await hashCode(code, salt),
-          unsubscribeHash: null,
-          at: at.toISOString(),
-          expiresAt: new Date(at.getTime() + referralPageCode.CODE_TTL_MS).toISOString(),
-        })
-      );
+      const { code, codeId } = await access.issueCode(req, live, at);
       try {
         await referralPageCode.sendCode({ tenantSlug, office, recipient, code });
       } catch (err) {
         // Not accepted: it was never delivered, so it does not count.
-        await tenantDb.withTenantDb(req, (pool) => pageStore.deleteCode(pool, codeId)).catch(() => {});
+        await access.discardCode(req, codeId);
         console.error(`${LOG} code email not accepted office=${office}:`, err && err.code ? err.code : 'SEND_FAILED');
         return again(502, { error: 'We could not send a code right now. Please try again in a few minutes, or call the office.' });
       }
@@ -851,36 +673,35 @@ function createReferralPageRouter({
           live,
           priorState: 'already_verified',
         });
-        res.locals.referralPageLive = true;
+        access.markLive(res);
         return backToPage(res, token);
       }
       if (!CODE_RE.test(entered)) {
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'ERROR', live });
         return again(422, { error: 'Enter the 6-digit code from the email.' });
       }
-      const codes = await tenantDb.withTenantDb(req, (pool) => pageStore.listCodes(pool, live.hash));
-      const current = pageStore.liveCode(codes, at);
-      if (!current) return await gone();
-      // CLAIM a try BEFORE comparing (one conditional UPDATE): of any number of
-      // parallel guesses, at most WRONG_TRIES_MAX get a row back. A request that
-      // claimed nothing never compares.
-      const attempts = await tenantDb.withTenantDb(req, (pool) => pageStore.claimTry(pool, { codeId: current.code_id, at: at.toISOString() }));
-      if (attempts == null) return await gone();
-      const right = sameHex(await hashCode(entered, String(current.salt)), String(current.code_hash));
+      // CLAIM a try BEFORE comparing (services/secureAccess verifyCode): of any
+      // number of parallel guesses, at most WRONG_TRIES_MAX are compared. Right:
+      // the code is used, the session made and audited in ONE transaction, so a
+      // failed audit leaves the code unused and no session behind.
+      const v = await access.verifyCode(req, {
+        live,
+        at,
+        entered,
+        trusted,
+        onVerified: () =>
+          auditHit(asViewer(req, recipient), {
+            action: 'UPDATE',
+            resourceType: 'tc_referral.page_verify',
+            result: 'SUCCESS',
+            live,
+            priorState: trusted ? 'trusted_30d' : 'session_2h',
+          }),
+      });
+      if (v.outcome === 'gone') return await gone();
 
-      if (!right) {
-        const killed = attempts >= WRONG_TRIES_MAX;
-        let locked = false;
-        if (killed) {
-          await tenantDb.withTenantDb(req, async (pool) => {
-            await pageStore.killCode(pool, { codeId: current.code_id, at: at.toISOString() });
-            const after = await pageStore.listCodes(pool, live.hash);
-            if (pageStore.killedSince(after, at.getTime() - KILL_WINDOW_MS) >= KILLS_TO_LOCK) {
-              await pageStore.lockToken(pool, { hash: live.hash, until: new Date(at.getTime() + LOCK_MS).toISOString() });
-              locked = true;
-            }
-          });
-        }
+      if (v.outcome === 'wrong') {
+        const { attempts, killed, locked } = v;
         await auditHit(req, { action: 'UPDATE', resourceType: 'tc_referral.page_verify', result: 'UNAUTHORIZED', live });
         if (locked) {
           console.warn(`${LOG} token locked for 24 hours office=${office}`);
@@ -891,38 +712,9 @@ function createReferralPageRouter({
         return again(401, { error: `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left.` });
       }
 
-      // Right: use the code, make the session and audit it — one transaction,
-      // so a failed audit leaves the code unused and no session behind.
-      const sessionId = crypto.randomUUID();
-      const secret = crypto.randomBytes(32).toString('base64url');
-      const salt = crypto.randomBytes(16).toString('hex');
-      const ttl = trusted ? SESSION_TTL_TRUSTED_MS : SESSION_TTL_MS;
-      const made = await withTenantTx(req, async (client) => {
-        const used = await pageStore.useCode(client, { codeId: current.code_id, at: at.toISOString() });
-        if (!used) return false;
-        await pageStore.insertSession(client, {
-          sessionId,
-          office,
-          recipient,
-          salt,
-          secretHash: sha256hex(`${salt}${secret}`),
-          trusted,
-          at: at.toISOString(),
-          expiresAt: new Date(at.getTime() + ttl).toISOString(),
-        });
-        await auditHit(asViewer(req, recipient), {
-          action: 'UPDATE',
-          resourceType: 'tc_referral.page_verify',
-          result: 'SUCCESS',
-          live,
-          priorState: trusted ? 'trusted_30d' : 'session_2h',
-        });
-        return true;
-      });
-      if (!made) return await gone();
       // Only a verified code is handed back to the all-clients ceiling.
-      res.locals.referralPageLive = true;
-      setCookie(res, `${sessionId}.${secret}`, ttl);
+      access.markLive(res);
+      access.setCookie(res, v.cookieValue, v.ttlMs);
       return backToPage(res, token);
     } catch (err) {
       console.error(`${LOG} verify FAILED (503):`, err && err.message ? err.message : err);
@@ -952,7 +744,7 @@ function createReferralPageRouter({
         await auditHit(req, { action: 'READ', resourceType: 'tc_referral.page_file_view', result: 'UNAUTHORIZED', live });
         return send(res, 200, NEUTRAL_PAGE);
       }
-      res.locals.referralPageLive = true;
+      access.markLive(res);
       const contentType = blob.contentTypeForKey(row.blob_key);
       if (!blob.isConfigured() || !contentType) return send(res, 503, UNAVAILABLE_PAGE);
       let bytes;
@@ -1010,7 +802,7 @@ function createReferralPageRouter({
       }
       if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
       if (r.state !== 'live') return neutral(req, res, r, 'UPDATE', resourceType);
-      res.locals.referralPageLive = true;
+      access.markLive(res);
       const { live } = r;
       try {
         const session = await sessionFor(req, live, at);
@@ -1019,15 +811,14 @@ function createReferralPageRouter({
           return backToPage(res, token);
         }
         const viewer = asViewer(req, session.row.recipient_address);
-        const csrf = field(req, 'csrf');
-        if (!csrf || csrf.length !== session.csrf.length || !crypto.timingSafeEqual(Buffer.from(csrf), Buffer.from(session.csrf))) {
+        if (!access.csrfMatches(field(req, 'csrf'), session)) {
           await auditHit(viewer, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live });
           return send(res, 403, EXPIRED_FORM_PAGE);
         }
         if (action === 'signout') {
-          await tenantDb.withTenantDb(req, (pool) => pageStore.deleteSession(pool, String(session.row.session_id)));
+          await access.revokeSession(req, session);
           await auditHit(viewer, { action: 'DELETE', resourceType, result: 'SUCCESS', live });
-          clearCookie(res);
+          access.clearCookie(res);
           return backToPage(res, token);
         }
         if (action === 'received') return await markReceived(req, res, { live, viewer, token, at });
@@ -1203,15 +994,15 @@ async function postFindings(req, res, limits) {
   }
   if (r.state === 'unavailable') return send(res, 503, UNAVAILABLE_PAGE);
   if (r.state !== 'live') return neutral(req, res, r, 'UPDATE', resourceType);
-  res.locals.referralPageLive = true;
+  access.markLive(res);
   const { live } = r;
   const office = live.row.office_id;
   const referralId = String(live.row.referral_id);
 
   try {
     // Closed (or anything else that does not take findings): the neutral page.
-    if (!contract.referralCanReceiveFindings(String(live.referral.status))) {
-      await auditHit(req, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live, priorState: String(live.referral.status) });
+    if (!contract.referralCanReceiveFindings(String(live.subject.status))) {
+      await auditHit(req, { action: 'UPDATE', resourceType, result: 'UNAUTHORIZED', live, priorState: String(live.subject.status) });
       return send(res, 200, NEUTRAL_PAGE);
     }
     const session = await sessionFor(req, live, at);
@@ -1262,8 +1053,7 @@ async function postFindings(req, res, limits) {
     }
 
     // CSRF, from the body now that it is read: without it nothing changes.
-    const csrf = field(req, 'csrf');
-    if (!csrf || csrf.length !== session.csrf.length || !crypto.timingSafeEqual(Buffer.from(csrf), Buffer.from(session.csrf))) {
+    if (!access.csrfMatches(field(req, 'csrf'), session)) {
       await trail('UNAUTHORIZED', 'csrf');
       return send(res, 403, EXPIRED_FORM_PAGE);
     }
@@ -1374,7 +1164,7 @@ async function renderReferral(req, live, session, token, at, { error = '', audit
     await withTenantTx(req, async (client) => {
       if (!(await pageStore.markFirstView(client, { hash: live.hash, at: at.toISOString() }))) return;
       const now = await store.findReferral(client, office, referralId);
-      const status = now ? now.status : live.referral.status;
+      const status = now ? now.status : live.subject.status;
       await store.insertEvent(client, {
         office,
         referralId,
@@ -1396,7 +1186,7 @@ async function renderReferral(req, live, session, token, at, { error = '', audit
     // SP-1b: what the specialist already sent from this page.
     submissions: await findingsStore.listSubmissions(pool, office, referralId),
   }));
-  const referral = page.referral || live.referral;
+  const referral = page.referral || live.subject;
 
   // The live reads: THIS office's Open Dental, read only, each audited first.
   const patNum = Number(referral.od_patient_id);
