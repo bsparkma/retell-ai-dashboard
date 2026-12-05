@@ -43,6 +43,9 @@ export function documentOf(c: TcConsult): TcConsultDocument {
     showPayInFull: c.showPayInFull,
     nextStep: c.nextStep,
     presenterNotes: c.presenterNotes,
+    caseType: c.caseType,
+    personalNote: c.personalNote,
+    blocks: c.blocks,
   };
 }
 

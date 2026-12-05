@@ -26,6 +26,15 @@ import { EmailBlocks } from "./emailBlocks";
 import { OrthoScreeningSchema } from "../hyg/orthoScreening";
 // Existing treatment answers (hygiene Slice 2b) — the same one-vocabulary rule.
 import { EXISTING_TX_HANDOFF_MAX, ExistingTxHandoffItemSchema } from "../hyg/existingTx";
+// CB-T: the consult's case types and content blocks (one vocabulary with the
+// content library routes).
+import {
+  CONSULT_BLOCKS_MAX,
+  ConsultBlockKey,
+  ConsultCaseType,
+  ConsultPersonalNote,
+  type ConsultBlockKind,
+} from "./consultContent";
 
 // ── Shared primitives ────────────────────────────────────────────────────────
 
@@ -812,8 +821,10 @@ export type TcLegacyUserMapEntry = z.infer<typeof TcLegacyUserMapEntry>;
  * literal list (pinned by backend/test/tcConsultsMigration.test.js).
  */
 export const CONSULT_SECTIONS = [
+  "intro",
   "images",
   "found",
+  "education",
   "wait",
   "new_smile",
   "patients_like_you",
@@ -825,12 +836,34 @@ export const ConsultSectionKey = z.enum(CONSULT_SECTIONS);
 export type ConsultSectionKey = z.infer<typeof ConsultSectionKey>;
 
 /** Sections listed in the builder but not built yet: they cannot be switched on. */
-export const CONSULT_SECTIONS_COMING_SOON: readonly ConsultSectionKey[] = ["images", "wait", "new_smile"];
+export const CONSULT_SECTIONS_COMING_SOON: readonly ConsultSectionKey[] = ["images", "new_smile"];
+
+/**
+ * CB-T: where each content-block kind is presented. "Welcome" and "About your
+ * treatment" exist for their blocks; "If we wait" (CB-1's coming-soon section)
+ * now shows if-we-wait blocks; "Next step" shows the next-steps block above
+ * the coordinator's own next-step line.
+ */
+export const CONSULT_BLOCK_KIND_SECTION: Record<ConsultBlockKind, ConsultSectionKey> = {
+  intro: "intro",
+  education: "education",
+  if_we_wait: "wait",
+  next_steps: "next_step",
+};
+
+/**
+ * Sections whose only content is blocks. A fresh consult starts with them OFF
+ * (there is nothing in them until a case type is picked); picking a case type
+ * switches on the ones it fills.
+ */
+export const CONSULT_BLOCK_ONLY_SECTIONS: readonly ConsultSectionKey[] = ["intro", "education", "wait"];
 
 /** What a coordinator sees in the builder's section list. Total over the enum. */
 export const CONSULT_SECTION_LABELS: Record<ConsultSectionKey, string> = {
+  intro: "Welcome",
   images: "Your images",
   found: "What we found",
+  education: "About your treatment",
   wait: "If we wait",
   new_smile: "Your new smile",
   patients_like_you: "Patients like you",
@@ -844,8 +877,10 @@ export function isConsultSectionBuilt(key: ConsultSectionKey): boolean {
   return !CONSULT_SECTIONS_COMING_SOON.includes(key);
 }
 
-/** A fresh consult's switches: every built section on. */
-export const CONSULT_DEFAULT_SECTIONS_ON: readonly ConsultSectionKey[] = CONSULT_SECTIONS.filter(isConsultSectionBuilt);
+/** A fresh consult's switches: every built section on, except the block-only ones (empty until a case type is picked). */
+export const CONSULT_DEFAULT_SECTIONS_ON: readonly ConsultSectionKey[] = CONSULT_SECTIONS.filter(
+  (k) => isConsultSectionBuilt(k) && !CONSULT_BLOCK_ONLY_SECTIONS.includes(k),
+);
 
 export const CONSULT_FINDINGS_MAX = 20;
 export const CONSULT_FINDING_TEXT_MAX = 300;
@@ -889,8 +924,12 @@ function noDuplicates<T>(key: (v: T) => string) {
   return (list: readonly T[]) => new Set(list.map(key)).size === list.length;
 }
 
-/** The editable document — exactly what a save replaces. */
-export const TcConsultDocument = z
+/**
+ * The editable document's fields (no cross-field rule). Extended by TcConsult
+ * and the save request; zod refuses to extend a refined object, so the one
+ * cross-field rule (consultDocumentRule) is applied to each schema instead.
+ */
+const TcConsultDocumentFields = z
   .object({
     sectionsOn: z
       .array(ConsultSectionKey)
@@ -913,15 +952,36 @@ export const TcConsultDocument = z
     nextStep: z.string().max(CONSULT_NEXT_STEP_MAX),
     /** PRIVATE to the presenter — never shown to the patient. */
     presenterNotes: z.string().max(CONSULT_PRESENTER_NOTES_MAX),
+    /** CB-T: the case type the consult was filled from (null = not picked yet). */
+    caseType: ConsultCaseType.nullable(),
+    /** CB-T: the coordinator's only typing — shown to the patient. Plain text. */
+    personalNote: ConsultPersonalNote,
+    /**
+     * CB-T: the chosen content blocks, in presenting order. The server checks
+     * each is this office's, fits the case type, and is approved and enabled.
+     */
+    blocks: z
+      .array(ConsultBlockKey)
+      .max(CONSULT_BLOCKS_MAX)
+      .refine(noDuplicates((k: string) => k), "A content block is chosen twice"),
   })
   .strict();
+
+/** CB-T: blocks only once a case type is picked. */
+function consultDocumentRule(d: { caseType: string | null; blocks: readonly string[] }): boolean {
+  return d.caseType !== null || d.blocks.length === 0;
+}
+const CONSULT_DOCUMENT_RULE_ISSUE = { message: "Pick a case type before choosing content blocks", path: ["blocks"] };
+
+/** The editable document — exactly what a save replaces. */
+export const TcConsultDocument = TcConsultDocumentFields.refine(consultDocumentRule, CONSULT_DOCUMENT_RULE_ISSUE);
 export type TcConsultDocument = z.infer<typeof TcConsultDocument>;
 
 /**
  * A case's consult as the server returns it. `version` 0 means nothing has
  * been saved yet: the document is the default and the four *By/*At are null.
  */
-export const TcConsult = TcConsultDocument.extend({
+export const TcConsult = TcConsultDocumentFields.extend({
   caseId: Uuid,
   officeId: OfficeId,
   version: z.number().int().min(0),
@@ -929,16 +989,26 @@ export const TcConsult = TcConsultDocument.extend({
   createdBy: ShortText.nullable(),
   updatedAt: IsoTimestamp.nullable(),
   updatedBy: ShortText.nullable(),
-}).strict();
+  /**
+   * CB-T: chosen blocks the READ left out because they can no longer be used
+   * (no longer approved, disabled, removed, or not fitting the case type). The
+   * builder says so; the next save stores the narrowed list. Never stored.
+   */
+  droppedBlocks: z.array(ConsultBlockKey).max(CONSULT_BLOCKS_MAX).default([]),
+})
+  .strict()
+  .refine(consultDocumentRule, CONSULT_DOCUMENT_RULE_ISSUE);
 export type TcConsult = z.infer<typeof TcConsult>;
 
 /**
  * PUT body: the WHOLE document plus the version it was built on (0 = the
  * first save). A stale version is refused 409 CONSULT_VERSION_CONFLICT.
  */
-export const TcConsultSaveRequest = TcConsultDocument.extend({
+export const TcConsultSaveRequest = TcConsultDocumentFields.extend({
   baseVersion: z.number().int().min(0),
-}).strict();
+})
+  .strict()
+  .refine(consultDocumentRule, CONSULT_DOCUMENT_RULE_ISSUE);
 export type TcConsultSaveRequest = z.infer<typeof TcConsultSaveRequest>;
 
 /** The document a case starts with before its first save. */
@@ -951,6 +1021,9 @@ export function defaultConsultDocument(): TcConsultDocument {
     showPayInFull: true,
     nextStep: "",
     presenterNotes: "",
+    caseType: null,
+    personalNote: "",
+    blocks: [],
   };
 }
 
@@ -963,6 +1036,18 @@ export const TC_CONSULT_ERROR_CODES = [
   "GALLERY_PICK_UNKNOWN", // 400 — not a gallery case of THIS office
   "GALLERY_PICK_SIMULATED", // 400 — an AI smile simulation, not a real result
   "GALLERY_PICK_NOT_CONSENTED", // 400 — the case has no consent on file
+  // CB-T — a consult save's content blocks:
+  "CONSULT_BLOCK_UNKNOWN", // 400 (404 on a content-library route) — not a block of THIS office
+  "CONSULT_BLOCK_NOT_APPROVED", // 400 — its current wording is not approved (or the approval is outdated)
+  "CONSULT_BLOCK_DISABLED", // 400 — the office disabled it
+  "CONSULT_BLOCK_WRONG_CASE_TYPE", // 400 — it does not fit the consult's case type
+  "CONSULT_BLOCK_KIND_LIMIT", // 400 — too many blocks of one kind (one intro, one education, four if-we-wait, one next steps)
+  // CB-T — the content library routes:
+  "CONSULT_CONTENT_VERSION_CONFLICT", // 409 — the block changed since it was loaded
+  "CONSULT_BLOCK_KIND_MISMATCH", // 400 — new wording of a different kind than the block
+  "CONSULT_BLOCK_NOT_SHIPPED", // 400 — "Use CareIN's wording" on the office's own block
+  "CONSULT_BLOCK_NOT_CUSTOM", // 400 — case types sent for one of CareIN's blocks
+  "CONSULT_CUSTOM_BLOCK_CAP", // 409 — the office already has CONSULT_CUSTOM_BLOCKS_MAX blocks of its own
 ] as const;
 export type TcConsultErrorCode = (typeof TC_CONSULT_ERROR_CODES)[number];
 
@@ -972,4 +1057,14 @@ export const TC_CONSULT_ERROR: { readonly [K in TcConsultErrorCode]: K } = {
   GALLERY_PICK_UNKNOWN: "GALLERY_PICK_UNKNOWN",
   GALLERY_PICK_SIMULATED: "GALLERY_PICK_SIMULATED",
   GALLERY_PICK_NOT_CONSENTED: "GALLERY_PICK_NOT_CONSENTED",
+  CONSULT_BLOCK_UNKNOWN: "CONSULT_BLOCK_UNKNOWN",
+  CONSULT_BLOCK_NOT_APPROVED: "CONSULT_BLOCK_NOT_APPROVED",
+  CONSULT_BLOCK_DISABLED: "CONSULT_BLOCK_DISABLED",
+  CONSULT_BLOCK_WRONG_CASE_TYPE: "CONSULT_BLOCK_WRONG_CASE_TYPE",
+  CONSULT_BLOCK_KIND_LIMIT: "CONSULT_BLOCK_KIND_LIMIT",
+  CONSULT_CONTENT_VERSION_CONFLICT: "CONSULT_CONTENT_VERSION_CONFLICT",
+  CONSULT_BLOCK_KIND_MISMATCH: "CONSULT_BLOCK_KIND_MISMATCH",
+  CONSULT_BLOCK_NOT_SHIPPED: "CONSULT_BLOCK_NOT_SHIPPED",
+  CONSULT_BLOCK_NOT_CUSTOM: "CONSULT_BLOCK_NOT_CUSTOM",
+  CONSULT_CUSTOM_BLOCK_CAP: "CONSULT_CUSTOM_BLOCK_CAP",
 };
