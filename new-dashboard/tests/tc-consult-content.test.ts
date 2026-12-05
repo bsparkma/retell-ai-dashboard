@@ -23,6 +23,10 @@ import {
   SHIPPED_CONSULT_TEMPLATES,
   consultBlockContentHash,
   consultBlocksNeedingApproval,
+  consultBlockDisplayTitle,
+  consultEditableFromStored,
+  isOneSentence,
+  ConsultBlockSaveRequest,
   effectiveConsultLibrary,
   orderConsultBlockKeys,
   plainTextProblem,
@@ -52,6 +56,8 @@ function strings(c: Content): string[] {
       return [c.condition, ...c.stages.flatMap((s) => [s.label, s.sentence])];
   }
 }
+
+const AT_ = "2026-12-04T12:00:00.000Z";
 
 function row(over: Partial<ConsultBlockRow> & { blockKey: string }): ConsultBlockRow {
   return {
@@ -284,7 +290,7 @@ describe("the office merge (effectiveConsultLibrary)", () => {
     expect(consultBlocksNeedingApproval(lib)).toBe(SHIPPED_CONSULT_BLOCKS.length - 1);
   });
 
-  it("the office's own wording replaces CareIN's; stored wording that breaks the rules falls back, unapproved", () => {
+  it("the office's own wording replaces CareIN's; stored wording that breaks the rules is KEPT and flagged, never replaced", () => {
     const own = { kind: "intro", title: "Welcome to our office", body: "We are glad you came in." };
     const h = consultBlockContentHash(own as Content);
     const lib = effectiveConsultLibrary([row({ blockKey: "intro_implant", ownContent: own, approved: true, approvedHash: h, approvedBy: "a", approvedAt: "2026-12-04T12:00:00.000Z" })]);
@@ -295,8 +301,29 @@ describe("the office merge (effectiveConsultLibrary)", () => {
     const bad = { kind: "intro", title: "Hi", body: "<b>bold</b>" };
     const lib2 = effectiveConsultLibrary([row({ blockKey: "intro_implant", ownContent: bad, approved: true, approvedHash: consultBlockContentHash(bad as Content), approvedBy: "a", approvedAt: "2026-12-04T12:00:00.000Z" })]);
     const b2 = lib2.find((x) => x.key === "intro_implant");
-    expect(b2?.wording).toBe("careIn");
+    // Review round 1, item 6: never discarded silently, never swapped for CareIN's.
+    expect(b2?.wording).toBe("office");
+    expect(b2?.content).toBeNull();
+    expect(b2?.contentHash).toBeNull();
+    expect(b2?.attention?.problem).toMatch(/Plain text only/);
+    expect(b2?.attention?.stored).toEqual(bad);
     expect(b2?.usable).toBe(false);
+    expect(b2?.approval).toBe("not_approved");
+  });
+
+  it("a custom block whose stored wording or case types fail today's rules is listed, flagged, not usable", () => {
+    const bad = { kind: "intro", title: "Hi", body: "See ourpractice.com" };
+    const lib = effectiveConsultLibrary([
+      row({ blockKey: "custom_bbbbbbbbbbbb", source: "custom", kind: "intro", caseTypes: ["implant"], ownContent: bad, approved: true, approvedHash: "1".repeat(64), approvedBy: "a", approvedAt: AT_ }),
+      row({ blockKey: "custom_cccccccccccc", source: "custom", kind: "intro", caseTypes: ["braces"], ownContent: { kind: "intro", title: "Hi", body: "Welcome." } }),
+    ]);
+    const b = lib.find((x) => x.key === "custom_bbbbbbbbbbbb");
+    expect(b?.attention?.problem).toMatch(/web address/);
+    expect(b?.usable).toBe(false);
+    const c = lib.find((x) => x.key === "custom_cccccccccccc");
+    expect(c?.attention?.problem).toMatch(/case types/);
+    expect(c?.caseTypes).toEqual([]);
+    expect(consultBlockDisplayTitle(b ?? { key: "x", content: null, attention: null })).toBe("Hi");
   });
 
   it("custom blocks follow CareIN's, with their case types; a row for a key CareIN no longer ships is left out", () => {
@@ -330,5 +357,77 @@ describe("the office merge (effectiveConsultLibrary)", () => {
       "next_implant",
       "zzz_unknown",
     ]);
+  });
+});
+
+describe("review round 1", () => {
+  it("no approval hash of CareIN's shipped wording changed (digest of every key:hash)", () => {
+    const all = SHIPPED_CONSULT_BLOCKS.map((b) => `${b.key}:${consultBlockContentHash(b.content)}`).join("\n");
+    expect(sha256Hex(all)).toBe("0658e5f7b866d93525354897a1e6d45ebe46c8972968fa2c4bf6bb0ca31a4b90");
+  });
+
+  it("video link: refuses a port, whitespace/controls in or around, a backslash, angle brackets, anything URL parsing rewrites", () => {
+    const refused: Array<[string, RegExp]> = [
+      ["https://youtu.be:8443/x", /port/],
+      ["https://youtu.be:443/x", /exactly as the browser/], // a default port the parser drops
+      ["https://youtu.be/a\tb", /spaces/],
+      ["https://youtu.be/x\n", /spaces/],
+      ["\nhttps://youtu.be/x", /spaces/],
+      [" https://youtu.be/x", /spaces/],
+      ["https://youtu.be/x\u200b", /spaces/],
+      ["https://evil.example\\@youtu.be/x", /backslash/],
+      ["https://youtu.be/<script>", /angle/],
+      ["https://user:pw@youtu.be/abc", /login/],
+      ["https://youtube.com.evil.example/x", /YouTube or Vimeo/],
+      ["https://evil-youtube.com/x", /YouTube or Vimeo/],
+      ["https://youtu.be./x", /YouTube or Vimeo/],
+      ["https://YOUTU.BE/x", /exactly as the browser/],
+      ["https://youtu.be", /exactly as the browser/], // href adds the trailing slash
+      ["http://youtu.be/abc", /https/],
+      ["javascript:alert(1)", /https/],
+    ];
+    for (const [url, re] of refused) expect(videoUrlProblem(url), JSON.stringify(url)).toMatch(re);
+    for (const ok of ["https://www.youtube.com/watch?v=abc", "https://youtu.be/abc", "https://player.vimeo.com/video/1", "https://vimeo.com/1"]) {
+      expect(videoUrlProblem(ok), ok).toBeNull();
+      expect(new URL(ok).href).toBe(ok); // what is stored is the parsed href
+    }
+  });
+
+  it("plain text refuses bidi, zero-width, line/paragraph separators and C1 controls", () => {
+    for (const ch of ["\u202A", "\u202E", "\u2066", "\u2069", "\u200B", "\u200D", "\uFEFF", "\u2028", "\u2029", "\u0085", "\u009F"]) {
+      expect(plainTextProblem(`A crown${ch} can help.`), ch.codePointAt(0)?.toString(16)).toMatch(/control/);
+    }
+    expect(ConsultPersonalNote.safeParse("Hi\u202Ethere").success).toBe(false);
+  });
+
+  it("web addresses are refused without listing endings; ordinary sentences stay valid", () => {
+    for (const bad of ["Watch yt.be/x", "See ourpractice.com", "See ourpractice.com today", "Visit ourpractice.dentistry.", "example://x", "www.example"]) {
+      expect(plainTextProblem(bad), bad).toMatch(/web address/);
+    }
+    for (const ok of ["Dr. Smith can see you.", "Call us. We can help.", "Ask about e.g. a crown.", "The end.", "Mrs. Lee, Mr. Day and Ms. Ray.", "It can take a few months.\n\nThen a crown is placed."]) {
+      expect(plainTextProblem(ok), ok).toBeNull();
+    }
+  });
+
+  it("a stage is one sentence, ignoring common abbreviations", () => {
+    expect(isOneSentence("Dr. Smith can help.")).toBe(true);
+    expect(isOneSentence("Mrs. Lee and Mr. Day can help.")).toBe(true);
+    expect(isOneSentence("It can grow, e.g. over months.")).toBe(true);
+    expect(isOneSentence("Crowns vs. fillings can differ.")).toBe(true);
+    expect(isOneSentence("One. Two.")).toBe(false);
+    expect(isOneSentence("No ending")).toBe(false);
+    expect(isOneSentence("Dr. Smith.")).toBe(true);
+  });
+
+  it("the save request refuses duplicate case types", () => {
+    const content = { kind: "intro", title: "Hello", body: "Welcome to our office." };
+    expect(ConsultBlockSaveRequest.safeParse({ baseVersion: 1, content, caseTypes: ["implant", "implant"] }).success).toBe(false);
+    expect(ConsultBlockSaveRequest.safeParse({ baseVersion: 1, content, caseTypes: ["implant", "perio"] }).success).toBe(true);
+  });
+
+  it("wording that needs attention opens in the editor with its own text", () => {
+    expect(consultEditableFromStored("intro", { kind: "intro", title: "Hi", body: "<b>x</b>" })).toEqual({ kind: "intro", title: "Hi", body: "<b>x</b>" });
+    const w = consultEditableFromStored("if_we_wait", { condition: "C", stages: [{ label: "A", sentence: "S." }] });
+    expect(w.kind === "if_we_wait" && w.stages.length).toBe(3);
   });
 });

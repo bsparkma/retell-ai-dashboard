@@ -26,6 +26,8 @@ import {
   CONSULT_WAIT_STAGES_MAX,
   CONSULT_WAIT_STAGES_MIN,
   ConsultBlockContent,
+  consultBlockDisplayTitle,
+  consultEditableFromStored,
   type ConsultBlockContent as Content,
   type ConsultBlockKind,
   type ConsultCaseType,
@@ -48,7 +50,32 @@ import { BlockWording } from "@/features/tc/consult/BlockWording";
 type Filter = ConsultCaseType | "all";
 
 function blockTitle(b: TcConsultBlock): string {
-  return b.content.kind === "if_we_wait" ? b.content.condition : b.content.title;
+  return consultBlockDisplayTitle(b);
+}
+
+/** Wording that needs attention, shown as plain text exactly as stored (string fields only). */
+function StoredWording({ stored }: { stored: unknown }) {
+  const lines: string[] = [];
+  const walk = (v: unknown) => {
+    if (typeof v === "string") {
+      if (v.trim() !== "" && v !== "intro" && v !== "education" && v !== "if_we_wait" && v !== "next_steps") lines.push(v);
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v as Record<string, unknown>).forEach(walk);
+  };
+  walk(stored);
+  return (
+    <div className="space-y-1" data-testid="stored-wording">
+      {lines.length === 0 ? (
+        <p className="text-xs text-muted-foreground">(No readable wording is stored.)</p>
+      ) : (
+        lines.map((l, i) => (
+          <p key={i} className="whitespace-pre-line text-sm text-foreground/90 break-words">
+            {l}
+          </p>
+        ))
+      )}
+    </div>
+  );
 }
 
 function shortDate(iso: string | null): string {
@@ -220,7 +247,10 @@ export function ConsultContentSection({ office }: { office: OfficeId }) {
                   block={b}
                   canEdit={lib.canEdit}
                   busy={busy === b.key}
-                  onApprove={() => void run(b.key, () => approveConsultBlock(office, b.key, { baseVersion: b.version, contentHash: b.contentHash }))}
+                  onApprove={() => {
+                    const hash = b.contentHash;
+                    if (hash) void run(b.key, () => approveConsultBlock(office, b.key, { baseVersion: b.version, contentHash: hash }));
+                  }}
                   onEdit={() => setEditing(b.key)}
                   onReset={() => void run(b.key, () => resetConsultBlock(office, b.key, { baseVersion: b.version }))}
                   onToggleDisabled={() =>
@@ -284,7 +314,9 @@ function BlockCard({
         </div>
         <div className="flex flex-wrap gap-1" data-testid={`content-block-status-${block.key}`}>
           {block.disabled && <Chip tone="grey">Disabled</Chip>}
-          {approved ? (
+          {block.attention ? (
+            <Chip tone="amber">This office's wording needs attention</Chip>
+          ) : approved ? (
             <Chip tone="green">
               Approved by {block.approvedBy} on {shortDate(block.approvedAt)}
             </Chip>
@@ -303,7 +335,17 @@ function BlockCard({
         </div>
       </div>
 
-      {open ? <BlockWording content={block.content} /> : <BlockWording content={block.content} compact />}
+      {block.attention ? (
+        <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50/60 p-2 dark:border-amber-900 dark:bg-amber-950/30">
+          <p className="text-xs text-amber-900 dark:text-amber-200" data-testid={`content-block-attention-${block.key}`}>
+            Not usable until it is fixed: {block.attention.problem}. Your wording is kept exactly as saved — Edit to fix it
+            {block.source === "careIn" ? ", or use CareIN's wording instead" : ""}.
+          </p>
+          <StoredWording stored={block.attention.stored} />
+        </div>
+      ) : block.content ? (
+        open ? <BlockWording content={block.content} /> : <BlockWording content={block.content} compact />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-1.5">
         <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setOpen((v) => !v)}>
@@ -311,7 +353,7 @@ function BlockCard({
         </Button>
         {canEdit && (
           <>
-            {!approved && !block.disabled && (
+            {!approved && !block.disabled && !block.attention && (
               <Button type="button" size="sm" className="h-7 px-2 text-xs" disabled={busy} onClick={onApprove}>
                 Approve as written
               </Button>
@@ -364,7 +406,13 @@ function BlockEditor({
   onSave: (content: Content, caseTypes: ConsultCaseType[] | null) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [content, setContent] = useState<Content>(() => (block ? structuredClone(block.content) : emptyContent("intro")));
+  const [content, setContent] = useState<Content>(() =>
+    !block
+      ? emptyContent("intro")
+      : block.content
+        ? structuredClone(block.content)
+        : consultEditableFromStored(block.kind, block.attention?.stored),
+  );
   const [caseTypes, setCaseTypes] = useState<ConsultCaseType[]>(() => (block ? [...block.caseTypes] : []));
   const isCustom = mode === "new" || block?.source === "custom";
 

@@ -59,6 +59,7 @@ import {
   CONSULT_CASE_TYPE_LABELS,
   CONSULT_CASE_TYPES,
   CONSULT_PERSONAL_NOTE_MAX,
+  consultBlockDisplayTitle,
   plainTextProblem,
   type ConsultBlockKind,
   type ConsultCaseType,
@@ -153,6 +154,24 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
   const [content, setContent] = useState<TcConsultContentLibrary | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // CB-T: the office's content library. Until it is here the case types are
+  // disabled (the builder says why and offers Try again on a failure).
+  const loadContent = useCallback(() => {
+    let cancelled = false;
+    setContentError(null);
+    getConsultContent(office)
+      .then((lib) => {
+        if (!cancelled) setContent(lib);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setContentError(tcErrorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [office]);
+  useEffect(() => loadContent(), [loadContent]);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -192,13 +211,6 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
       })
       .catch((e: unknown) => {
         if (!cancelled) setGalleryError(tcErrorMessage(e));
-      });
-    getConsultContent(office)
-      .then((lib) => {
-        if (!cancelled) setContent(lib);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setContentError(tcErrorMessage(e));
       });
     return () => {
       cancelled = true;
@@ -258,6 +270,7 @@ function ConsultBuilderLoader({ office }: { office: OfficeId }) {
       onGalleryChange={setGallery}
       contentLibrary={content}
       contentError={contentError}
+      onRetryContent={() => void loadContent()}
     />
   );
 }
@@ -273,6 +286,8 @@ export interface ConsultBuilderProps {
   /** CB-T: the office's content library (null while loading or when it failed). */
   contentLibrary?: TcConsultContentLibrary | null;
   contentError?: string | null;
+  /** CB-T: load the content library again after a failure. */
+  onRetryContent?: () => void;
   /** Test seam; defaults to the real save. */
   save?: SaveConsultFn;
   /** Test seam; defaults to 800 ms. */
@@ -289,6 +304,7 @@ export function ConsultBuilder({
   onGalleryChange,
   contentLibrary = null,
   contentError = null,
+  onRetryContent,
   save,
   autosaveDelayMs,
 }: ConsultBuilderProps) {
@@ -350,6 +366,7 @@ export function ConsultBuilder({
         update={update}
         library={contentLibrary}
         contentError={contentError}
+        onRetryContent={onRetryContent}
         dropped={initial.droppedBlocks ?? []}
       />
 
@@ -443,12 +460,14 @@ function CaseTypeCard({
   update,
   library,
   contentError,
+  onRetryContent,
   dropped,
 }: {
   doc: TcConsultDocument;
   update: Update;
   library: TcConsultContentLibrary | null;
   contentError: string | null;
+  onRetryContent?: () => void;
   dropped: readonly string[];
 }) {
   const [confirming, setConfirming] = useState<ConsultCaseType | null>(null);
@@ -488,8 +507,11 @@ function CaseTypeCard({
                 role="radio"
                 aria-checked={on}
                 data-testid={`case-type-${t}`}
+                // Disabled until the office's library is loaded, so a pick can
+                // never fill from nothing and save a consult it would refuse.
+                disabled={library === null}
                 onClick={() => pick(t)}
-                className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${
+                className={`rounded-full border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   on ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border text-foreground hover:bg-muted"
                 }`}
               >
@@ -498,9 +520,21 @@ function CaseTypeCard({
             );
           })}
         </div>
-        {contentError && (
-          <p className="text-xs text-red-600 dark:text-red-400">Couldn't load the content library: {contentError}</p>
-        )}
+        {library === null &&
+          (contentError ? (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-red-600 dark:text-red-400" data-testid="consult-content-load-failed">
+              Couldn't load this office's wording: {contentError}
+              {onRetryContent && (
+                <Button type="button" size="sm" variant="outline" className="h-7" onClick={onRetryContent}>
+                  Try again
+                </Button>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground" data-testid="consult-content-loading">
+              Loading this office's wording…
+            </p>
+          ))}
         {filledNothing && (
           <p className="text-xs text-muted-foreground" data-testid="consult-nothing-approved">
             None of this case type's content is approved for your office yet, so nothing was filled in. An office manager
@@ -629,7 +663,7 @@ function BlockSlotCard({
   library: TcConsultContentLibrary;
 }) {
   const [swapping, setSwapping] = useState(false);
-  const title = block.content.kind === "if_we_wait" ? block.content.condition : block.content.title;
+  const title = consultBlockDisplayTitle(block);
   const available = block.usable;
   const choices = swapChoices(doc, block, library);
   return (
@@ -639,7 +673,7 @@ function BlockSlotCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <BlockWording content={block.content} />
+          {block.content && <BlockWording content={block.content} />}
         </div>
         <Switch
           checked={on}
@@ -675,7 +709,7 @@ function BlockSlotCard({
                       setSwapping(false);
                     }}
                   >
-                    Use “{c.content.kind === "if_we_wait" ? c.content.condition : c.content.title}”
+                    Use “{consultBlockDisplayTitle(c)}”
                     {c.source === "custom" ? " (your office's own)" : ""}
                   </button>
                 </li>

@@ -196,7 +196,15 @@ function galleryCase(): TcGalleryCase {
   };
 }
 
-function view(opts: { lib?: TcConsultContentLibrary | null; initial?: TcConsult; save?: ReturnType<typeof serverSave> } = {}) {
+function view(
+  opts: {
+    lib?: TcConsultContentLibrary | null;
+    initial?: TcConsult;
+    save?: ReturnType<typeof serverSave>;
+    contentError?: string | null;
+    onRetryContent?: () => void;
+  } = {},
+) {
   const save = opts.save ?? serverSave();
   render(
     <ConsultBuilder
@@ -208,7 +216,8 @@ function view(opts: { lib?: TcConsultContentLibrary | null; initial?: TcConsult;
       galleryError={null}
       onGalleryChange={vi.fn()}
       contentLibrary={opts.lib === undefined ? IMPLANT_LIB() : opts.lib}
-      contentError={null}
+      contentError={opts.contentError ?? null}
+      onRetryContent={opts.onRetryContent}
       save={save}
       autosaveDelayMs={0}
     />,
@@ -462,5 +471,54 @@ describe("where the library lives", () => {
   it("the builder links everyone to the library page", () => {
     view();
     expect(screen.getByText("See your office's consult content").getAttribute("href")).toBe("/tc/consult-content");
+  });
+});
+
+describe("review round 1", () => {
+  it("while the library is loading, the case types are disabled and say so; nothing saves", async () => {
+    const { save } = view({ lib: null });
+    for (const r of within(screen.getByRole("radiogroup", { name: "Case type" })).getAllByRole("radio")) {
+      expect((r as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.getByTestId("consult-content-loading").textContent).toBe("Loading this office's wording…");
+    fireEvent.click(screen.getByTestId("case-type-implant"));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("when the library failed to load, the case types stay disabled and Try again reloads it", () => {
+    const onRetryContent = vi.fn();
+    view({ lib: null, contentError: "Network down", onRetryContent });
+    expect((screen.getByTestId("case-type-implant") as HTMLButtonElement).disabled).toBe(true);
+    const failed = screen.getByTestId("consult-content-load-failed");
+    expect(failed.textContent).toMatch(/Couldn't load this office's wording: Network down/);
+    fireEvent.click(within(failed).getByText("Try again"));
+    expect(onRetryContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("the library shows office wording that needs attention, as stored, with the failing rule; no Approve; Edit opens it", async () => {
+    const stored = { kind: "intro", title: "Our old welcome", body: "Find us at ourpractice.com today." };
+    const rows = [{ ...approvedRow("intro_implant", stored as ConsultBlockContent) }];
+    api.getConsultContent.mockResolvedValue(library(rows));
+    render(<ConsultContentSection office="roland" />);
+    const card = within(await screen.findByTestId("content-block-intro_implant"));
+    expect(screen.getByTestId("content-block-status-intro_implant").textContent).toMatch(/This office's wording needs attention/);
+    expect(screen.getByTestId("content-block-attention-intro_implant").textContent).toMatch(/web address/);
+    expect(card.getByTestId("stored-wording").textContent).toMatch(/Find us at ourpractice\.com today\./);
+    expect(card.queryByText("Approve as written")).toBeNull();
+    expect(card.getByText("Use CareIN's wording")).toBeTruthy();
+    fireEvent.click(card.getByText("Edit"));
+    const editor = within(screen.getByTestId("content-editor-intro_implant"));
+    expect((editor.getByLabelText("Wording") as HTMLTextAreaElement).value).toBe(stored.body);
+    expect(editor.getByTestId("content-editor-problem").textContent).toMatch(/web address/);
+  });
+
+  it("the builder never offers a block whose office wording needs attention", () => {
+    const stored = { kind: "intro", title: "Our old welcome", body: "See ourpractice.com" };
+    const lib = library([approvedRow("intro_implant", stored as ConsultBlockContent), approvedRow("edu_implant")]);
+    view({ lib, initial: consult({ caseType: "implant", blocks: ["edu_implant"], version: 1, updatedAt: AT }) });
+    openSection("Welcome");
+    expect(screen.queryByTestId("consult-block-intro_implant")).toBeNull();
+    expect(screen.getByText(/No content of this kind fits this case type/)).toBeTruthy();
   });
 });

@@ -80,12 +80,24 @@ function priorState(block) {
   return `${block.disabled ? 'disabled' : 'enabled'}:${block.approval}`;
 }
 
-/** What a write keeps of a block it does not change. */
+/**
+ * What a write keeps of a block it does not change — read from the ROW, as
+ * stored, never from the merged view. So an office wording that fails today's
+ * rules (the merge shows it as "needs attention") passes through approve /
+ * disable / enable byte for byte: it is never discarded or replaced by
+ * CareIN's. Only an explicit Edit or "Use CareIN's wording" changes it.
+ *
+ * The approval is kept as stored too. Re-enabling a disabled block therefore
+ * keeps its approval — INTENDED: disabling hides a block, it does not change
+ * the wording, and the merge still requires the stored approval hash to equal
+ * the hash of the wording now, so a kept approval can only ever cover the
+ * exact wording that was approved.
+ */
 function kept(block, row) {
   return {
-    ownContent: block.wording === 'office' ? block.content : null,
-    caseTypes: block.source === 'custom' ? [...block.caseTypes] : [],
-    disabled: block.disabled,
+    ownContent: row ? store.decodeJson(row.own_content) : null,
+    caseTypes: row && Array.isArray(row.case_types) ? row.case_types.map(String) : [],
+    disabled: row ? row.disabled === true : false,
     approval:
       row && row.approved_hash && row.approved_by && row.approved_at
         ? { hash: String(row.approved_hash), by: String(row.approved_by), at: new Date(row.approved_at).toISOString() }
@@ -134,6 +146,12 @@ async function mutate(req, res, build) {
       block,
       library: store.libraryOf(await store.loadBlocks(client, office), true),
     };
+  }).catch((err) => {
+    // Two first writes to a block the office never touched (two people
+    // pressing Approve at once) both see no row; the PRIMARY KEY refuses the
+    // second INSERT. That is the version conflict it is, never a 500.
+    if (err && err.code === '23505') return CONFLICT;
+    throw err;
   });
 
   if (outcome.kind === 'refused') return refuse(res, outcome.status, outcome.code, outcome.error);
@@ -197,6 +215,10 @@ router.post(
         },
       });
       return { kind: 'ok', library: store.libraryOf(await store.loadBlocks(client, office), true) };
+    }).catch((err) => {
+      // A random 12-hex key colliding with an existing one: a conflict, not a 500.
+      if (err && err.code === '23505') return CONFLICT;
+      throw err;
     });
 
     if (outcome.kind === 'refused') return refuse(res, outcome.status, outcome.code, outcome.error);
@@ -255,6 +277,14 @@ router.post(
     const input = parseBody(res, ConsultBlockApproveRequest, req.body);
     if (!input) return;
     return mutate(req, res, (block, row, actor) => {
+      if (block.attention) {
+        return {
+          kind: 'refused',
+          status: 400,
+          code: TC_CONSULT_ERROR.CONSULT_BLOCK_NEEDS_ATTENTION,
+          error: "This office's wording no longer passes the content rules. Edit it first, or use CareIN's wording.",
+        };
+      }
       // The approver approves what she was SHOWN: a different wording now
       // (another save, or a new CareIN release) is a conflict, never approved.
       if (input.contentHash !== block.contentHash) return CONFLICT;
@@ -262,6 +292,8 @@ router.post(
         baseVersion: input.baseVersion,
         next: {
           ...kept(block, row),
+          // The shown wording IS the stored one (hash matched): keep the row's
+          // own wording as stored, record the approval of exactly this hash.
           approval: { hash: block.contentHash, by: actor, at: new Date().toISOString() },
         },
       };

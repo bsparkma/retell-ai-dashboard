@@ -11,6 +11,7 @@
 import {
   CONSULT_BLOCK_KIND_MAX,
   CONSULT_BLOCK_KINDS,
+  consultBlockDisplayTitle,
   consultBlockFits,
   orderConsultBlockKeys,
   templateFill,
@@ -97,7 +98,9 @@ export function slotsFor(
   if (max === 1 && out.length === 1) return out;
   for (const k of lib.templates[caseType] ?? []) {
     const b = map.get(k);
-    if (!b || b.kind !== kind || b.disabled || seen.has(k) || !consultBlockFits(b, caseType)) continue;
+    // Disabled blocks, and office wording that needs attention (no wording to
+    // show), are not offered here; the library is where they are dealt with.
+    if (!b || b.kind !== kind || b.disabled || !b.content || seen.has(k) || !consultBlockFits(b, caseType)) continue;
     out.push({ block: b, on: false });
     seen.add(k);
     if (max === 1) return out;
@@ -175,7 +178,7 @@ export function blockTitles(keys: readonly string[], lib: TcConsultContentLibrar
   return keys.map((k) => {
     const b = map.get(k);
     if (!b) return "A block that no longer exists";
-    return b.content.kind === "if_we_wait" ? b.content.condition : b.content.title;
+    return consultBlockDisplayTitle(b);
   });
 }
 

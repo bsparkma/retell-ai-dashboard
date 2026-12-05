@@ -471,3 +471,149 @@ test('consult read drops a block that has since become unusable, and says which'
     await close();
   }
 });
+
+// ── review round 1 ──────────────────────────────────────────────────────────
+
+test('round 1: two first approvals of an untouched CareIN block at once — the primary-key violation is a 409, not a 500', async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const b = find(await library(baseUrl), 'intro_implant');
+    // The other approver's INSERT committed between our lock read (no row yet)
+    // and our INSERT: Postgres refuses ours with unique_violation.
+    let fired = false;
+    db.onQuery(/^INSERT INTO tc_consult_blocks /, () => {
+      if (fired) throw new Error('only once');
+      fired = true;
+      const err = new Error('duplicate key value violates unique constraint "tc_consult_blocks_pkey"');
+      err.code = '23505';
+      throw err;
+    });
+    const res = await api(baseUrl, 'POST', BLOCK('intro_implant', 'roland', '/approve'), { baseVersion: 0, contentHash: b.contentHash });
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(res.body.code, 'CONSULT_CONTENT_VERSION_CONFLICT');
+    assert.equal(auditRows(db).filter((r) => r.resource_type === 'tc_consult_block').length, 0, 'no audit for a refused write');
+  } finally {
+    await close();
+  }
+});
+
+test("round 1: office wording that fails today's rules is kept, flagged, not usable; approve refuses; disable → enable keeps it byte for byte", async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const stored = { kind: 'intro', title: 'Our old welcome', body: 'Find us at ourpractice.com today.' };
+    db.table('tc_consult_blocks').push({
+      office_id: 'roland',
+      block_key: 'intro_implant',
+      source: 'shipped',
+      kind: 'intro',
+      case_types: [],
+      own_content: stored,
+      disabled: false,
+      approved: true,
+      approved_hash: contract.consultBlockContentHash(stored),
+      approved_by: 'om@carein.ai',
+      approved_at: '2026-11-01T12:00:00.000Z',
+      version: 3,
+      created_at: new Date(),
+      created_by: 'om@carein.ai',
+      updated_at: new Date(),
+      updated_by: 'om@carein.ai',
+    });
+    const b = find(await library(baseUrl), 'intro_implant');
+    assert.equal(b.wording, 'office');
+    assert.equal(b.content, null);
+    assert.equal(b.usable, false);
+    assert.match(b.attention.problem, /web address/);
+    assert.deepEqual(b.attention.stored, stored);
+
+    const approve = await api(baseUrl, 'POST', BLOCK('intro_implant', 'roland', '/approve'), { baseVersion: 3, contentHash: '0'.repeat(64) });
+    assert.equal(approve.status, 400);
+    assert.equal(approve.body.code, 'CONSULT_BLOCK_NEEDS_ATTENTION');
+
+    const off = await api(baseUrl, 'PUT', BLOCK('intro_implant', 'roland', '/disabled'), { baseVersion: 3, disabled: true });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    const on = await api(baseUrl, 'PUT', BLOCK('intro_implant', 'roland', '/disabled'), { baseVersion: 4, disabled: false });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    const row = db.table('tc_consult_blocks').find((r) => r.block_key === 'intro_implant');
+    const decoded = typeof row.own_content === 'string' ? JSON.parse(row.own_content) : row.own_content;
+    assert.deepEqual(decoded, stored, 'the stored wording is untouched');
+    assert.equal(row.approved_hash, contract.consultBlockContentHash(stored), 'the stored approval is untouched');
+    assert.equal(row.version, 5);
+    assert.deepEqual(find(on.body.library, 'intro_implant').attention.stored, stored);
+
+    // A consult cannot use it.
+    const caseId = await makeCase(baseUrl, 'roland');
+    const save = await api(baseUrl, 'PUT', `/api/tc/cases/${caseId}/consult?office=roland`, {
+      ...doc({ caseType: 'implant', blocks: ['intro_implant'] }),
+      baseVersion: 0,
+    });
+    assert.equal(save.body.code, 'CONSULT_BLOCK_NOT_APPROVED');
+
+    // Only an explicit Edit fixes it (and approves the fixed wording).
+    const fixed = await api(baseUrl, 'PUT', BLOCK('intro_implant', 'roland'), {
+      baseVersion: 5,
+      content: { ...stored, body: 'We are glad you came in.' },
+    });
+    assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+    const f = find(fixed.body.library, 'intro_implant');
+    assert.equal(f.attention, null);
+    assert.equal(f.usable, true);
+  } finally {
+    await close();
+  }
+});
+
+test("round 1: a custom block whose stored wording fails today's rules is listed and flagged, not dropped; Use CareIN's wording is refused for it", async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const stored = { kind: 'intro', title: 'Custom hello', body: 'Bad ‮ text.' };
+    db.table('tc_consult_blocks').push({
+      office_id: 'roland',
+      block_key: 'custom_dddddddddddd',
+      source: 'custom',
+      kind: 'intro',
+      case_types: ['implant'],
+      own_content: stored,
+      disabled: false,
+      approved: false,
+      approved_hash: null,
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: new Date(),
+      created_by: 'om@carein.ai',
+      updated_at: new Date(),
+      updated_by: 'om@carein.ai',
+    });
+    const b = find(await library(baseUrl), 'custom_dddddddddddd');
+    assert.match(b.attention.problem, /control/);
+    assert.deepEqual(b.caseTypes, ['implant']);
+    const reset = await api(baseUrl, 'POST', BLOCK('custom_dddddddddddd', 'roland', '/reset'), { baseVersion: 1 });
+    assert.equal(reset.body.code, 'CONSULT_BLOCK_NOT_SHIPPED');
+  } finally {
+    await close();
+  }
+});
+
+test('round 1: the save request refuses duplicate case types; a video link is stored exactly as its parsed href', async () => {
+  const { baseUrl, db, close } = await bootTcApp();
+  try {
+    const add = await api(baseUrl, 'POST', '/api/tc/consult-content/blocks?office=roland', { content: CUSTOM_WAIT, caseTypes: ['implant'] });
+    const dup = await api(baseUrl, 'PUT', BLOCK(add.body.key, 'roland'), { baseVersion: 1, content: CUSTOM_WAIT, caseTypes: ['implant', 'implant'] });
+    assert.equal(dup.status, 400);
+    assert.equal(dup.body.code, 'VALIDATION_FAILED');
+
+    const edu = { ...contract.shippedConsultBlock('edu_implant').content, videoUrl: 'https://www.youtube.com/watch?v=abc' };
+    const saved = await api(baseUrl, 'PUT', BLOCK('edu_implant', 'roland'), { baseVersion: 0, content: edu });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const row = db.table('tc_consult_blocks').find((r) => r.block_key === 'edu_implant');
+    const stored = typeof row.own_content === 'string' ? JSON.parse(row.own_content) : row.own_content;
+    assert.equal(stored.videoUrl, new URL(edu.videoUrl).href);
+    for (const bad of ['https://youtu.be:8443/x', 'https://youtu.be/x\n', 'https://evil.example\\@youtu.be/x', 'https://youtu.be/<script>']) {
+      const res = await api(baseUrl, 'PUT', BLOCK('edu_implant', 'roland'), { baseVersion: 1, content: { ...edu, videoUrl: bad } });
+      assert.equal(res.body.code, 'VALIDATION_FAILED', bad);
+    }
+  } finally {
+    await close();
+  }
+});

@@ -192,6 +192,7 @@ async function lockRow(client, office, key) {
 
 module.exports = {
   STATEMENTS,
+  decodeJson,
   COLS,
   decodeRow,
   loadRows,

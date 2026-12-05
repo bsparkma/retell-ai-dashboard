@@ -1048,6 +1048,7 @@ export const TC_CONSULT_ERROR_CODES = [
   "CONSULT_BLOCK_NOT_SHIPPED", // 400 — "Use CareIN's wording" on the office's own block
   "CONSULT_BLOCK_NOT_CUSTOM", // 400 — case types sent for one of CareIN's blocks
   "CONSULT_CUSTOM_BLOCK_CAP", // 409 — the office already has CONSULT_CUSTOM_BLOCKS_MAX blocks of its own
+  "CONSULT_BLOCK_NEEDS_ATTENTION", // 400 — "Approve as written" on office wording that fails today's rules: fix it first
 ] as const;
 export type TcConsultErrorCode = (typeof TC_CONSULT_ERROR_CODES)[number];
 
@@ -1067,4 +1068,5 @@ export const TC_CONSULT_ERROR: { readonly [K in TcConsultErrorCode]: K } = {
   CONSULT_BLOCK_NOT_SHIPPED: "CONSULT_BLOCK_NOT_SHIPPED",
   CONSULT_BLOCK_NOT_CUSTOM: "CONSULT_BLOCK_NOT_CUSTOM",
   CONSULT_CUSTOM_BLOCK_CAP: "CONSULT_CUSTOM_BLOCK_CAP",
+  CONSULT_BLOCK_NEEDS_ATTENTION: "CONSULT_BLOCK_NEEDS_ATTENTION",
 };

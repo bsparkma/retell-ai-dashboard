@@ -15343,9 +15343,11 @@ __export(contract_entry_exports, {
   communicationToRow: () => communicationToRow,
   composePrintDocument: () => composePrintDocument,
   consultBlockContentHash: () => consultBlockContentHash,
+  consultBlockDisplayTitle: () => consultBlockDisplayTitle,
   consultBlockFits: () => consultBlockFits,
   consultBlockTitle: () => consultBlockTitle,
   consultBlocksNeedingApproval: () => consultBlocksNeedingApproval,
+  consultEditableFromStored: () => consultEditableFromStored,
   contrastOnWhite: () => contrastOnWhite,
   defaultConsultDocument: () => defaultConsultDocument,
   defaultNextTouchDate: () => defaultNextTouchDate,
@@ -15373,6 +15375,7 @@ __export(contract_entry_exports, {
   isHttpsLink: () => isHttpsLink,
   isLibrarySequenceTrack: () => isLibrarySequenceTrack,
   isNotesRevisionDetail: () => isNotesRevisionDetail,
+  isOneSentence: () => isOneSentence,
   isOpenCaseStatus: () => isOpenCaseStatus,
   isPrimaryTooth: () => isPrimaryTooth,
   isPrintTemplateType: () => isPrintTemplateType,
@@ -15890,10 +15893,10 @@ var CONSULT_CUSTOM_BLOCKS_MAX = 30;
 var CONSULT_VIDEO_HOSTS = ["youtube.com", "www.youtube.com", "youtu.be", "vimeo.com", "player.vimeo.com"];
 var CONSULT_BLOCK_KEY_PATTERN = /^[a-z][a-z0-9_]{2,47}$/;
 var ConsultBlockKey = import_zod5.z.string().regex(CONSULT_BLOCK_KEY_PATTERN, "Not a block key");
-var WEB_ADDRESS = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|edu|gov|io|us|co|info|biz|me|ly|app|health|dental|dentist|care)\b/i;
+var WEB_ADDRESS = /:\/\/|www\.|[a-z0-9-]+\.[a-z]{2,}(?=[/\s:?#,;.!)]|$)/i;
 var MARKDOWN_LINE = /(^|\n)[ \t]*(#{1,6}[ \t]|[-*+][ \t]|>|\d+[.)][ \t]|```)/;
 var MARKDOWN_INLINE = /\*\*|__|~~|`|\[[^\]\n]*\]\([^)\n]*\)/;
-var CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
+var CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200D\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/;
 function plainTextProblem(text) {
   if (CONTROL.test(text)) return "Remove the hidden control characters";
   if (/[<>]/.test(text)) return "Plain text only: remove the < and > characters";
@@ -15929,12 +15932,20 @@ var Body = import_zod5.z.string().max(CONSULT_BLOCK_BODY_MAX, `Wording: up to ${
 function paragraphsOf(body) {
   return body.split(/\n[ \t]*\n/).map((p) => p.trim()).filter((p) => p !== "");
 }
+var ABBREVIATIONS = /\b(?:Dr|Mr|Mrs|Ms|vs)\.|\b(?:e\.g|i\.e)\./gi;
+function isOneSentence(raw) {
+  const s = raw.trim().replace(ABBREVIATIONS, (m) => m.replace(/\./g, ""));
+  return /^[^.!?]*[^.!?\s][.!?]$/.test(s);
+}
 var OneSentence = oneLine(CONSULT_WAIT_STAGE_SENTENCE_MAX, "Sentence").refine(
-  (s) => /^[^.!?]*[^.!?\s][.!?]$/.test(s.trim()),
+  isOneSentence,
   "Sentence: write one plain sentence ending with a full stop"
 );
 function videoUrlProblem(raw) {
   if (raw.length > CONSULT_VIDEO_URL_MAX) return `Video link: up to ${CONSULT_VIDEO_URL_MAX} characters`;
+  if (/[\s\\<>]/.test(raw) || CONTROL.test(raw)) {
+    return "Video link: remove spaces, line breaks, backslashes and angle brackets";
+  }
   let url;
   try {
     url = new URL(raw);
@@ -15943,9 +15954,11 @@ function videoUrlProblem(raw) {
   }
   if (url.protocol !== "https:") return "Video link: must start with https://";
   if (url.username !== "" || url.password !== "") return "Video link: must not carry a login";
-  if (!CONSULT_VIDEO_HOSTS.includes(url.hostname.toLowerCase())) {
+  if (url.port !== "") return "Video link: must not name a port";
+  if (!CONSULT_VIDEO_HOSTS.includes(url.hostname)) {
     return "Video link: YouTube or Vimeo only";
   }
+  if (url.href !== raw) return "Video link: paste the link exactly as the browser shows it";
   return null;
 }
 var VideoUrl = import_zod5.z.string().superRefine((s, ctx) => {
@@ -16330,10 +16343,24 @@ var TcConsultBlock = import_zod5.z.object({
   source: import_zod5.z.enum(["careIn", "custom"]),
   /** Whose wording `content` is. */
   wording: import_zod5.z.enum(["careIn", "office"]),
-  caseTypes: import_zod5.z.array(ConsultCaseType).min(1),
-  content: ConsultBlockContent,
-  /** consultBlockContentHash(content): what "Approve as written" approves. */
-  contentHash: import_zod5.z.string().regex(/^[0-9a-f]{64}$/),
+  /** Empty only for an office block whose stored case types need attention. */
+  caseTypes: import_zod5.z.array(ConsultCaseType),
+  /** The wording; null only while `attention` is set (the stored wording fails today's rules). */
+  content: ConsultBlockContent.nullable(),
+  /** consultBlockContentHash(content): what "Approve as written" approves. Null with `content`. */
+  contentHash: import_zod5.z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  /**
+   * "This office's wording needs attention": the office's STORED wording no
+   * longer passes today's rules. It is never discarded or replaced: it stays
+   * in the row, untouched by approve / disable / enable, and the block is
+   * not usable until someone fixes it (Edit) or chooses CareIN's wording.
+   */
+  attention: import_zod5.z.object({
+    /** The rule that fails, in plain words. */
+    problem: import_zod5.z.string().max(300),
+    /** The stored wording as it is (the office's own patient education text). */
+    stored: import_zod5.z.unknown()
+  }).strict().nullable(),
   approval: ConsultApprovalState,
   approvedBy: import_zod5.z.string().max(320).nullable(),
   approvedAt: import_zod5.z.string().datetime({ offset: true }).nullable(),
@@ -16357,8 +16384,9 @@ var TcConsultContentLibrary = import_zod5.z.object({
 }).strict();
 function storedContent(raw, kind) {
   const parsed = ConsultBlockContent.safeParse(raw);
-  if (!parsed.success || parsed.data.kind !== kind) return null;
-  return parsed.data;
+  if (!parsed.success) return { ok: false, problem: parsed.error.issues[0]?.message ?? "The wording does not pass the content rules" };
+  if (parsed.data.kind !== kind) return { ok: false, problem: "The wording is a different kind of block" };
+  return { ok: true, content: parsed.data };
 }
 function approvalOf(row2, hash) {
   if (!row2 || !row2.approved) return "not_approved";
@@ -16367,42 +16395,106 @@ function approvalOf(row2, hash) {
 function effectiveConsultLibrary(rows) {
   const byKey = new Map(rows.map((r) => [r.blockKey, r]));
   const out = [];
-  const merge = (key, source, caseTypes, content, wording, row2) => {
-    const contentHash = consultBlockContentHash(content);
-    const approval = approvalOf(row2, contentHash);
+  const merge = (key, kind, source, caseTypes, wording, row2, parsed) => {
     const disabled = row2 ? row2.disabled : false;
-    out.push({
+    const common = {
       key,
-      kind: content.kind,
+      kind,
       source,
       wording,
       caseTypes: [...caseTypes],
-      content,
-      contentHash,
-      approval,
-      approvedBy: approval === "not_approved" ? null : row2?.approvedBy ?? null,
-      approvedAt: approval === "not_approved" ? null : row2?.approvedAt ?? null,
       disabled,
-      usable: approval === "approved" && !disabled,
       version: row2 ? row2.version : 0,
       updatedBy: row2 ? row2.updatedBy : null,
       updatedAt: row2 ? row2.updatedAt : null
+    };
+    if (!parsed.ok) {
+      out.push({
+        ...common,
+        content: null,
+        contentHash: null,
+        attention: { problem: parsed.problem, stored: row2 ? row2.ownContent : null },
+        approval: "not_approved",
+        approvedBy: null,
+        approvedAt: null,
+        usable: false
+      });
+      return;
+    }
+    const contentHash = consultBlockContentHash(parsed.content);
+    const approval = approvalOf(row2, contentHash);
+    out.push({
+      ...common,
+      content: parsed.content,
+      contentHash,
+      attention: null,
+      approval,
+      approvedBy: approval === "not_approved" ? null : row2?.approvedBy ?? null,
+      approvedAt: approval === "not_approved" ? null : row2?.approvedAt ?? null,
+      usable: approval === "approved" && !disabled
     });
   };
   for (const shipped of SHIPPED_CONSULT_BLOCKS) {
-    const row2 = byKey.get(shipped.key);
-    const own = row2 && row2.source === "shipped" && row2.ownContent != null ? storedContent(row2.ownContent, shipped.content.kind) : null;
-    merge(shipped.key, "careIn", shipped.caseTypes, own ?? shipped.content, own ? "office" : "careIn", row2?.source === "shipped" ? row2 : void 0);
+    const raw = byKey.get(shipped.key);
+    const row2 = raw && raw.source === "shipped" ? raw : void 0;
+    const kind = shipped.content.kind;
+    if (row2 && row2.ownContent != null) {
+      merge(shipped.key, kind, "careIn", shipped.caseTypes, "office", row2, storedContent(row2.ownContent, kind));
+    } else {
+      merge(shipped.key, kind, "careIn", shipped.caseTypes, "careIn", row2, { ok: true, content: shipped.content });
+    }
   }
   const customs = rows.filter((r) => r.source === "custom" && !SHIPPED_BY_KEY.has(r.blockKey)).slice().sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || a.blockKey.localeCompare(b.blockKey));
   for (const row2 of customs) {
-    const content = storedContent(row2.ownContent, row2.kind);
-    const caseTypes = import_zod5.z.array(ConsultCaseType).min(1).safeParse(row2.caseTypes);
-    if (!content || !caseTypes.success) continue;
-    merge(row2.blockKey, "custom", caseTypes.data, content, "office", row2);
+    const kind = ConsultBlockKind.safeParse(row2.kind);
+    if (!kind.success) continue;
+    const validTypes = row2.caseTypes.filter((t) => CONSULT_CASE_TYPES.includes(t));
+    const parsed = storedContent(row2.ownContent, kind.data);
+    const typesOk = validTypes.length > 0 && validTypes.length === row2.caseTypes.length;
+    merge(
+      row2.blockKey,
+      kind.data,
+      "custom",
+      validTypes,
+      "office",
+      row2,
+      parsed.ok && !typesOk ? { ok: false, problem: "The case types need attention" } : parsed
+    );
   }
   const kindOrder = (k) => CONSULT_BLOCK_KINDS.indexOf(k);
   return out.map((b, i) => ({ b, i })).sort((x, y) => kindOrder(x.b.kind) - kindOrder(y.b.kind) || x.i - y.i).map(({ b }) => b);
+}
+function consultBlockDisplayTitle(b) {
+  if (b.content) return consultBlockTitle(b.content);
+  const stored = b.attention?.stored;
+  if (stored && typeof stored === "object") {
+    const o = stored;
+    for (const f of ["title", "condition"]) {
+      const v = o[f];
+      if (typeof v === "string" && v.trim() !== "") return v.slice(0, CONSULT_BLOCK_TITLE_MAX);
+    }
+  }
+  return b.key;
+}
+function consultEditableFromStored(kind, stored) {
+  const o = stored && typeof stored === "object" ? stored : {};
+  const str2 = (v) => typeof v === "string" ? v : "";
+  switch (kind) {
+    case "intro":
+    case "next_steps":
+      return { kind, title: str2(o.title), body: str2(o.body) };
+    case "education":
+      return { kind, title: str2(o.title), body: str2(o.body), videoUrl: typeof o.videoUrl === "string" ? o.videoUrl : null };
+    case "if_we_wait": {
+      const raw = Array.isArray(o.stages) ? o.stages : [];
+      const stages = raw.slice(0, CONSULT_WAIT_STAGES_MAX).map((x) => {
+        const st = x && typeof x === "object" ? x : {};
+        return { label: str2(st.label), sentence: str2(st.sentence) };
+      });
+      while (stages.length < CONSULT_WAIT_STAGES_MIN) stages.push({ label: "", sentence: "" });
+      return { kind, condition: str2(o.condition), stages };
+    }
+  }
 }
 function consultBlocksNeedingApproval(blocks) {
   return blocks.filter((b) => !b.disabled && b.approval !== "approved").length;
@@ -16440,7 +16532,7 @@ var ConsultBlockSaveRequest = import_zod5.z.object({
   baseVersion: import_zod5.z.number().int().min(0),
   content: ConsultBlockContent,
   /** The office's own blocks only: which case types it fits. */
-  caseTypes: import_zod5.z.array(ConsultCaseType).min(1).max(CONSULT_CASE_TYPES.length).optional()
+  caseTypes: import_zod5.z.array(ConsultCaseType).min(1, "Pick at least one case type").max(CONSULT_CASE_TYPES.length).refine((l) => new Set(l).size === l.length, "A case type is listed twice").optional()
 }).strict();
 var ConsultBlockResetRequest = import_zod5.z.object({ baseVersion: import_zod5.z.number().int().min(0) }).strict();
 var ConsultBlockDisableRequest = import_zod5.z.object({ baseVersion: import_zod5.z.number().int().min(0), disabled: import_zod5.z.boolean() }).strict();
@@ -17178,8 +17270,10 @@ var TC_CONSULT_ERROR_CODES = [
   // 400 — "Use CareIN's wording" on the office's own block
   "CONSULT_BLOCK_NOT_CUSTOM",
   // 400 — case types sent for one of CareIN's blocks
-  "CONSULT_CUSTOM_BLOCK_CAP"
+  "CONSULT_CUSTOM_BLOCK_CAP",
   // 409 — the office already has CONSULT_CUSTOM_BLOCKS_MAX blocks of its own
+  "CONSULT_BLOCK_NEEDS_ATTENTION"
+  // 400 — "Approve as written" on office wording that fails today's rules: fix it first
 ];
 var TC_CONSULT_ERROR = {
   CONSULT_VERSION_CONFLICT: "CONSULT_VERSION_CONFLICT",
@@ -17195,7 +17289,8 @@ var TC_CONSULT_ERROR = {
   CONSULT_BLOCK_KIND_MISMATCH: "CONSULT_BLOCK_KIND_MISMATCH",
   CONSULT_BLOCK_NOT_SHIPPED: "CONSULT_BLOCK_NOT_SHIPPED",
   CONSULT_BLOCK_NOT_CUSTOM: "CONSULT_BLOCK_NOT_CUSTOM",
-  CONSULT_CUSTOM_BLOCK_CAP: "CONSULT_CUSTOM_BLOCK_CAP"
+  CONSULT_CUSTOM_BLOCK_CAP: "CONSULT_CUSTOM_BLOCK_CAP",
+  CONSULT_BLOCK_NEEDS_ATTENTION: "CONSULT_BLOCK_NEEDS_ATTENTION"
 };
 
 // shared/tc/rows.ts
@@ -23130,9 +23225,11 @@ function odToothText(tooth) {
   communicationToRow,
   composePrintDocument,
   consultBlockContentHash,
+  consultBlockDisplayTitle,
   consultBlockFits,
   consultBlockTitle,
   consultBlocksNeedingApproval,
+  consultEditableFromStored,
   contrastOnWhite,
   defaultConsultDocument,
   defaultNextTouchDate,
@@ -23160,6 +23257,7 @@ function odToothText(tooth) {
   isHttpsLink,
   isLibrarySequenceTrack,
   isNotesRevisionDetail,
+  isOneSentence,
   isOpenCaseStatus,
   isPrimaryTooth,
   isPrintTemplateType,

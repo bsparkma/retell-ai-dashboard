@@ -115,13 +115,22 @@ export type ConsultBlockKey = z.infer<typeof ConsultBlockKey>;
 
 // ── Plain text rules ────────────────────────────────────────────────────────
 
-const WEB_ADDRESS =
-  /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|edu|gov|io|us|co|info|biz|me|ly|app|health|dental|dentist|care)\b/i;
+/**
+ * A web address, without enumerating endings: any scheme (`://`), `www.`, or
+ * a bare domain — a word, a dot, then 2+ letters, with NO space after the dot
+ * and followed by a path, a space, punctuation or the end ("yt.be/x",
+ * "ourpractice.com today"). Ordinary prose keeps a space after a full stop,
+ * so "Dr. Smith" and "the end." are fine; "e.g." has one letter after a dot.
+ */
+const WEB_ADDRESS = /:\/\/|www\.|[a-z0-9-]+\.[a-z]{2,}(?=[/\s:?#,;.!)]|$)/i;
 const MARKDOWN_LINE = /(^|\n)[ \t]*(#{1,6}[ \t]|[-*+][ \t]|>|\d+[.)][ \t]|```)/;
 const MARKDOWN_INLINE = /\*\*|__|~~|`|\[[^\]\n]*\]\([^)\n]*\)/;
-// Every control character except a newline (and the tab, which reads as a space).
+// Every C0 control except a newline (and the tab, which reads as a space),
+// DEL and the C1 controls; bidi embedding/override/isolate controls (which can
+// make text read differently from how it is stored); zero-width characters;
+// and the Unicode line/paragraph separators.
 // eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200D\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/;
 
 /**
  * Why `text` is not plain text, or null when it is. Patient-facing wording is
@@ -178,15 +187,41 @@ export function paragraphsOf(body: string): string[] {
     .filter((p) => p !== "");
 }
 
-/** ONE sentence: a single closing . ! or ? at the end, and none before it. */
+/** Abbreviations whose full stop does not end a sentence. */
+const ABBREVIATIONS = /\b(?:Dr|Mr|Mrs|Ms|vs)\.|\b(?:e\.g|i\.e)\./gi;
+
+/**
+ * ONE sentence: exactly one closing . ! or ? and it is at the end. A full stop
+ * in a common abbreviation (Dr., Mr., Mrs., Ms., vs., e.g., i.e.) does not
+ * count, so "Dr. Smith can help." is one sentence.
+ */
+export function isOneSentence(raw: string): boolean {
+  const s = raw.trim().replace(ABBREVIATIONS, (m) => m.replace(/\./g, ""));
+  return /^[^.!?]*[^.!?\s][.!?]$/.test(s);
+}
+
 const OneSentence = oneLine(CONSULT_WAIT_STAGE_SENTENCE_MAX, "Sentence").refine(
-  (s) => /^[^.!?]*[^.!?\s][.!?]$/.test(s.trim()),
+  isOneSentence,
   "Sentence: write one plain sentence ending with a full stop",
 );
 
-/** Why a video link is refused, or null. https, one of CONSULT_VIDEO_HOSTS, no login part. */
+/**
+ * Why a video link is refused, or null. The next slice renders this link, so
+ * the rule is strict and lives here, in the one schema the server enforces:
+ *   - no whitespace, control character, backslash or angle bracket anywhere
+ *     in the raw string (refused BEFORE parsing — URL parsing would quietly
+ *     strip a tab or newline and turn a backslash into a slash);
+ *   - parses as a URL; https only; host exactly one of CONSULT_VIDEO_HOSTS
+ *     (no look-alikes, no trailing dot); no port; no login part;
+ *   - the raw string IS the parsed `href`. Anything URL parsing would rewrite
+ *     (a default port, a case change, a percent-encoding) is refused, so what
+ *     is stored is exactly the parsed href.
+ */
 export function videoUrlProblem(raw: string): string | null {
   if (raw.length > CONSULT_VIDEO_URL_MAX) return `Video link: up to ${CONSULT_VIDEO_URL_MAX} characters`;
+  if (/[\s\\<>]/.test(raw) || CONTROL.test(raw)) {
+    return "Video link: remove spaces, line breaks, backslashes and angle brackets";
+  }
   let url: URL;
   try {
     url = new URL(raw);
@@ -195,9 +230,11 @@ export function videoUrlProblem(raw: string): string | null {
   }
   if (url.protocol !== "https:") return "Video link: must start with https://";
   if (url.username !== "" || url.password !== "") return "Video link: must not carry a login";
-  if (!(CONSULT_VIDEO_HOSTS as readonly string[]).includes(url.hostname.toLowerCase())) {
+  if (url.port !== "") return "Video link: must not name a port";
+  if (!(CONSULT_VIDEO_HOSTS as readonly string[]).includes(url.hostname)) {
     return "Video link: YouTube or Vimeo only";
   }
+  if (url.href !== raw) return "Video link: paste the link exactly as the browser shows it";
   return null;
 }
 
@@ -609,10 +646,27 @@ export const TcConsultBlock = z
     source: z.enum(["careIn", "custom"]),
     /** Whose wording `content` is. */
     wording: z.enum(["careIn", "office"]),
-    caseTypes: z.array(ConsultCaseType).min(1),
-    content: ConsultBlockContent,
-    /** consultBlockContentHash(content): what "Approve as written" approves. */
-    contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+    /** Empty only for an office block whose stored case types need attention. */
+    caseTypes: z.array(ConsultCaseType),
+    /** The wording; null only while `attention` is set (the stored wording fails today's rules). */
+    content: ConsultBlockContent.nullable(),
+    /** consultBlockContentHash(content): what "Approve as written" approves. Null with `content`. */
+    contentHash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+    /**
+     * "This office's wording needs attention": the office's STORED wording no
+     * longer passes today's rules. It is never discarded or replaced: it stays
+     * in the row, untouched by approve / disable / enable, and the block is
+     * not usable until someone fixes it (Edit) or chooses CareIN's wording.
+     */
+    attention: z
+      .object({
+        /** The rule that fails, in plain words. */
+        problem: z.string().max(300),
+        /** The stored wording as it is (the office's own patient education text). */
+        stored: z.unknown(),
+      })
+      .strict()
+      .nullable(),
     approval: ConsultApprovalState,
     approvedBy: z.string().max(320).nullable(),
     approvedAt: z.string().datetime({ offset: true }).nullable(),
@@ -660,11 +714,12 @@ export interface ConsultBlockRow {
   createdAt: string | null;
 }
 
-/** Parse stored wording; a row that fails today's rules reads as no wording (fail closed). */
-function storedContent(raw: unknown, kind: string): ConsultBlockContent | null {
+/** Parse stored wording: the content, or the rule it fails. */
+function storedContent(raw: unknown, kind: string): { ok: true; content: ConsultBlockContent } | { ok: false; problem: string } {
   const parsed = ConsultBlockContent.safeParse(raw);
-  if (!parsed.success || parsed.data.kind !== kind) return null;
-  return parsed.data;
+  if (!parsed.success) return { ok: false, problem: parsed.error.issues[0]?.message ?? "The wording does not pass the content rules" };
+  if (parsed.data.kind !== kind) return { ok: false, problem: "The wording is a different kind of block" };
+  return { ok: true, content: parsed.data };
 }
 
 function approvalOf(row: ConsultBlockRow | undefined, hash: string): ConsultApprovalState {
@@ -681,9 +736,10 @@ function approvalOf(row: ConsultBlockRow | undefined, hash: string): ConsultAppr
  *   - A shipped block with a row: the office's own wording if it saved one,
  *     else CareIN's; approved only while the stored approval hash equals the
  *     hash of that wording NOW (a changed CareIN wording reads "outdated").
- *   - A stored wording that no longer passes the content rules is ignored:
- *     a shipped block falls back to CareIN's wording (unapproved, since the
- *     hash differs), and a custom one is left out of the library entirely.
+ *   - A stored office wording that no longer passes today's rules is NEVER
+ *     discarded or swapped for CareIN's: the block is listed with `attention`
+ *     (the failing rule and the stored wording), no `content`, not usable.
+ *     Only Edit (fixing it) or "Use CareIN's wording" changes it.
  *   - A row for a key CareIN no longer ships is left out.
  */
 export function effectiveConsultLibrary(rows: readonly ConsultBlockRow[]): TcConsultBlock[] {
@@ -691,48 +747,81 @@ export function effectiveConsultLibrary(rows: readonly ConsultBlockRow[]): TcCon
   const out: TcConsultBlock[] = [];
   const merge = (
     key: string,
+    kind: ConsultBlockKind,
     source: "careIn" | "custom",
     caseTypes: readonly ConsultCaseType[],
-    content: ConsultBlockContent,
     wording: "careIn" | "office",
     row: ConsultBlockRow | undefined,
+    parsed: { ok: true; content: ConsultBlockContent } | { ok: false; problem: string },
   ) => {
-    const contentHash = consultBlockContentHash(content);
-    const approval = approvalOf(row, contentHash);
     const disabled = row ? row.disabled : false;
-    out.push({
+    const common = {
       key,
-      kind: content.kind,
+      kind,
       source,
       wording,
       caseTypes: [...caseTypes],
-      content,
-      contentHash,
-      approval,
-      approvedBy: approval === "not_approved" ? null : (row?.approvedBy ?? null),
-      approvedAt: approval === "not_approved" ? null : (row?.approvedAt ?? null),
       disabled,
-      usable: approval === "approved" && !disabled,
       version: row ? row.version : 0,
       updatedBy: row ? row.updatedBy : null,
       updatedAt: row ? row.updatedAt : null,
+    };
+    if (!parsed.ok) {
+      out.push({
+        ...common,
+        content: null,
+        contentHash: null,
+        attention: { problem: parsed.problem, stored: row ? row.ownContent : null },
+        approval: "not_approved",
+        approvedBy: null,
+        approvedAt: null,
+        usable: false,
+      });
+      return;
+    }
+    const contentHash = consultBlockContentHash(parsed.content);
+    const approval = approvalOf(row, contentHash);
+    out.push({
+      ...common,
+      content: parsed.content,
+      contentHash,
+      attention: null,
+      approval,
+      approvedBy: approval === "not_approved" ? null : (row?.approvedBy ?? null),
+      approvedAt: approval === "not_approved" ? null : (row?.approvedAt ?? null),
+      usable: approval === "approved" && !disabled,
     });
   };
 
   for (const shipped of SHIPPED_CONSULT_BLOCKS) {
-    const row = byKey.get(shipped.key);
-    const own = row && row.source === "shipped" && row.ownContent != null ? storedContent(row.ownContent, shipped.content.kind) : null;
-    merge(shipped.key, "careIn", shipped.caseTypes, own ?? shipped.content, own ? "office" : "careIn", row?.source === "shipped" ? row : undefined);
+    const raw = byKey.get(shipped.key);
+    const row = raw && raw.source === "shipped" ? raw : undefined;
+    const kind = shipped.content.kind;
+    if (row && row.ownContent != null) {
+      merge(shipped.key, kind, "careIn", shipped.caseTypes, "office", row, storedContent(row.ownContent, kind));
+    } else {
+      merge(shipped.key, kind, "careIn", shipped.caseTypes, "careIn", row, { ok: true, content: shipped.content });
+    }
   }
   const customs = rows
     .filter((r) => r.source === "custom" && !SHIPPED_BY_KEY.has(r.blockKey))
     .slice()
     .sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || a.blockKey.localeCompare(b.blockKey));
   for (const row of customs) {
-    const content = storedContent(row.ownContent, row.kind);
-    const caseTypes = z.array(ConsultCaseType).min(1).safeParse(row.caseTypes);
-    if (!content || !caseTypes.success) continue;
-    merge(row.blockKey, "custom", caseTypes.data, content, "office", row);
+    const kind = ConsultBlockKind.safeParse(row.kind);
+    if (!kind.success) continue; // the kind CHECK makes this unreachable
+    const validTypes = row.caseTypes.filter((t): t is ConsultCaseType => (CONSULT_CASE_TYPES as readonly string[]).includes(t));
+    const parsed = storedContent(row.ownContent, kind.data);
+    const typesOk = validTypes.length > 0 && validTypes.length === row.caseTypes.length;
+    merge(
+      row.blockKey,
+      kind.data,
+      "custom",
+      validTypes,
+      "office",
+      row,
+      parsed.ok && !typesOk ? { ok: false, problem: "The case types need attention" } : parsed,
+    );
   }
   const kindOrder = (k: ConsultBlockKind) => CONSULT_BLOCK_KINDS.indexOf(k);
   // Stable: within a kind, CareIN's in shipped order, then the office's own.
@@ -740,6 +829,46 @@ export function effectiveConsultLibrary(rows: readonly ConsultBlockRow[]): TcCon
     .map((b, i) => ({ b, i }))
     .sort((x, y) => kindOrder(x.b.kind) - kindOrder(y.b.kind) || x.i - y.i)
     .map(({ b }) => b);
+}
+
+/** A block's title for lists: its wording's title, else the stored title of wording that needs attention, else its key. */
+export function consultBlockDisplayTitle(b: Pick<TcConsultBlock, "key" | "content" | "attention">): string {
+  if (b.content) return consultBlockTitle(b.content);
+  const stored = b.attention?.stored;
+  if (stored && typeof stored === "object") {
+    const o = stored as Record<string, unknown>;
+    for (const f of ["title", "condition"]) {
+      const v = o[f];
+      if (typeof v === "string" && v.trim() !== "") return v.slice(0, CONSULT_BLOCK_TITLE_MAX);
+    }
+  }
+  return b.key;
+}
+
+/**
+ * Wording that needs attention, as an editable starting point of `kind`: every
+ * string field the stored wording has, the rest empty. For the editor only —
+ * it is saved only once it passes the rules.
+ */
+export function consultEditableFromStored(kind: ConsultBlockKind, stored: unknown): ConsultBlockContent {
+  const o = stored && typeof stored === "object" ? (stored as Record<string, unknown>) : {};
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  switch (kind) {
+    case "intro":
+    case "next_steps":
+      return { kind, title: str(o.title), body: str(o.body) };
+    case "education":
+      return { kind, title: str(o.title), body: str(o.body), videoUrl: typeof o.videoUrl === "string" ? o.videoUrl : null };
+    case "if_we_wait": {
+      const raw = Array.isArray(o.stages) ? o.stages : [];
+      const stages = raw.slice(0, CONSULT_WAIT_STAGES_MAX).map((x: unknown) => {
+        const st = x && typeof x === "object" ? (x as Record<string, unknown>) : {};
+        return { label: str(st.label), sentence: str(st.sentence) };
+      });
+      while (stages.length < CONSULT_WAIT_STAGES_MIN) stages.push({ label: "", sentence: "" });
+      return { kind, condition: str(o.condition), stages };
+    }
+  }
 }
 
 /** How many blocks still need an approval (not disabled, not approved). */
@@ -809,7 +938,12 @@ export const ConsultBlockSaveRequest = z
     baseVersion: z.number().int().min(0),
     content: ConsultBlockContent,
     /** The office's own blocks only: which case types it fits. */
-    caseTypes: z.array(ConsultCaseType).min(1).max(CONSULT_CASE_TYPES.length).optional(),
+    caseTypes: z
+      .array(ConsultCaseType)
+      .min(1, "Pick at least one case type")
+      .max(CONSULT_CASE_TYPES.length)
+      .refine((l) => new Set(l).size === l.length, "A case type is listed twice")
+      .optional(),
   })
   .strict();
 export type ConsultBlockSaveRequest = z.infer<typeof ConsultBlockSaveRequest>;
