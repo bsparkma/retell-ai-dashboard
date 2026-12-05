@@ -88,9 +88,12 @@ const PHOTO = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49,
 
 /**
  * @param {{ env?: Record<string, string|undefined>, modules?: string[], acsStatus?: string, now?: () => Date,
- *           pageLimits?: { perClientMax?: number, allClientsMax?: number } }} [opts]
+ *           pageLimits?: { perClientMax?: number, allClientsMax?: number }, pool?: { query: Function, connect: Function } }} [opts]
+ *   `pool`: a REAL pg Pool to run against instead of the in-memory store (the
+ *   throwaway-Postgres verification, scripts/plan-page-verify-queries.js),
+ *   with `tenantId` the real tenant's uuid (audit_log.tenant_id is a uuid).
  */
-async function bootPlanApp({ env = {}, modules = ['tc'], acsStatus = 'Succeeded', now = () => new Date(), pageLimits = {} } = {}) {
+async function bootPlanApp({ env = {}, modules = ['tc'], acsStatus = 'Succeeded', now = () => new Date(), pageLimits = {}, pool = null, tenantId = 'T1' } = {}) {
   applyEnv(env);
   const db = new FakeTenantDb();
   // The consult save reads its gallery rows FOR SHARE; the store accepts only
@@ -101,8 +104,8 @@ async function bootPlanApp({ env = {}, modules = ['tc'], acsStatus = 'Succeeded'
     withTenantDb: tenantDb.withTenantDb,
     openBlob: mediaStore.openBlob,
   };
-  const tenantRow = { tenant_id: 'T1', slug: 'carein', display_name: 'CareIN', status: 'active' };
-  registry.getUserByEmail = async (email) => ({ user_id: 'U1', tenant_id: 'T1', email, role: 'admin', status: 'active' });
+  const tenantRow = { tenant_id: tenantId, slug: 'carein', display_name: 'CareIN', status: 'active' };
+  registry.getUserByEmail = async (email) => ({ user_id: 'U1', tenant_id: tenantId, email, role: 'admin', status: 'active' });
   registry.getTenantById = async () => tenantRow;
   registry.getTenantBySlug = async (slug) => (slug === tenantRow.slug ? tenantRow : null);
   registry.getTenantClinics = async () => [];
@@ -115,7 +118,7 @@ async function bootPlanApp({ env = {}, modules = ['tc'], acsStatus = 'Succeeded'
   userContext.clearCache();
   tenantDb.withTenantDb = async (req, fn) => {
     if (!req || !req.tenant || !req.tenant.id) throw new Error('no tenant');
-    return fn(db);
+    return fn(pool || db);
   };
   tcEmail.resetCacheForTests();
   tcPlanPage.resetCacheForTests();
