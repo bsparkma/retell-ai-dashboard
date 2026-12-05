@@ -1150,7 +1150,7 @@ describe("on the visit page", () => {
     expect(box().value).toBe("Bitewings taken today.");
   });
 
-  it("a slip save that fails before an action does not block the action, and the words stay on screen", async () => {
+  it("a slip save that fails before an action REFUSES the action, and the words stay on screen", async () => {
     authState.hygVoice = true;
     server.visit = baseVisit(emptySlip(), [stagedNote("Staged", "router")]);
     renderVisit();
@@ -1159,8 +1159,11 @@ describe("on the visit page", () => {
     final("Fluoride varnish applied.");
     server.failSaves = 1;
     fireEvent.click(screen.getByTestId("hyg-unstage-router"));
-    await waitFor(() => expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(true));
+    await waitFor(() => expect(server.calls.some((c) => c.name === "saveSlip")).toBe(true));
     await settle();
+    // fix/hyg-slip-save-hardening item 2: the action's answer would have
+    // replaced the draft over the unsaved words, so it does not run.
+    expect(server.calls.some((c) => c.name === "unstageWrite")).toBe(false);
     expect(box().value).toBe("Fluoride varnish applied.");
   });
 
