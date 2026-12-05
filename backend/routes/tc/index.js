@@ -106,6 +106,10 @@ router.use('/cases', tcFull, require('./consults'));
 // (/cases/:caseId/plan-pages…). Registered before /cases, like the consult;
 // the office gate is on each of its routes.
 router.use('/cases', tcFull, require('./planPages'));
+// CB-A: "Accept this plan" — the office's financial-consent wording (edit and
+// approve need tc.consult_content, checked in-router) and the team's alert feed
+// (first views and acceptances). The office gate is on each of its routes.
+router.use('/plan-accept', tcFull, require('./planAccept'));
 // CB-T: the consult content library. Read on tc.full; every write also needs
 // tc.consult_content (admin + office), checked per route in consultContent.js.
 router.use('/consult-content', tcFull, require('./consultContent'));

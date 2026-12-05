@@ -17,6 +17,20 @@
  *   GET  /p/img/<galleryId>/<side>?t=     one before/after photo of THIS snapshot
  *                                         (session; audited; private, no-store)
  *   POST /p/signout                       forget this browser's session (session + CSRF)
+ *   POST /p/accept                        (CB-A) accept THIS version: session + CSRF,
+ *                                         a strict form, the office's accept switch
+ *                                         ON and approved consent wording on file
+ *
+ * (CB-A) "ACCEPT THIS PLAN". Drawn after the plan (the renderer's trusted
+ * `after` slot) only while the office's tc_plan_accept_enabled switch is ON —
+ * then the form when approved consent wording exists, or the calm thank-you
+ * once this version was accepted. With the switch OFF the page is byte for
+ * byte CB-P1's. An acceptance is ONE immutable row per version
+ * (routes/tc/planAcceptStore.js); in the same transaction the case moves to
+ * Accepted through the existing transition (routes/tc/caseStatus.js — which
+ * stops nurture), only FORWARD from an open status, and a "Schedule this
+ * patient" follow-up goes on the case. Its audit rows are written after the
+ * commit. NOTHING is written to Open Dental.
  *
  * ═════════════════════════════════════════════════════════════════════════════
  * SECURITY (the mechanics are the shared engine's: services/secureAccess)
@@ -68,9 +82,22 @@ const referralPageCode = require('../services/messaging/referralPageCode');
 const mediaStore = require('../services/tcMediaStore');
 const pageStore = require('./tc/planPageStore');
 const contract = require('../tc/contract.gen.cjs');
+const tcPlanAccept = require('../config/tcPlanAccept');
+const acceptStore = require('./tc/planAcceptStore');
+const caseStore = require('./tc/caseStore');
+const caseStatus = require('./tc/caseStatus');
+const { createHash, randomUUID } = require('node:crypto');
 
 const { access } = pageAccess;
 const { planPageShell, planPageEscape: esc, renderPlanPageDocument, TcPlanPageContent } = contract;
+const {
+  TcPlanAcceptForm,
+  PLAN_ACCEPT_MOVES_FROM,
+  renderPlanAcceptSection,
+  planAcceptDeviceLabel,
+  planAcceptTimesInOrder,
+  planAcceptTimesText,
+} = contract;
 
 const LOG = pageAccess.LOG;
 const COOKIE_PATH = pageAccess.COOKIE_PATH;
@@ -495,6 +522,179 @@ function createPlanPageRouter({ perClientMax = PER_CLIENT_MAX, allClientsMax = A
     }
   });
 
+  // ── POST /p/accept (CB-A): accept THIS version ───────────────────────────
+  router.post('/p/accept', async (req, res) => {
+    const at = clock();
+    const token = tokenOf(req);
+    const resourceType = 'tc_plan.page_accept';
+    const live = await resolveOrAnswer(req, res, { token, at, action: 'CREATE', resourceType, label: 'accept' });
+    if (!live) return undefined;
+    access.markLive(res);
+    const office = live.row.office_id;
+    const pageId = String(live.row.page_id);
+    const refused = (who, result, slug) => access.auditHit(who, { action: 'CREATE', resourceType, result, live, priorState: slug });
+    try {
+      const session = await access.sessionFor(req, live, at);
+      if (!session) {
+        await refused(req, 'UNAUTHORIZED', ACCEPT_REFUSED.NO_SESSION);
+        return backToPage(res, token);
+      }
+      const viewer = asViewer(req);
+      if (!access.csrfMatches(field(req, 'csrf'), session)) {
+        await refused(viewer, 'UNAUTHORIZED', ACCEPT_REFUSED.CSRF);
+        return send(res, 403, EXPIRED_FORM_PAGE);
+      }
+      const state = await acceptStateOf(req, live);
+      if (state.on && state.acceptance) {
+        // Idempotent: this version was accepted already. Nothing new is written.
+        await refused(viewer, 'SUCCESS', 'already_accepted');
+        return backToPage(res, token);
+      }
+      if (!state.on || !state.consent) {
+        await refused(viewer, 'UNAUTHORIZED', ACCEPT_REFUSED.UNAVAILABLE);
+        return backToPage(res, token);
+      }
+      const redraw = async (status, error) => {
+        let content;
+        try {
+          content = TcPlanPageContent.parse(pageStore.contentOf(live.row));
+        } catch {
+          return send(res, 503, UNAVAILABLE_PAGE);
+        }
+        const acceptHtml = acceptSectionHtml(state, { token, session, error, values: typedValues(req.body) });
+        return send(res, status, planDocument(content, { token, session, acceptHtml }));
+      };
+      const parsed = TcPlanAcceptForm.safeParse(req.body);
+      if (!parsed.success) {
+        await refused(viewer, 'ERROR', ACCEPT_REFUSED.INVALID);
+        return await redraw(422, formError(parsed.error.issues));
+      }
+      const form = parsed.data;
+      if (form.t !== token || form.consent !== state.consent.hash) {
+        await refused(viewer, 'ERROR', ACCEPT_REFUSED.CONSENT_CHANGED);
+        return await redraw(409, 'The office updated its wording since this page opened. Please read it again, then accept.');
+      }
+
+      const consent = state.consent;
+      const times = planAcceptTimesInOrder(form.times);
+      const ua = typeof req.get === 'function' ? req.get('user-agent') || '' : '';
+      const acceptedAt = at.toISOString();
+      const acceptanceId = randomUUID();
+      const outcome = await access.adapter.withTx(req, async (client) => {
+        // The case row first: two submits for one case are serialized here.
+        const locked = await client.query(
+          'SELECT case_id, status, assigned_tc FROM tc_cases WHERE office_id = $1 AND case_id = $2 FOR UPDATE',
+          [office, String(live.row.case_id)]
+        );
+        if (locked.rows.length === 0) return { gone: true };
+        const page = await client.query('SELECT page_id, revoked_at, expires_at FROM tc_plan_pages WHERE office_id = $1 AND page_id = $2', [
+          office,
+          pageId,
+        ]);
+        const row = page.rows[0];
+        if (!row || row.revoked_at != null || !(new Date(row.expires_at).getTime() > at.getTime())) return { gone: true };
+        if (await acceptStore.acceptanceFor(client, office, pageId)) return { already: true };
+
+        const caseId = String(live.row.case_id);
+        const fromStatus = String(locked.rows[0].status);
+        // Forward only: an open status moves to Accepted through the existing
+        // transition (which stops any running nurture in this transaction).
+        // A terminal status or lost is left alone; the acceptance is still kept.
+        let moved = false;
+        let stoppedEnrollments = [];
+        if (PLAN_ACCEPT_MOVES_FROM.includes(fromStatus)) {
+          const applied = await caseStatus.applyStatusChange(client, {
+            office,
+            caseId,
+            status: 'accepted',
+            lostReason: null,
+            note: `Patient accepted the treatment plan online (plan version ${Number(live.row.version)})`,
+            actor: VIEWER_ACTOR,
+            now: acceptedAt,
+          });
+          moved = !applied.missing && !applied.unchanged;
+          stoppedEnrollments = moved ? applied.stoppedEnrollments || [] : [];
+        }
+
+        const followupId = randomUUID();
+        const assigned = locked.rows[0].assigned_tc;
+        await caseStore.insertFollowupRow(client, {
+          followup_id: followupId,
+          case_id: caseId,
+          office_id: office,
+          kind: 'followup',
+          due_date: officeToday(at),
+          channel: 'phone_call',
+          status: 'pending',
+          talking_point: scheduleTalkingPoint(Number(live.row.version), times, form.note),
+          outcome_note: '',
+          completed_at: null,
+          completed_by: null,
+          source: 'auto',
+          patient_responded: null,
+          nurture_type: null,
+          legacy_id: null,
+          owner: assigned == null || String(assigned).trim() === '' ? null : String(assigned),
+        });
+
+        await acceptStore.insertAcceptance(client, {
+          acceptanceId,
+          office,
+          caseId,
+          pageId,
+          version: Number(live.row.version),
+          typedName: form.name,
+          acceptedAt,
+          deviceLabel: planAcceptDeviceLabel(ua),
+          userAgentHash: ua ? sha256(ua) : null,
+          ipHash: req.ip ? sha256(`${pageId}:${req.ip}`) : null,
+          preferredTimes: times,
+          note: form.note,
+          consentText: consent.text,
+          consentVersion: consent.version,
+          consentHash: consent.hash,
+          caseStatusBefore: fromStatus,
+          caseMoved: moved,
+          followupId,
+        });
+        return { caseId, fromStatus, moved, stoppedEnrollments, followupId };
+      });
+
+      if (outcome.gone) {
+        await refused(viewer, 'UNAUTHORIZED', ACCEPT_REFUSED.GONE);
+        return send(res, 200, NEUTRAL_PAGE);
+      }
+      if (outcome.already) {
+        await refused(viewer, 'SUCCESS', 'already_accepted');
+        return backToPage(res, token);
+      }
+      // Committed. Only now the success rows (audit() has its own connection):
+      // ids, slugs and the office — never the typed name or the note.
+      await audit(viewer, {
+        action: 'CREATE',
+        resourceType,
+        resourceId: pageId,
+        result: 'SUCCESS',
+        office,
+        sourceRef: `case:${outcome.caseId}`,
+        priorState: outcome.moved ? 'case_moved' : `case_kept:${outcome.fromStatus}`,
+        endpoint: req.baseUrl + req.path,
+      });
+      if (outcome.moved) {
+        await audit(viewer, { action: 'UPDATE', resourceType: 'tc_case', resourceId: outcome.caseId, result: 'SUCCESS', office, priorState: outcome.fromStatus });
+      }
+      await audit(viewer, { action: 'CREATE', resourceType: 'tc_followup', resourceId: outcome.followupId, result: 'SUCCESS', office, sourceRef: `plan_page:${pageId}` });
+      for (const id of outcome.stoppedEnrollments) {
+        await audit(viewer, { action: 'UPDATE', resourceType: 'tc_nurture_enrollment.stopped', resourceId: id, result: 'SUCCESS', office });
+      }
+      console.log(`${LOG} accepted office=${office}${outcome.moved ? ' case moved' : ''}`);
+      return backToPage(res, token);
+    } catch (err) {
+      console.error(`${LOG} accept FAILED (503):`, err && err.message ? err.message : err);
+      return send(res, 503, UNAVAILABLE_PAGE);
+    }
+  });
+
   return router;
 }
 
@@ -529,23 +729,125 @@ async function renderPlan(req, res, { live, session, token, at }) {
     console.error(`${LOG} snapshot unreadable office=${live.row.office_id}`);
     return send(res, 503, UNAVAILABLE_PAGE);
   }
+  // (CB-A) Read BEFORE the disclosure is recorded, so a failed read serves nothing.
+  const acceptHtml = acceptSectionHtml(await acceptStateOf(req, live), { token, session });
   await access.auditHit(asViewer(req), { action: 'READ', resourceType: 'tc_plan.page_view', result: 'SUCCESS', live });
   const counted = await tenantDb.withTenantDb(req, (pool) => pageStore.markView(pool, { hash: live.hash, at: at.toISOString() }));
   if (counted === null) return send(res, 200, NEUTRAL_PAGE); // revoked between the resolve and now
+  return send(res, 200, planDocument(content, { token, session, acceptHtml }));
+}
+
+/**
+ * The plan document: the snapshot, then (CB-A) the accept section when there
+ * is one, then the sign-out form. With no accept section the bytes are
+ * exactly CB-P1's (the `after` slot is the sign-out form alone).
+ */
+function planDocument(content, { token, session, acceptHtml }) {
   const t = encodeURIComponent(token);
   const signout =
     `<form method="post" action="${COOKIE_PATH}/p/signout">${hidden(token)}` +
     `<input type="hidden" name="csrf" value="${esc(session.csrf)}">` +
     '<button type="submit" class="secondary">Sign out of this device</button></form>' +
     footer();
-  return send(
-    res,
-    200,
-    renderPlanPageDocument(content, {
-      imageSrc: (galleryId, side) => `${COOKIE_PATH}/p/img/${galleryId}/${side}?t=${t}`,
-      after: signout,
-    })
+  return renderPlanPageDocument(content, {
+    imageSrc: (galleryId, side) => `${COOKIE_PATH}/p/img/${galleryId}/${side}?t=${t}`,
+    after: acceptHtml + signout,
+  });
+}
+
+// ── (CB-A) accept ───────────────────────────────────────────────────────────
+
+/**
+ * Where "Accept this plan" stands for this live version:
+ *   { on: false }                         the office's accept switch is OFF —
+ *                                         the page is exactly CB-P1's
+ *   { on: true, acceptance, consent }     the version's acceptance (or null)
+ *                                         and the office's APPROVED consent
+ *                                         wording (or null: not offered)
+ * A tenant database failure throws (the caller answers 503).
+ */
+async function acceptStateOf(req, live) {
+  let on = false;
+  try {
+    on = (await tcPlanAccept.isEnabled(sessionTenantSlug(req), live.row.office_id)) === true;
+  } catch {
+    on = false;
+  }
+  if (!on) return { on: false, acceptance: null, consent: null };
+  return tenantDb.withTenantDb(req, async (pool) => {
+    const acceptance = await acceptStore.acceptanceFor(pool, live.row.office_id, String(live.row.page_id));
+    const consent = acceptStore.approvedConsentOf(await acceptStore.findConsent(pool, live.row.office_id));
+    return { on: true, acceptance, consent };
+  });
+}
+
+/** The section's HTML for a state ('' when nothing is offered or recorded). */
+function acceptSectionHtml(state, { token, session, error, values }) {
+  if (!state.on) return '';
+  if (state.acceptance) {
+    return renderPlanAcceptSection({ kind: 'accepted', acceptedAt: new Date(state.acceptance.accepted_at).toISOString() });
+  }
+  if (!state.consent) return '';
+  return renderPlanAcceptSection({
+    kind: 'form',
+    token,
+    csrf: session.csrf,
+    consentText: state.consent.text,
+    consentHash: state.consent.hash,
+    ...(error ? { error } : {}),
+    ...(values ? { values } : {}),
+  });
+}
+
+/** SHA-256 hex. */
+function sha256(s) {
+  return createHash('sha256').update(String(s)).digest('hex');
+}
+
+/** "YYYY-MM-DD" today in the offices' time zone (a follow-up's due date). */
+function officeToday(at) {
+  const tz = String(process.env.OFFICE_TIMEZONE || '').trim() || 'America/Chicago';
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(at)
+      .map((x) => [x.type, x.value])
   );
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** The follow-up's talking point: what to do, and when the patient said suits them. */
+function scheduleTalkingPoint(version, times, note) {
+  return (
+    `Schedule this patient: they accepted their treatment plan online (plan version ${version}). ` +
+    `Preferred times: ${planAcceptTimesText(times)}.` +
+    (note ? ` Patient's note: ${note}` : '')
+  );
+}
+
+/** Why an accept was refused, as its audit slug (prior_state is slug-only by CHECK). */
+const ACCEPT_REFUSED = Object.freeze({
+  NO_SESSION: 'no_session',
+  CSRF: 'csrf_mismatch',
+  UNAVAILABLE: 'accept_unavailable',
+  INVALID: 'form_invalid',
+  CONSENT_CHANGED: 'consent_changed',
+  GONE: 'page_not_live',
+});
+
+/** Turn a parsed failure into the patient's sentence. */
+function formError(issues) {
+  const paths = new Set(issues.map((i) => String(i.path[0] ?? '')));
+  if (paths.has('agree')) return 'Tick the box to accept the plan and estimate.';
+  if (paths.has('name')) return 'Type your full name (2 to 120 letters).';
+  if (paths.has('note')) return 'The note can be up to 300 characters, plain text only.';
+  return 'Something in the form was not right. Please check it and try again.';
+}
+
+/** What the patient typed, safe to draw back into the form (every value is escaped by the renderer). */
+function typedValues(body) {
+  const one = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const times = Array.isArray(body && body.times) ? body.times.map(String) : typeof (body && body.times) === 'string' ? [body.times] : [];
+  return { name: one(body && body.name, 120), times: planAcceptTimesInOrder(times), note: one(body && body.note, 300) };
 }
 
 module.exports = createPlanPageRouter();

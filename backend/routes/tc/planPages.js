@@ -12,6 +12,19 @@
  *                                            drawn by the page's own renderer.
  *   POST /:caseId/plan-pages/send            { recipient, expiryDays, consultVersion }
  *   POST /:caseId/plan-pages/:pageId/revoke  the link stops working now.
+ *   (CB-A)
+ *   GET  /:caseId/plan-pages/:pageId/record  the printable "Accepted plan"
+ *                                            record (text/html): the frozen
+ *                                            snapshot, the consent wording
+ *                                            shown, the typed name, when, the
+ *                                            device. Print / Save as PDF is v1.
+ *   POST /:caseId/plan-pages/:pageId/chart-item  { event: 'sent' | 'accepted' }
+ *                                            → the activity item the existing
+ *                                            "Log to chart" dialog (AT-2) opens
+ *                                            with the ready-made note. Makes a
+ *                                            note_added case event by the TC who
+ *                                            pressed (once per page and event);
+ *                                            writes NOTHING to Open Dental.
  *
  * THE SEND, in ONE transaction on the case row (FOR UPDATE):
  *   1. the office's tc_plan_page_enabled switch must be ON (409), the address
@@ -73,6 +86,8 @@ const tcPlanPage = require('../../config/tcPlanPage');
 const acsConfig = require('../../config/acsEmail');
 const odOffices = require('../../config/odOffices');
 const planPageEmail = require('../../services/messaging/planPageEmail');
+const tcPlanAccept = require('../../config/tcPlanAccept');
+const acceptStore = require('./planAcceptStore');
 
 const {
   z,
@@ -91,6 +106,12 @@ const {
   planPageContentHash,
   planPageRecipientEdited,
   planPageRefusalSlug,
+  TcPlanPageVersion,
+  PlanChartEvent,
+  planChartNoteText,
+  renderPlanAcceptRecordDocument,
+  PLAN_ACCEPT_RECORD_CSP,
+  TcPlanPageContent,
 } = contract;
 
 // Mounted at /cases (before the case router), the gate on each route.
@@ -142,12 +163,36 @@ function toSummary(r, now) {
   });
 }
 
-/** The status list for a case (the switch and the versions). */
+/**
+ * The status list for a case (the switches and the versions), each version
+ * with (CB-A) its acceptance and its chart-note items.
+ */
 async function statusOf(q, req, office, caseId, now) {
   const rows = await pageStore.listForCase(q, office, caseId);
+  const ids = rows.map((r) => String(r.page_id));
+  const acceptances = new Map((await acceptStore.acceptancesFor(q, office, ids)).map((a) => [String(a.page_id), a]));
+  const items = await acceptStore.chartItemsFor(q, office, ids);
+  const itemIdOf = (i) => `case_event:${String(i.event_id)}`;
+  const charted = await acceptStore.chartedItemIds(q, office, items.map(itemIdOf));
+  const itemFor = (pageId, event) => {
+    const i = items.find((x) => String(x.page_id) === pageId && x.event === event);
+    return i ? { itemId: itemIdOf(i), onChart: charted.has(itemIdOf(i)) } : null;
+  };
+  const tenantSlug = sessionTenantSlug(req);
+  const acceptOn = (await tcPlanAccept.isEnabled(tenantSlug, office)) === true;
+  const consentApproved = acceptStore.approvedConsentOf(await acceptStore.findConsent(q, office)) !== null;
   return TcPlanPageStatus.parse({
-    enabled: (await tcPlanPage.isEnabled(sessionTenantSlug(req), office)) === true,
-    pages: rows.map((r) => toSummary(r, now)),
+    enabled: (await tcPlanPage.isEnabled(tenantSlug, office)) === true,
+    accept: { enabled: acceptOn, consentApproved },
+    pages: rows.map((r) => {
+      const pageId = String(r.page_id);
+      const a = acceptances.get(pageId);
+      return TcPlanPageVersion.parse({
+        ...toSummary(r, now),
+        acceptance: a ? acceptStore.toAcceptanceSummary(a) : null,
+        chartItems: { sent: itemFor(pageId, 'sent'), accepted: itemFor(pageId, 'accepted') },
+      });
+    }),
   });
 }
 
@@ -524,6 +569,155 @@ router.post(
     if (result.missing) return notFound(res, 'plan page');
     const status = await tenantDb.withTenantDb(req, (pool) => statusOf(pool, req, office, caseId, clock()));
     return res.json({ success: true, revoked: result.changed, status });
+  })
+);
+
+// ── GET /:caseId/plan-pages/:pageId/record (CB-A) ───────────────────────────
+
+/**
+ * The printable "Accepted plan" record: the version's frozen snapshot (the
+ * very content the patient accepted, never a copy), then the acceptance. A
+ * whole HTML document with its own strict policy (no script, no images, no
+ * external anything); the browser's Print / Save as PDF is the v1 "PDF".
+ * Audited as a READ of the acceptance.
+ */
+router.get(
+  '/:caseId/plan-pages/:pageId/record',
+  requireOffice,
+  h(async (req, res) => {
+    const c = Uuid.safeParse(req.params.caseId);
+    const p = Uuid.safeParse(req.params.pageId);
+    if (!c.success || !p.success) return notFound(res, 'plan page');
+    const office = req.tcOffice;
+    const caseId = c.data;
+    const pageId = p.data.toLowerCase();
+    const found = await tenantDb.withTenantDb(req, async (pool) => {
+      const res2 = await pool.query(
+        'SELECT page_id, case_id, version, content, sent_at FROM tc_plan_pages WHERE office_id = $1 AND case_id = $2 AND page_id = $3',
+        [office, caseId, pageId]
+      );
+      const page = res2.rows[0];
+      if (!page) return null;
+      const acceptance = await acceptStore.acceptanceFor(pool, office, pageId);
+      return { page, acceptance };
+    });
+    if (!found) return notFound(res, 'plan page');
+    if (!found.acceptance) {
+      return refuse(res, 404, 'PLAN_ACCEPT_NOT_ACCEPTED', 'This version of the plan has not been accepted.');
+    }
+    let content;
+    try {
+      content = TcPlanPageContent.parse(pageStore.contentOf(found.page));
+    } catch {
+      console.error(`[tc/plan-page] record snapshot unreadable office=${office}`);
+      return refuse(res, 503, 'PLAN_PAGE_SNAPSHOT_UNREADABLE', 'The stored plan could not be read.');
+    }
+    const a = found.acceptance;
+    // The record is PHI (the plan, the typed name): on the record before it is served.
+    await auditTc(req, 'READ', 'tc_plan_page.acceptance', String(a.acceptance_id), { office, sourceRef: `plan_page:${pageId}` });
+    const html = renderPlanAcceptRecordDocument({
+      content,
+      version: Number(found.page.version),
+      sentAt: iso(found.page.sent_at),
+      acceptedAt: iso(a.accepted_at),
+      typedName: String(a.typed_name),
+      deviceLabel: String(a.device_label),
+      preferredTimes: acceptStore.timesOf(a.preferred_times),
+      note: String(a.note ?? ''),
+      consentText: String(a.consent_text),
+      consentVersion: Number(a.consent_version),
+      consentHash: String(a.consent_hash),
+    });
+    res.set({
+      'Content-Security-Policy': PLAN_ACCEPT_RECORD_CSP,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
+    return res.status(200).type('text/html; charset=utf-8').send(html);
+  })
+);
+
+// ── POST /:caseId/plan-pages/:pageId/chart-item (CB-A) ──────────────────────
+
+const ChartItemBody = z.object({ event: PlanChartEvent }).strict();
+
+/**
+ * The ready-made chart note for a plan event, as an ordinary activity item:
+ * a note_added case event BY THE TC WHO PRESSED (so the existing AT-2 rule
+ * charts it — a person's own note), made once per (page, event) and found
+ * again after. The client then opens the existing "Log to chart" dialog on
+ * it: the TC sees the text, may edit it, and only their Confirm writes,
+ * through the existing path (routes/tc/activityChart.js — its per-office
+ * "CareIN TC" type, the case's office and PatNum). NOTHING here touches Open
+ * Dental. "Viewed" is never offered: it stays inside CareIN.
+ */
+router.post(
+  '/:caseId/plan-pages/:pageId/chart-item',
+  requireOffice,
+  h(async (req, res) => {
+    const c = Uuid.safeParse(req.params.caseId);
+    const p = Uuid.safeParse(req.params.pageId);
+    if (!c.success || !p.success) return notFound(res, 'plan page');
+    const body = parseBody(res, ChartItemBody, req.body);
+    if (!body) return undefined;
+    const office = req.tcOffice;
+    const caseId = c.data;
+    const pageId = p.data.toLowerCase();
+    const actor = actorEmail(req);
+    const at = clock().toISOString();
+
+    const out = await withTenantTx(req, async (client) => {
+      const locked = await client.query('SELECT case_id FROM tc_cases WHERE office_id = $1 AND case_id = $2 FOR UPDATE', [office, caseId]);
+      if (locked.rows.length === 0) return { missing: true };
+      const page = await pageStore.findSummary(client, office, caseId, pageId);
+      if (!page) return { missing: true };
+      const existing = await acceptStore.findChartItem(client, office, pageId, body.event);
+      if (existing) return { itemId: `case_event:${String(existing.event_id)}`, created: false };
+      let text;
+      if (body.event === 'sent') {
+        text = planChartNoteText('sent', { version: Number(page.version), at: iso(page.sent_at), expiresAt: iso(page.expires_at) });
+      } else {
+        const a = await acceptStore.acceptanceFor(client, office, pageId);
+        if (!a) return { notAccepted: true };
+        text = planChartNoteText('accepted', {
+          version: Number(page.version),
+          at: iso(a.accepted_at),
+          typedName: String(a.typed_name),
+          preferredTimes: acceptStore.timesOf(a.preferred_times),
+        });
+      }
+      const eventId = randomUUID();
+      await caseStore.insertEventRow(client, {
+        event_id: eventId,
+        case_id: caseId,
+        office_id: office,
+        ts: at,
+        type: 'note_added',
+        description: text,
+        actor,
+        detail: null,
+        legacy_id: null,
+      });
+      await acceptStore.insertChartItem(client, { office, pageId, event: body.event, eventId, by: actor, at });
+      return { itemId: `case_event:${eventId}`, created: true, eventId };
+    });
+    if (out.missing) return notFound(res, 'plan page');
+    if (out.notAccepted) {
+      await audit(req, {
+        action: 'CREATE',
+        resourceType: `${RESOURCE}.chart_item`,
+        resourceId: pageId,
+        result: 'ERROR',
+        office,
+        priorState: 'plan_accept_not_accepted',
+      });
+      return refuse(res, 409, 'PLAN_ACCEPT_NOT_ACCEPTED', 'This version of the plan has not been accepted, so there is nothing to chart.');
+    }
+    if (out.created) {
+      await auditTc(req, 'CREATE', 'tc_case_event', out.eventId, { office, sourceRef: `plan_page:${pageId}`, priorState: `plan_${body.event}` });
+    }
+    return res.json({ success: true, itemId: out.itemId, created: out.created });
   })
 );
 
