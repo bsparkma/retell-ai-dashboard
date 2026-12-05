@@ -164,6 +164,17 @@ cluster was stopped afterwards.
 
 ## Open questions
 
+0. **Open items for CB-3** (from review round 1):
+   - The existing deck (`/tc/present`) ignores consent — and simulations: it
+     shows the office's first gallery pairs. CB-3 must present only the
+     consult's `galleryPicks`, which the server guarantees are real, consented
+     and this office's.
+   - Any TV / patient-facing endpoint or payload must **strip
+     `presenterNotes`** (private to the presenter). Today `GET /consult` is
+     coordinator-only (`tc.full`) and returns it on purpose.
+   - `galleryMap.suggestedGalleryCases` still reads a gallery case's `title`
+     for **ranking** (regex match). It never renders it; the builder shows
+     category + description only.
 1. **The current deck ignores consent.** `/tc/present/:caseId` still pulls the
    first gallery pairs of the office with no consent check (left as is, per
    scope). CB-3 should present only the consult's `galleryPicks`, which the
@@ -199,3 +210,33 @@ Nothing here writes to Open Dental.
 5. **Reload the page.** Everything you did is still there and the top right
    says **Saved**. Also try the old address `…/cases/<id>/prep` — it lands on
    the builder.
+
+## Review round 1
+
+Independent review: PASS, RED. Fix round, new commits only.
+
+| Item | Change | Test |
+|---|---|---|
+| **N1** lock what the save validates | The consult PUT's gallery read inside the save transaction is now `... WHERE office_id = $1 AND gallery_id = ANY($2) FOR SHARE`. A concurrent un-mark (an UPDATE) waits for the save to commit, so the check and the commit see the same mark and the response (read back in the same transaction) never names a just-unmarked case. `GET` takes no lock. | Harness: the in-memory store accepts only `FOR UPDATE`, so `tcConsults.test.js` registers a per-test override (records the statement in `db.log`, runs it without the clause; the shared harness is unchanged) and asserts the FOR SHARE statement is issued by the save and not by a read. It cannot simulate a second transaction. **Real Postgres 16** (throwaway cluster, as `carein_app`): session A `BEGIN; SELECT … FOR SHARE; pg_sleep(3)`; session B's un-mark UPDATE with `lock_timeout = 1s` failed *canceling statement due to lock timeout*; after A committed, the same UPDATE went through. `carein_app` holds UPDATE on `tc_gallery_cases`, which FOR SHARE requires. |
+| **N2** a mark never overwrites a mark | `PUT /gallery/:id/consent` no longer pre-checks in JS; the UPDATE itself carries the guard: `WHERE office_id = $1 AND gallery_id = $2 AND consent_on_file = $5` with `$5 = false` — the column is NOT NULL, so this is exactly `AND NOT consent_on_file`. (Written as a bound comparison because the in-memory store has no `NOT col` term.) A repeat or racing second mark updates nothing and returns the existing who/when, 200. To make that guard hold in the in-memory store too, a gallery create now writes `consent_on_file = false` explicitly (equal to the column default; who/when stay NULL) — `insertGalleryRow` gains one column, shared with smile-sim's save-to-gallery. | New test seeds a row marked by another user, re-marks, asserts the who/when are unchanged and the UPDATE carries the guard with `false`. Real Postgres: repeat mark kept `consentAt` unchanged. |
+| **PM ruling** real results only | A gallery row linked from `tc_smile_simulations.gallery_id` is an AI simulation. Server: the save refuses it with **400 `GALLERY_PICK_SIMULATED`** (checked after "unknown", before "not consented"); `GET /consult` drops one already stored. The consent mark may still be set on it. Contract: new code in `TC_CONSULT_ERROR_CODES`; new derived field `TcGalleryCase.fromSimulation` (default false; computed on read by `routes/tc/gallery.js` list and get — never stored, omitted from the create schema, so a create cannot claim it). Client: `canPick` refuses it; the picker tile shows a disabled **"AI simulation: not a real result"** (no Pick, no consent button); it is filtered out of "Suggested for this case". | Server: sim saved to gallery → `fromSimulation: true` in list and get, consent mark 200, pick → `GALLERY_PICK_SIMULATED` and nothing written, stored sim pick dropped on read, create claiming `fromSimulation` → 400. Client: disabled tile, not suggested, click does not save, `togglePick` refuses it but still removes a stale pick. Real Postgres: same, through the real routes. |
+| **N7** constants, not literals | Contract adds `TC_CONSULT_ERROR` (name → same code, typed over `TcConsultErrorCode`); `consults.js` uses it for every code. | New test: `TC_CONSULT_ERROR` keys = `TC_CONSULT_ERROR_CODES`, and `consults.js` spells no code as a string literal. |
+
+New vocabulary this round: `GALLERY_PICK_SIMULATED` (consumers: `consults.js`,
+contract list + map, the new tests; the client shows the server message via
+`tcErrorMessage`), `TcGalleryCase.fromSimulation` (consumers: `gallery.js`,
+`GalleryCreate` omit, client `TcGalleryCreate` omit, `canPick`, `GalleryPicker`
+tile, builder suggestions; other `TcGalleryCase` readers compile unchanged
+behind the default), `TC_CONSULT_ERROR`. `contract.gen.cjs` regenerated with the
+pinned toolchain. No existing test edited.
+
+Gates this round:
+
+| Gate | Result |
+|---|---|
+| `node --check server.js` | ok |
+| `node --test` tcConsults + tcConsultsMigration + officeGateWiring + tcGalleryMedia | **34 tests, 34 pass, 0 fail** (tcConsults now 14) |
+| `node scripts/shard-runner.mjs` | first run: shard 3 dropped 16 tests with `routes/sendToTc.test.js` *Unable to deserialize cloned data* (no assertion) — the known Node 22 flake; isolation re-run `node --test routes/sendToTc.test.js` **18/18 pass**; full re-run **5691 tests, 5688 pass, 0 fail, 3 skipped**, all 4 shards green |
+| vitest tc-consult-builder + tc-contract-bundle | **20 tests pass** (builder now 19) |
+| `pnpm run check` | clean |
+| `pnpm run test` (full) | **262 files passed, 50 skipped; 3857 passed, 288 skipped** |
