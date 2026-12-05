@@ -65,7 +65,8 @@ import TcFinancing from "./pages/tc/TcFinancing";
 import TcSettings from "./pages/tc/TcSettings";
 import TcSettingsRedirect from "./pages/tc/TcSettingsRedirect";
 import TcDashboard from "./pages/tc/TcDashboard";
-import TcPrepConsult from "./pages/tc/TcPrepConsult";
+import TcConsultBuilder from "./pages/tc/TcConsultBuilder";
+import TcPrepRedirect from "./pages/tc/TcPrepRedirect";
 import TcPostConsult from "./pages/tc/TcPostConsult";
 import TcNurture from "./pages/tc/TcNurture";
 import TcGuide from "./pages/tc/TcGuide";
@@ -252,7 +253,9 @@ export function Router() {
           <Redirect to="/tc" replace />
         </Route>
         <Route path="/tc/cases/:id" component={TcCaseView} />
-        <Route path="/tc/cases/:id/prep" component={TcPrepConsult} />
+        {/* CB-1: Consult Prep is retired; its old links land on the Consult Builder. */}
+        <Route path="/tc/cases/:id/prep" component={TcPrepRedirect} />
+        <Route path="/tc/cases/:id/consult" component={TcConsultBuilder} />
         <Route path="/tc/cases/:id/post-consult" component={TcPostConsult} />
         <Route path="/tc/followups" component={TcFollowups} />
         <Route path="/tc/opportunities" component={TcOpportunities} />

@@ -165,9 +165,9 @@ function CaseViewInner({ office }: { office: OfficeId }) {
         </Link>
         <div className="flex items-center gap-2">
           <Button asChild variant="outline" size="sm">
-            <Link href={`/tc/cases/${tcCase.caseId}/prep`}>
+            <Link href={`/tc/cases/${tcCase.caseId}/consult`}>
               <ClipboardCheck size={14} />
-              Prep
+              Consult builder
             </Link>
           </Button>
           <Button asChild size="sm">

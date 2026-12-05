@@ -46,7 +46,7 @@ export function pickPresentationOptions(options: MonthlyOptionCents[]): MonthlyO
 }
 
 /** Patient-facing display text for an item: patientDescription over the clinical name. */
-function itemPatientText(item: TcCaseItem): string {
+export function itemPatientText(item: TcCaseItem): string {
   const desc = item.patientDescription.trim();
   return desc || item.procedureName;
 }

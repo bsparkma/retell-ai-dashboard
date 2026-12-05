@@ -41,6 +41,8 @@ import type {
   TcCaseItem,
   TcCasePhase,
   TcCommunication,
+  TcConsult,
+  TcConsultSaveRequest,
   TcEmailTemplate,
   TcGalleryCase,
   TcObjection,
@@ -1230,7 +1232,17 @@ export function sendEmail(office: OfficeId, body: unknown): Promise<never> {
 
 export type TcGalleryCreate = Omit<
   TcGalleryCase,
-  "galleryId" | "legacyId" | "officeId" | "createdAt" | "category" | "description" | "doctorName"
+  | "galleryId"
+  | "legacyId"
+  | "officeId"
+  | "createdAt"
+  | "category"
+  | "description"
+  | "doctorName"
+  // CB-1: the consent mark is never part of a create (PUT /:id/consent sets it).
+  | "consentOnFile"
+  | "consentBy"
+  | "consentAt"
 > & { category?: string; description?: string; doctorName?: string };
 
 export function listGallery(office: OfficeId): Promise<TcGalleryCase[]> {
@@ -1255,6 +1267,47 @@ export function deleteGalleryCase(office: OfficeId, galleryId: string): Promise<
     method: "DELETE",
     office,
   }).then(() => undefined);
+}
+
+/** CB-1: mark "consent on file (teeth only)" — records who and when. */
+export function markGalleryConsent(office: OfficeId, galleryId: string): Promise<TcGalleryCase> {
+  return tcRequest<{ galleryCase: TcGalleryCase }>(`/tc/gallery/${galleryId}/consent`, {
+    method: "PUT",
+    office,
+  }).then((r) => r.galleryCase);
+}
+
+/** CB-1: remove the consent mark. A consult that picked the case drops it. */
+export function clearGalleryConsent(office: OfficeId, galleryId: string): Promise<TcGalleryCase> {
+  return tcRequest<{ galleryCase: TcGalleryCase }>(`/tc/gallery/${galleryId}/consent`, {
+    method: "DELETE",
+    office,
+  }).then((r) => r.galleryCase);
+}
+
+// ── Consult Builder (CB-1) ──────────────────────────────────────────────────
+
+/** The case's saved consult; version 0 = nothing saved yet (the default). */
+export function getConsult(office: OfficeId, caseId: string): Promise<TcConsult> {
+  return tcRequest<{ consult: TcConsult }>(`/tc/cases/${caseId}/consult`, { office }).then(
+    (r) => r.consult,
+  );
+}
+
+/**
+ * Whole-document save. Resolves only with what the server persisted; a stale
+ * `baseVersion` rejects with TcApiError code CONSULT_VERSION_CONFLICT (409).
+ */
+export function saveConsult(
+  office: OfficeId,
+  caseId: string,
+  body: TcConsultSaveRequest,
+): Promise<TcConsult> {
+  return tcRequest<{ consult: TcConsult }>(`/tc/cases/${caseId}/consult`, {
+    method: "PUT",
+    office,
+    body,
+  }).then((r) => r.consult);
 }
 
 export function listSmileSims(
