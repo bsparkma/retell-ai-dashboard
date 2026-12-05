@@ -10,7 +10,12 @@
  *      frame (no scripts, no same-origin). Photos are labelled boxes in the
  *      preview; the patient sees the photos.
  *   4. Send: only after a preview of the CURRENT saved consult and expiry. The
- *      server refuses if the consult was saved since (and says so).
+ *      send carries the preview's content hash; the server refuses if the
+ *      consult was saved since, or if what it would freeze now is not what the
+ *      preview showed (the panel then drops the preview and asks for a new one).
+ *   5. An address other than the one on the case takes one more, explicit step:
+ *      a confirm that says the link and code go to the typed address, not the
+ *      one on file. Only then is the send made, with confirmRecipient.
  *
  * After a send: each version with when it was sent, first and last viewed and
  * the number of views; Revoke on a working link; Send again replaces it.
@@ -24,6 +29,7 @@ import type { OfficeId, TcCase } from "@shared/tc/contract";
 import {
   PLAN_PAGE_EXPIRY_CHOICES,
   PLAN_PAGE_EXPIRY_DAYS_DEFAULT,
+  planPageRecipientEdited,
   type TcPlanPageStatus,
   type TcPlanPageSummary,
 } from "@shared/tc/planPage";
@@ -33,6 +39,7 @@ import {
   previewPlanPage,
   revokePlanPage,
   sendPlanPage,
+  TcApiError,
   tcErrorMessage,
 } from "@/features/tc/api";
 
@@ -83,7 +90,9 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState(() => (tcCase.email ?? "").trim());
   const [days, setDays] = useState<number>(PLAN_PAGE_EXPIRY_DAYS_DEFAULT);
-  const [preview, setPreview] = useState<{ html: string; key: string } | null>(null);
+  const [preview, setPreview] = useState<{ html: string; key: string; hash: string } | null>(null);
+  /** The typed address differs from the case's, and Send was pressed: waiting for the confirm. */
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState<null | "preview" | "send" | string>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -111,6 +120,7 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
   const canPreview = consultVersion >= 1 && saved && busy === null;
   const emailLooksRight = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const canSend = canPreview && previewIsCurrent && emailLooksRight;
+  const recipientEdited = planPageRecipientEdited(email, tcCase.email);
   const live = useMemo(() => status?.pages.find((p) => p.state === "live") ?? null, [status]);
 
   const doPreview = async () => {
@@ -119,7 +129,7 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
     setNotice(null);
     try {
       const p = await api.preview(office, tcCase.caseId, { expiryDays: days, consultVersion });
-      setPreview({ html: p.html, key });
+      setPreview({ html: p.html, key, hash: p.previewHash });
     } catch (e: unknown) {
       setPreview(null);
       setError(tcErrorMessage(e));
@@ -128,12 +138,31 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
     }
   };
 
-  const doSend = async () => {
+  /** Send pressed: an edited address stops at the confirm; otherwise it goes. */
+  const onSend = () => {
+    if (recipientEdited) {
+      setError(null);
+      setNotice(null);
+      setConfirming(true);
+      return;
+    }
+    void doSend(false);
+  };
+
+  const doSend = async (confirmRecipient: boolean) => {
+    if (!preview) return;
+    setConfirming(false);
     setBusy("send");
     setError(null);
     setNotice(null);
     try {
-      const r = await api.send(office, tcCase.caseId, { recipient: email.trim(), expiryDays: days, consultVersion });
+      const r = await api.send(office, tcCase.caseId, {
+        recipient: email.trim(),
+        expiryDays: days,
+        consultVersion,
+        previewHash: preview.hash,
+        ...(confirmRecipient ? { confirmRecipient: true } : {}),
+      });
       setStatus(r.status);
       setPreview(null);
       setNotice(
@@ -141,7 +170,15 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
           (r.movedToPresented ? " The case moved to Presented." : ""),
       );
     } catch (e: unknown) {
-      setError(tcErrorMessage(e));
+      if (e instanceof TcApiError && (e.code === "PLAN_CHANGED_SINCE_PREVIEW" || e.code === "PLAN_PAGE_CONSULT_CHANGED")) {
+        // The preview no longer shows what a send would freeze: drop it, ask for a new one.
+        setPreview(null);
+        setError("The plan changed after your preview. Preview it again, then send.");
+      } else if (e instanceof TcApiError && e.code === "RECIPIENT_CONFIRM_REQUIRED") {
+        setConfirming(true);
+      } else {
+        setError(tcErrorMessage(e));
+      }
     } finally {
       setBusy(null);
     }
@@ -198,7 +235,10 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
                 type="email"
                 className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setConfirming(false);
+                }}
                 autoComplete="off"
               />
               <span className="block text-xs text-muted-foreground mt-1">
@@ -234,11 +274,38 @@ export function PlanPagePanel({ office, tcCase, consultVersion, saved, api = PLA
               {busy === "preview" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
               Preview what the patient sees
             </Button>
-            <Button type="button" disabled={!canSend} onClick={() => void doSend()} data-testid="plan-page-send">
+            <Button type="button" disabled={!canSend || confirming} onClick={onSend} data-testid="plan-page-send">
               {busy === "send" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               {live ? "Send again (replaces the current link)" : "Send to patient"}
             </Button>
           </div>
+          {confirming && (
+            <div
+              data-testid="plan-page-confirm-recipient"
+              role="alertdialog"
+              aria-label="Confirm the address"
+              className="rounded-lg border border-amber-500/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm space-y-2"
+            >
+              <p className="text-foreground">
+                This address is not the one on file for this case. The link and its code will go to{" "}
+                <strong>{email.trim()}</strong>, not to the address on file.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!canSend}
+                  onClick={() => void doSend(true)}
+                  data-testid="plan-page-confirm-send"
+                >
+                  Send to this address
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(false)} data-testid="plan-page-confirm-cancel">
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
           {!previewIsCurrent && consultVersion >= 1 && saved && (
             <p className="text-xs text-muted-foreground">Preview first: Send uses exactly what the preview shows.</p>
           )}

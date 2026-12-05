@@ -1335,13 +1335,16 @@ export function getPlanPages(office: OfficeId, caseId: string): Promise<TcPlanPa
   return tcRequest<{ status: TcPlanPageStatus }>(planPages(caseId), { office }).then((r) => r.status);
 }
 
-/** Exactly what a send with these choices would freeze, drawn by the page's own renderer. */
+/**
+ * Exactly what a send with these choices would freeze, drawn by the page's own renderer,
+ * and its content hash: the send carries the hash back and is refused if the plan changed since.
+ */
 export function previewPlanPage(
   office: OfficeId,
   caseId: string,
   body: TcPlanPagePreviewRequest,
-): Promise<{ html: string; content: TcPlanPageContent }> {
-  return tcRequest<{ preview: { html: string; content: TcPlanPageContent } }>(planPages(caseId, "/preview"), {
+): Promise<{ html: string; content: TcPlanPageContent; previewHash: string }> {
+  return tcRequest<{ preview: { html: string; content: TcPlanPageContent; previewHash: string } }>(planPages(caseId, "/preview"), {
     method: "POST",
     office,
     body,

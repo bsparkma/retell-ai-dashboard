@@ -303,6 +303,9 @@ function summary(over: Partial<TcPlanPageSummary> = {}): TcPlanPageSummary {
   };
 }
 
+/** The fake preview's content hash (the real one is planPageContentHash of the snapshot). */
+const PREVIEW_HASH = "a".repeat(64);
+
 function fakeApi(status: TcPlanPageStatus): PlanPageApi & { calls: { get: unknown[]; preview: unknown[]; send: unknown[]; revoke: unknown[] } } {
   const calls = { get: [] as unknown[], preview: [] as unknown[], send: [] as unknown[], revoke: [] as unknown[] };
   const content = built();
@@ -314,7 +317,7 @@ function fakeApi(status: TcPlanPageStatus): PlanPageApi & { calls: { get: unknow
     }) as unknown as PlanPageApi["get"],
     preview: vi.fn(async (...a: unknown[]) => {
       calls.preview.push(a);
-      return { html: renderPlanPageDocument(content, { imageSrc: () => null }), content };
+      return { html: renderPlanPageDocument(content, { imageSrc: () => null }), content, previewHash: PREVIEW_HASH };
     }) as unknown as PlanPageApi["preview"],
     send: vi.fn(async (...a: unknown[]) => {
       calls.send.push(a);
@@ -362,7 +365,7 @@ describe("P — Send to patient", () => {
     await screen.findByTestId("plan-page-frame");
     fireEvent.click(screen.getByTestId("plan-page-send"));
     await screen.findByTestId("plan-page-notice");
-    expect(api.calls.send[0]).toEqual(["roland", CASE.caseId, { recipient: "stedi.test2@example.test", expiryDays: 60, consultVersion: 3 }]);
+    expect(api.calls.send[0]).toEqual(["roland", CASE.caseId, { recipient: "stedi.test2@example.test", expiryDays: 60, consultVersion: 3, previewHash: PREVIEW_HASH }]);
     expect(screen.getByTestId("plan-page-notice").textContent).toMatch(/Sent to stedi\.test2@example\.test\..*moved to Presented/);
     expect(screen.getByTestId("plan-page-version-1").textContent).toMatch(/Link works/);
     expect(screen.getByTestId("plan-page-send").textContent).toMatch(/Send again/);
@@ -411,5 +414,63 @@ describe("P — Send to patient", () => {
     expect((await screen.findByTestId("plan-page-error")).textContent).toMatch(/no fee/);
     expect(screen.queryByTestId("plan-page-notice")).toBeNull();
     expect(screen.queryByTestId("plan-page-version-1")).toBeNull();
+  });
+  it("Y: an address other than the one on file stops at a confirm; Cancel sends nothing, Confirm sends with confirmRecipient", async () => {
+    const api = fakeApi({ enabled: true, pages: [] });
+    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
+    fireEvent.change(await screen.findByTestId("plan-page-email"), { target: { value: "stedi.other@example.test" } });
+    fireEvent.click(screen.getByTestId("plan-page-preview"));
+    await screen.findByTestId("plan-page-frame");
+    fireEvent.click(screen.getByTestId("plan-page-send"));
+    const confirm = await screen.findByTestId("plan-page-confirm-recipient");
+    expect(confirm.textContent).toMatch(/link and its code will go to stedi\.other@example\.test, not to the address on file/);
+    expect(api.calls.send).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("plan-page-confirm-cancel"));
+    expect(screen.queryByTestId("plan-page-confirm-recipient")).toBeNull();
+    expect(api.calls.send).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("plan-page-send"));
+    fireEvent.click(await screen.findByTestId("plan-page-confirm-send"));
+    await screen.findByTestId("plan-page-notice");
+    expect(api.calls.send[0]).toEqual([
+      "roland",
+      CASE.caseId,
+      { recipient: "stedi.other@example.test", expiryDays: 30, consultVersion: 3, previewHash: PREVIEW_HASH, confirmRecipient: true },
+    ]);
+  });
+
+  it("Y: the address on file in other case or spacing is not an edit — no confirm, no confirmRecipient", async () => {
+    const api = fakeApi({ enabled: true, pages: [] });
+    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
+    fireEvent.change(await screen.findByTestId("plan-page-email"), { target: { value: "  STEDI.TEST2@example.test " } });
+    fireEvent.click(screen.getByTestId("plan-page-preview"));
+    await screen.findByTestId("plan-page-frame");
+    fireEvent.click(screen.getByTestId("plan-page-send"));
+    await screen.findByTestId("plan-page-notice");
+    expect(screen.queryByTestId("plan-page-confirm-recipient")).toBeNull();
+    expect(api.calls.send[0]).toEqual(["roland", CASE.caseId, { recipient: "STEDI.TEST2@example.test", expiryDays: 30, consultVersion: 3, previewHash: PREVIEW_HASH }]);
+  });
+
+  it("D: a plan that changed since the preview drops the preview and asks, in plain words, for a new one", async () => {
+    const api = fakeApi({ enabled: true, pages: [] });
+    api.send = vi.fn(async () => {
+      throw new TcApiError("The plan changed since the preview.", 409, "PLAN_CHANGED_SINCE_PREVIEW", null, []);
+    }) as unknown as PlanPageApi["send"];
+    render(<PlanPagePanel office="roland" tcCase={CASE} consultVersion={3} saved api={api} />);
+    fireEvent.click(await screen.findByTestId("plan-page-preview"));
+    await screen.findByTestId("plan-page-frame");
+    fireEvent.click(screen.getByTestId("plan-page-send"));
+    expect((await screen.findByTestId("plan-page-error")).textContent).toBe("The plan changed after your preview. Preview it again, then send.");
+    expect(screen.queryByTestId("plan-page-frame")).toBeNull();
+    expect((screen.getByTestId("plan-page-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId("plan-page-notice")).toBeNull();
+  });
+
+  it("L: the content schema refuses a non-allow-listed video link, and the renderer never draws one", () => {
+    const content = built();
+    const bad = { ...content, education: { ...content.education, video: { url: "javascript:alert(1)", host: "YouTube" } } };
+    expect(TcPlanPageContent.safeParse(bad).success).toBe(false);
+    const html = renderPlanPageDocument(bad as typeof content, { imageSrc: () => null });
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toMatch(/Watch a short video/);
   });
 });
