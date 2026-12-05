@@ -207,6 +207,44 @@ function renderReferralPageCode({ tenantSlug, office, subject, text }) {
   });
 }
 
+/**
+ * (CB-P1) The patient plan page's one-time CODE email: the referral code
+ * email's twin, with the `plan_code_request` audience (a transactional footer:
+ * the practice's name, address and phone, why it was sent, NO unsubscribe
+ * line). No link, no action, no merge token. The only caller is
+ * services/messaging/referralPageCode.js (planCodeMessage).
+ * @param {{ tenantSlug: string|null, office: string, subject: string, text: string }} input
+ * @returns {{ subject: string, html: string, text: string }}
+ */
+function renderPlanPageCode({ tenantSlug, office, subject, text }) {
+  const footer = footerFor(tenantSlug, office, null);
+  return contract.renderEmail({
+    subject,
+    preheader: '',
+    content: { kind: 'text', body: text, literal: true, actions: [] },
+    values: {},
+    footer: { ...footer, audience: 'plan_code_request' },
+  });
+}
+
+/**
+ * (CB-P1) The patient plan page's LINK email: one button to the page, the
+ * patient footer and its one-time unsubscribe link. The only caller is
+ * services/messaging/planPageEmail.js.
+ * @param {{ tenantSlug: string|null, office: string, subject: string, text: string, after: string, unsubscribeUrl: string,
+ *           actions: Array<{ label: string, href: string }> }} input
+ * @returns {{ subject: string, html: string, text: string }}
+ */
+function renderPlanPageLink({ tenantSlug, office, subject, text, after, unsubscribeUrl, actions }) {
+  return contract.renderEmail({
+    subject,
+    preheader: '',
+    content: { kind: 'text', body: text, literal: true, actions, after },
+    values: {},
+    footer: footerFor(tenantSlug, office, unsubscribeUrl),
+  });
+}
+
 module.exports = {
   mergeValues,
   practiceValues,
@@ -217,4 +255,6 @@ module.exports = {
   renderReferralLetter,
   renderReferralPatientNotice,
   renderReferralPageCode,
+  renderPlanPageCode,
+  renderPlanPageLink,
 };

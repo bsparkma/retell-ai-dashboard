@@ -990,6 +990,7 @@ async function recordUnsubscribeLink(req, token) {
       office: m.office_id,
       messageId: m.message_id,
       referralEventId: m.referral_event_id || null,
+      planPageId: m.plan_page_id || null,
       consentId: row.consent_id,
       stoppedEnrollments,
     };
@@ -998,6 +999,9 @@ async function recordUnsubscribeLink(req, token) {
     await auditMessage(req, 'UPDATE', 'tc_contact_consent', out.consentId, out.office);
     if (out.referralEventId) {
       await auditMessage(req, 'UPDATE', 'tc_referral_event.unsubscribe_link', out.referralEventId, out.office);
+    } else if (out.planPageId) {
+      // (CB-P1) the patient plan page's link email.
+      await auditMessage(req, 'UPDATE', 'tc_plan_page.unsubscribe_link', out.planPageId, out.office);
     } else {
       await auditMessage(req, 'UPDATE', 'tc_message.unsubscribe_link', out.messageId, out.office);
     }
@@ -1047,9 +1051,35 @@ async function referralPageCodeEmailByToken(q, hash) {
     'SELECT code_id, office_id, recipient_address FROM tc_referral_page_codes WHERE unsubscribe_token_hash = $1',
     [hash]
   );
-  if (res.rows.length !== 1) return null;
+  if (res.rows.length > 1) return null;
+  if (res.rows.length === 0) return planPageEmailByToken(q, hash);
   const c = res.rows[0];
   return { message_id: null, referral_event_id: null, office_id: c.office_id, channel: 'email', to_address: c.recipient_address };
+}
+
+/**
+ * (CB-P1) The patient plan page's LINK email a token's hash names
+ * (services/messaging/planPageEmail.js), or null. Its unsubscribe hash sits on
+ * the sent page version's own row, with the office and the address it went
+ * to. Same rule: the token names exactly one sent email.
+ * @param {{ query: Function }} q
+ * @param {string} hash
+ */
+async function planPageEmailByToken(q, hash) {
+  const res = await q.query(
+    'SELECT page_id, office_id, recipient_address FROM tc_plan_pages WHERE unsubscribe_token_hash = $1',
+    [hash]
+  );
+  if (res.rows.length !== 1) return null;
+  const p = res.rows[0];
+  return {
+    message_id: null,
+    referral_event_id: null,
+    plan_page_id: String(p.page_id),
+    office_id: p.office_id,
+    channel: 'email',
+    to_address: p.recipient_address,
+  };
 }
 
 // ── consent writes ──────────────────────────────────────────────────────────
