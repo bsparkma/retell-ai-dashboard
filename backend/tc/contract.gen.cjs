@@ -22807,7 +22807,7 @@ var PLAN_PAGE_EXPIRY_CHOICES = [7, 14, 30, 60, 90];
 var PLAN_PAGE_HISTORY_MAX = 10;
 var PLAN_PAGE_PUBLIC_PATH = "/api/webhooks/plan-page";
 var PLAN_PAGE_ESTIMATE_NOTE = "These figures are estimates, not a guarantee of insurance payment. Your insurance decides what it pays.";
-var PLAN_PAGE_VIDEO_NOTE = "This opens outside this page.";
+var PLAN_PAGE_VIDEO_NOTE = "The video opens on {host}, outside this page.";
 var PLAN_PAGE_PRESENTS_FROM = ["hygiene_review", "diagnosed", "pending_tc", "pending_pt"];
 var PLAN_PAGE_STATES = ["live", "expired", "revoked", "superseded"];
 var PlanPageState = import_zod22.z.enum(PLAN_PAGE_STATES);
@@ -23094,7 +23094,7 @@ function renderPlanPageDocument(content, { imageSrc, after = "" }) {
   if (c.education) {
     const v = c.education.video;
     parts.push(
-      `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs2(c.education.paragraphs)}` + (v ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p><p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE)} It opens ${esc(v.host)}.</p>` : "") + "</section>"
+      `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs2(c.education.paragraphs)}` + (v ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p><p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>` : "") + "</section>"
     );
   }
   if (c.plan) {

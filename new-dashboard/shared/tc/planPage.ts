@@ -79,8 +79,8 @@ export const PLAN_PAGE_PUBLIC_PATH = "/api/webhooks/plan-page";
 export const PLAN_PAGE_ESTIMATE_NOTE =
   "These figures are estimates, not a guarantee of insurance payment. Your insurance decides what it pays.";
 
-/** Next to a video link: it leaves the page. */
-export const PLAN_PAGE_VIDEO_NOTE = "This opens outside this page.";
+/** Next to a video link: it leaves the page ({host} is YouTube or Vimeo). */
+export const PLAN_PAGE_VIDEO_NOTE = "The video opens on {host}, outside this page.";
 
 /**
  * Sending moves a case to Presented only from these EARLIER stages (the order
@@ -571,7 +571,7 @@ export function renderPlanPageDocument(
       `<section data-section="education"><h2>About your treatment</h2><h3>${esc(c.education.title)}</h3>${paragraphs(c.education.paragraphs)}` +
         (v
           ? `<p><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Watch a short video on ${esc(v.host)}</a></p>` +
-            `<p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE)} It opens ${esc(v.host)}.</p>`
+            `<p class="muted">${esc(PLAN_PAGE_VIDEO_NOTE.replace("{host}", v.host))}</p>`
           : "") +
         "</section>",
     );
